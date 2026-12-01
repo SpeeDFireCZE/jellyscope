@@ -5,6 +5,7 @@
 [![demo: jellyscope.cz](https://img.shields.io/badge/demo-jellyscope.cz-3987e5.svg)](https://jellyscope.cz)
 [![translate: Weblate](https://img.shields.io/badge/translate-weblate-2eccaa.svg)](https://translate.jellyscope.cz/)
 [![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)](https://www.python.org/downloads/)
+<a href="https://translate.jellyscope.cz/engage/jellyscope/"><img src="https://translate.jellyscope.cz/widget/jellyscope/svg-badge.svg" alt="Translation status"></a>
 
 > [!NOTE]
 > **Jellyfin 12 is supported**, and so is 10.x. Version 12 stopped
