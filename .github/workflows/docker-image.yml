@@ -5,6 +5,10 @@ on:
     types: [published]
   workflow_dispatch:
 
+# Only reads the code: the image goes to Docker Hub with its own login, not with the GitHub token.
+permissions:
+  contents: read
+
 jobs:
   build-and-push:
     runs-on: ubuntu-latest
