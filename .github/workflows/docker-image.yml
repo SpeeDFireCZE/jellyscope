@@ -1,9 +1,30 @@
 name: Build and Push Release
 
+# Called by the release workflow once the release exists (release.yml, job docker). `release: published` used to
+# be the trigger, but that release is created with the workflow's own token, and GitHub starts no other
+# workflow from such an event - so 1.9.4 got no image. By hand: Actions -> Build and Push Release -> Run
+# workflow, with the version to build (empty = main as `latest`).
 on:
-  release:
-    types: [published]
+  workflow_call:
+    inputs:
+      version:
+        description: "The release tag to build, e.g. 1.9.4"
+        type: string
+        required: true
+      latest:
+        description: "Tag it as latest too"
+        type: boolean
+        default: true
   workflow_dispatch:
+    inputs:
+      version:
+        description: "The release tag to build, e.g. 1.9.4 (empty = main, tagged latest only)"
+        type: string
+        required: false
+      latest:
+        description: "Tag it as latest too (off for an older version)"
+        type: boolean
+        default: true
 
 # Only reads the code: the image goes to Docker Hub with its own login, not with the GitHub token.
 permissions:
@@ -15,6 +36,8 @@ jobs:
     steps:
       - name: Stažení kódu z repozitáře
         uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.version || github.ref }}
 
       # arm64 (Raspberry Pi 4/5 on a 64-bit system, Apple Silicon) is built under emulation. Every compiled
       # dependency has an aarch64 wheel on PyPI, so nothing compiles; 32-bit ARM (armv7) would need a compiler.
@@ -36,8 +59,8 @@ jobs:
         with:
           images: ${{ secrets.DOCKERHUB_USERNAME }}/jellyscope
           tags: |
-            type=semver,pattern={{version}}
-            type=raw,value=latest
+            type=semver,pattern={{version}},value=${{ inputs.version }},enable=${{ inputs.version != '' }}
+            type=raw,value=latest,enable=${{ inputs.latest }}
 
       - name: Sestavení a nahrání na Docker Hub
         uses: docker/build-push-action@v5

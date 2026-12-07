@@ -101,3 +101,14 @@ jobs:
                   --title "$titul" \
                   --generate-notes
           fi
+
+  # The image on Docker Hub (amd64 and arm64), only after the tests passed and the release exists. Called from
+  # here, not on `release: published`: a release made with this workflow's token starts no other workflow.
+  docker:
+    needs: release
+    permissions:
+      contents: read
+    uses: ./.github/workflows/docker-image.yml
+    with:
+      version: ${{ github.ref_name }}
+    secrets: inherit
