@@ -14,7 +14,7 @@ restart.
 
 ### 📚 Documentation
 
-- Run Jellyscope from the ready-made image on Docker Hub (`docker-compose.hub.yml`), and name its update in the app
+- Run Jellyscope from the ready-made image on Docker Hub (`docker-compose.hub.yml`, amd64 and arm64), and name its update in the app
 
 ## 1.9.4
 

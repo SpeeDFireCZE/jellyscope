@@ -161,8 +161,9 @@ docker compose up -d
 It is the same service as above, so everything below holds for it too,
 with three differences:
 
-- The image is built for **linux/amd64** only. On ARM (a Raspberry Pi, an
-  Apple Silicon Mac) build it from the source as above.
+- The image is built for **linux/amd64** and **linux/arm64** (a Raspberry
+  Pi 4 or 5 with a 64-bit system, an Apple Silicon Mac, ARM servers).
+  32-bit ARM (armv7) builds it from the source as above.
 - It always carries ffprobe, `pg_dump` and the PostgreSQL driver: `FFPROBE`,
   `PGDUMP` and `PSYCOPG` are switches of the build and do nothing here.
 - `latest` follows the newest release. To stay on one version, write it in

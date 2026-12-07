@@ -1381,7 +1381,7 @@ git pull && docker compose up -d --build
 
 **Or without git and without a build**, the ready-made image from
 [Docker Hub](https://hub.docker.com/r/speedfirecze/jellyscope)
-(linux/amd64), built at every release:
+(linux/amd64 and linux/arm64), built at every release:
 
 ```bash
 mkdir jellyscope && cd jellyscope
