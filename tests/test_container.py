@@ -93,6 +93,10 @@ config.load_config(reload=True)
 check(config.load_config().our_image is True, "our image is told by the variable")
 check("docker compose" in updates.why_no_update(),
       "and updating is refused with instructions for the rebuild")
+# The image from Docker Hub (7 Dec 2026) has no git: its update is a pull, the one built here a rebuild.
+check("docker compose pull && docker compose up -d" in updates.why_no_update()
+      and "git pull && docker compose up -d --build" in updates.why_no_update(),
+      f"it names both: the image from Docker Hub and the one built here ({updates.why_no_update()})")
 os.environ.pop("JELLYSCOPE_DOCKER")
 
 # A foreign container: `/.dockerenv` exists, our variable does not.

@@ -1379,6 +1379,21 @@ Changing the code means rebuilding the image, because `docker compose up
 git pull && docker compose up -d --build
 ```
 
+**Or without git and without a build**, the ready-made image from
+[Docker Hub](https://hub.docker.com/r/speedfirecze/jellyscope)
+(linux/amd64), built at every release:
+
+```bash
+mkdir jellyscope && cd jellyscope
+curl -fsSL -o docker-compose.yml https://raw.githubusercontent.com/SpeeDFireCZE/jellyscope/main/docker-compose.hub.yml
+curl -fsSL -o .env https://raw.githubusercontent.com/SpeeDFireCZE/jellyscope/main/.env.example
+sed -i "s|^SECRET_KEY=.*|SECRET_KEY=$(openssl rand -hex 32)|" .env
+docker compose up -d
+```
+
+It updates with `docker compose pull && docker compose up -d`. More in
+[DEPLOY.md](DEPLOY.md#docker).
+
 ### By hand
 
 Python 3.11 or newer:

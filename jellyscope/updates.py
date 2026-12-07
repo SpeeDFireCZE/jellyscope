@@ -288,8 +288,10 @@ def why_no_update() -> str:
     # `git pull` works as anywhere else. There used to sit the message
     # "rebuild the image", which made no sense: that person has no such image.
     if config.our_image:
-        return ("In a container the update is a rebuild: "
-                "git pull && docker compose up -d --build")
+        # The image from Docker Hub (7 Dec 2026) has no git: there the update is a pull. The app cannot tell
+        # which of the two it runs in, so it names both.
+        return ("In a container the update is a new image: docker compose pull && docker compose up -d "
+                "(the image from Docker Hub), or git pull && docker compose up -d --build (built from the source).")
 
     if not (ROOT / ".git").is_dir():
         return ("Updating from the browser only works where the app came "

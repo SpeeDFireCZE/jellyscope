@@ -12,6 +12,10 @@ restart.
 
 ## Unreleased
 
+### 📚 Documentation
+
+- Run Jellyscope from the ready-made image on Docker Hub (`docker-compose.hub.yml`), and name its update in the app
+
 ## 1.9.4
 
 Switch the database with one Save button, see the PostgreSQL pool at work, and keep disk forecasts after a move.

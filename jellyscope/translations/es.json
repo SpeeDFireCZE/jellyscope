@@ -831,7 +831,6 @@
     "sign in as": "entra como",
     "The data is made up and nothing in it changes.": "Los datos son inventados y no cambian.",
     "This is a demo, so it cannot be updated.": "Esto es una demo, no se puede actualizar.",
-    "In a container the update is a rebuild: git pull && docker compose up -d --build": "En un contenedor se actualiza reconstruyendo la imagen: git pull && docker compose up -d --build",
     "Updating…": "Actualizando…",
     "The new version is downloaded. The app is restarting now. As soon as it is up, you will be let through.": "La nueva versión está descargada. La aplicación se está reiniciando. En cuanto vuelva, te dejaré pasar.",
     "New version": "Nueva versión",
@@ -2899,5 +2898,6 @@
     "Connecting to a database that already holds data (after reinstalling the app, say)? Then do NOT run the transfer: choose Save without copying. The app connects to it and the data stays where it is.": "¿Te conectas a una base de datos que ya tiene datos (tras reinstalar la aplicación, por ejemplo)? Entonces NO hagas la copia: elige Guardar sin copiar. La aplicación se conecta a ella y los datos se quedan donde están.",
     "Copy the data and save": "Copiar los datos y guardar",
     "Save without copying": "Guardar sin copiar",
-    "Copied {n} rows and saved. Restart Jellyscope so it switches to the new database.": "Copiadas {n} filas y guardado. Reinicia Jellyscope para que cambie a la nueva base de datos."
+    "Copied {n} rows and saved. Restart Jellyscope so it switches to the new database.": "Copiadas {n} filas y guardado. Reinicia Jellyscope para que cambie a la nueva base de datos.",
+    "In a container the update is a new image: docker compose pull && docker compose up -d (the image from Docker Hub), or git pull && docker compose up -d --build (built from the source).": "En un contenedor se actualiza con una imagen nueva: docker compose pull && docker compose up -d (la imagen de Docker Hub), o git pull && docker compose up -d --build (construida desde el código fuente)."
 }

@@ -8,7 +8,8 @@ database server is required, because SQLite is the default. `ffmpeg` is
 only used by the ffprobe data source, and the installer takes care of it.
 
 Prefer containers? Jump to [Docker](#docker): one `.env`, one
-`docker compose up -d`.
+`docker compose up -d`, with the image built from the source or the
+ready-made one from [Docker Hub](https://hub.docker.com/r/speedfirecze/jellyscope).
 
 ---
 
@@ -143,6 +144,30 @@ docker compose up -d
 
 Then open <http://localhost:8097> and create the first account.
 
+**Or the ready-made image from Docker Hub**, without git and without a
+build: [`speedfirecze/jellyscope`](https://hub.docker.com/r/speedfirecze/jellyscope),
+built at every release. Only two files are needed, the compose file and
+the `.env`:
+
+```bash
+mkdir jellyscope && cd jellyscope
+curl -fsSL -o docker-compose.yml https://raw.githubusercontent.com/SpeeDFireCZE/jellyscope/main/docker-compose.hub.yml
+curl -fsSL -o .env https://raw.githubusercontent.com/SpeeDFireCZE/jellyscope/main/.env.example
+sed -i "s|^SECRET_KEY=.*|SECRET_KEY=$(openssl rand -hex 32)|" .env
+
+docker compose up -d
+```
+
+It is the same service as above, so everything below holds for it too,
+with three differences:
+
+- The image is built for **linux/amd64** only. On ARM (a Raspberry Pi, an
+  Apple Silicon Mac) build it from the source as above.
+- It always carries ffprobe, `pg_dump` and the PostgreSQL driver: `FFPROBE`,
+  `PGDUMP` and `PSYCOPG` are switches of the build and do nothing here.
+- `latest` follows the newest release. To stay on one version, write it in
+  the compose file instead (`image: speedfirecze/jellyscope:1.9.4`).
+
 **Where to change what**, all of it in `.env`:
 
 | | |
@@ -246,7 +271,8 @@ PostgreSQL is dumped with `pg_dump`, which the image carries. `PGDUMP=0`
 leaves it out and the app falls back to its own export, which works;
 `pg_dump` is just better at it. SQLite backs itself up and needs nothing.
 
-**Updates.** `git pull && docker compose up -d --build`. Missing database
+**Updates.** `git pull && docker compose up -d --build`; with the image
+from Docker Hub `docker compose pull && docker compose up -d`. Missing database
 columns are added at startup, the same as anywhere else (and so is the
 renaming of the database to English names on the first start of 1.9.0, with
 its backup). The **Update and

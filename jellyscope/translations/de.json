@@ -778,7 +778,6 @@
     "sign in as": "anmelden als",
     "The data is made up and nothing in it changes.": "Die Daten sind erfunden und es ändert sich nichts daran.",
     "This is a demo, so it cannot be updated.": "Das ist eine Demo, daher kann sie nicht aktualisiert werden.",
-    "In a container the update is a rebuild: git pull && docker compose up -d --build": "Im Container aktualisierst du, indem du das Image neu baust: git pull && docker compose up -d --build",
     "Updating…": "Wird aktualisiert…",
     "The new version is downloaded. The app is restarting now. As soon as it is up, you will be let through.": "Die neue Version ist heruntergeladen. Die App startet jetzt neu. Sobald sie läuft, wirst du durchgelassen.",
     "New version": "Neue Version",

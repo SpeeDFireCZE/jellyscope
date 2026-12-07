@@ -813,7 +813,6 @@
     "sign in as": "sign in as",
     "The data is made up and nothing in it changes.": "The data is made up and nothing in it changes.",
     "This is a demo, so it cannot be updated.": "This is a demo, so it cannot be updated.",
-    "In a container the update is a rebuild: git pull && docker compose up -d --build": "In a container the update is a rebuild: git pull && docker compose up -d --build",
     "Updating…": "Updating…",
     "The new version is downloaded. The app is restarting now. As soon as it is up, you will be let through.": "The new version is downloaded. The app is restarting now. As soon as it is up, you will be let through.",
     "New version": "New version",
@@ -2820,5 +2819,6 @@
     "Connecting to a database that already holds data (after reinstalling the app, say)? Then do NOT run the transfer: choose Save without copying. The app connects to it and the data stays where it is.": "Connecting to a database that already holds data (after reinstalling the app, say)? Then do NOT run the transfer: choose Save without copying. The app connects to it and the data stays where it is.",
     "Copy the data and save": "Copy the data and save",
     "Save without copying": "Save without copying",
-    "Copied {n} rows and saved. Restart Jellyscope so it switches to the new database.": "Copied {n} rows and saved. Restart Jellyscope so it switches to the new database."
+    "Copied {n} rows and saved. Restart Jellyscope so it switches to the new database.": "Copied {n} rows and saved. Restart Jellyscope so it switches to the new database.",
+    "In a container the update is a new image: docker compose pull && docker compose up -d (the image from Docker Hub), or git pull && docker compose up -d --build (built from the source).": "In a container the update is a new image: docker compose pull && docker compose up -d (the image from Docker Hub), or git pull && docker compose up -d --build (built from the source)."
 }

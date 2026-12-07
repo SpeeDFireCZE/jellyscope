@@ -831,7 +831,6 @@
     "sign in as": "přihlas se jako",
     "The data is made up and nothing in it changes.": "Data jsou vymyšlená a nic se v nich nemění.",
     "This is a demo, so it cannot be updated.": "Tohle je ukázka, aktualizovat se v ní nedá.",
-    "In a container the update is a rebuild: git pull && docker compose up -d --build": "V kontejneru se aktualizuje přestavěním obrazu: git pull && docker compose up -d --build",
     "Updating…": "Aktualizuji…",
     "The new version is downloaded. The app is restarting now. As soon as it is up, you will be let through.": "Nová verze je stažená. Aplikace se teď restartuje. Jakmile bude nahoře, pustím tě dál.",
     "New version": "Nová verze",
@@ -2899,5 +2898,6 @@
     "Connecting to a database that already holds data (after reinstalling the app, say)? Then do NOT run the transfer: choose Save without copying. The app connects to it and the data stays where it is.": "Připojuješ se k databázi, ve které data už jsou (třeba po přeinstalování aplikace)? Pak přenos NEspouštěj: zvol Uložit bez přenosu. Aplikace se na ni připojí a data v ní zůstanou.",
     "Copy the data and save": "Přenést data a uložit",
     "Save without copying": "Uložit bez přenosu",
-    "Copied {n} rows and saved. Restart Jellyscope so it switches to the new database.": "Přeneseno {n} řádků a uloženo. Restartuj Jellyscope, ať se přepne na novou databázi."
+    "Copied {n} rows and saved. Restart Jellyscope so it switches to the new database.": "Přeneseno {n} řádků a uloženo. Restartuj Jellyscope, ať se přepne na novou databázi.",
+    "In a container the update is a new image: docker compose pull && docker compose up -d (the image from Docker Hub), or git pull && docker compose up -d --build (built from the source).": "V kontejneru se aktualizuje novým obrazem: docker compose pull && docker compose up -d (obraz z Docker Hubu), nebo git pull && docker compose up -d --build (obraz sestavený ze zdrojáků)."
 }

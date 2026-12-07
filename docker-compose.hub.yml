@@ -1,0 +1,93 @@
+# Jellyscope from the ready-made image on Docker Hub - nothing to build, no git.
+#
+#     docker compose up -d          starts it in the background
+#     docker compose pull && docker compose up -d
+#                                   updates it to the newest release
+#     docker compose logs -f        shows what it is doing
+#     docker compose down           stops it (the data stays in ./data)
+#
+# Save this file as docker-compose.yml next to a `.env` made from
+# `.env.example` (DEPLOY.md, Docker):
+#
+#     openssl rand -hex 32          # SECRET_KEY
+#
+# Everything is taken from `.env`, as with docker-compose.yml - the same
+# service, only the image comes from Docker Hub instead of being built here.
+
+services:
+  jellyscope:
+    # Built by GitHub Actions at every release, for linux/amd64 only (other
+    # platforms build it themselves: docker-compose.yml). `latest` follows
+    # the newest release; put a version instead (…/jellyscope:1.9.4) to stay
+    # on one. It always carries ffprobe, pg_dump and the PostgreSQL driver -
+    # FFPROBE, PGDUMP and PSYCOPG only matter when building it yourself.
+    image: speedfirecze/jellyscope:latest
+    container_name: jellyscope
+    restart: unless-stopped
+
+    ports:
+      # BIND=127.0.0.1 (the default) means "only through a reverse proxy".
+      # Without a proxy put BIND=0.0.0.0 into `.env`, so the app can be
+      # reached from the network.
+      - "${BIND:-127.0.0.1}:${PORT:-8097}:${PORT:-8097}"
+
+    environment:
+      # Inside the container the app has to listen on all addresses, or
+      # Docker cannot reach it. Only `ports` above lets it out.
+      HOST: "0.0.0.0"
+      PORT: "${PORT:-8097}"
+
+      # REQUIRED - it signs the login cookies. Changing it signs everybody
+      # out. Without it the container does not even start, on purpose: an
+      # empty key is a hole, not a default.
+      SECRET_KEY: "${SECRET_KEY:?set SECRET_KEY in the .env file}"
+
+      # 1 = demo mode: everything can be looked at, nothing can be saved.
+      # For a public demo, not as protection of a normal installation -
+      # that is what the login and accounts are for. Without this line the
+      # container could run only as a full installation, and anyone who
+      # looked at a public demo could change its settings.
+      JELLYSCOPE_DEMO: "${JELLYSCOPE_DEMO:-0}"
+
+      # The Jellyfin connection is filled in inside the app and lives in the
+      # database; this is only a first guess for the very first start.
+      JELLYFIN_URL: "${JELLYFIN_URL:-http://jellyfin:8096}"
+      JELLYFIN_API_KEY: "${JELLYFIN_API_KEY:-}"
+
+      # Behind an HTTPS proxy put both into `.env`: SECURE_COOKIES=1 (the
+      # cookie over HTTPS only) and FORWARDED_ALLOW_IPS with the proxy's
+      # address - without the second, every playback shows the proxy's
+      # address instead of the viewer's.
+      SECURE_COOKIES: "${SECURE_COOKIES:-0}"
+      FORWARDED_ALLOW_IPS: "${FORWARDED_ALLOW_IPS:-}"
+
+      # For the times in charts and in the history. Without it the container
+      # runs in UTC and the evening peak moves by two hours.
+      TZ: "${TZ:-Europe/Prague}"
+
+    volumes:
+      # The only thing in the container you can lose: the database, log,
+      # image cache and backups. A folder on the host, not a named volume -
+      # so a backup is a plain copy of a folder.
+      #
+      # The container sets the owner of this folder itself at start, but
+      # only when the folder is empty - that is, when Docker made it a moment
+      # ago and nothing of yours is in it (deploy/docker-entrypoint.sh). A
+      # folder with something in it is left alone: the app then starts
+      # anyway and says on every page what to run.
+      #
+      # The backup path is set in the app and has to lie INSIDE this folder
+      # (for example /app/data/backups), otherwise backups are stored in the
+      # container and disappear with the next update. Want them elsewhere?
+      # Mount another volume there.
+      - "${DATA_DIR:-./data}:/app/data"
+
+      # The library. Needed only when technical data is read with ffprobe.
+      # Mount it READ-ONLY (:ro) - Jellyscope never writes to the files, and
+      # this is the cheapest way to be sure of that. Then in Settings → Data
+      # collection map the paths, so the path Jellyfin reports matches the
+      # path in the container.
+      # - /srv/media:/media:ro
+
+    security_opt:
+      - no-new-privileges:true

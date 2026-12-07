@@ -1047,6 +1047,21 @@ _build = re.search(r"^    build:\n((?:(?:      .*| *#.*)?\n)+)", compose, re.M)
 check(_build is not None and re.search(r"^      pull: true\s*$", _build.group(1), re.M) is not None,
       "compose: a rebuild fetches the newest base image (build.pull)")
 
+# The ready-made image from Docker Hub (7 Dec 2026): its compose file is the same service without the build -
+# a setting added to one and forgotten in the other would get into one kind of container only.
+import yaml  # noqa: E402 - comes with uvicorn[standard]
+
+_built, _hub = (yaml.safe_load((PROJECT / name).read_text(encoding="utf-8"))["services"]["jellyscope"]
+                for name in ("docker-compose.yml", "docker-compose.hub.yml"))
+check(_hub.get("image") == "speedfirecze/jellyscope:latest" and "build" not in _hub,
+      f"compose for Docker Hub: the published image, nothing built ({_hub.get('image')})")
+check({k: v for k, v in _built.items() if k not in ("build", "image")} == {k: v for k, v in _hub.items() if k != "image"},
+      "compose for Docker Hub: otherwise the same service as the one built here")
+_deploy = (PROJECT / "DEPLOY.md").read_text(encoding="utf-8")
+check("raw.githubusercontent.com/SpeeDFireCZE/jellyscope/main/docker-compose.hub.yml" in _deploy
+      and "docker compose pull && docker compose up -d" in _deploy and "amd64" in _deploy,
+      "DEPLOY.md: the image from Docker Hub, its update, and the one platform it is built for")
+
 # The demo mode must not switch on by itself - a public demo is another thing than
 # a home installation, and mixing them up means either settings that do not work, or a
 # publicly reachable configuration.
