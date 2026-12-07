@@ -74,6 +74,8 @@ class DatabaseConfig:
     # lacks it switches this off and the application opens connections one
     # at a time as before.
     use_pool: bool = True
+    # The pool's ceiling: the most connections open at once (Settings -> Database, 1-100; 6. 12. 2026).
+    pool_max: int = 8
 
     @property
     def is_postgres(self) -> bool:
@@ -94,6 +96,7 @@ class DatabaseConfig:
             "database": self.database,
             "user": self.user,
             "use_pool": self.use_pool,
+            "pool_max": self.pool_max,
         }
         if include_password:
             data["password"] = self.password
@@ -115,7 +118,20 @@ class DatabaseConfig:
             # connection at a time anyway, so the default "on" breaks
             # nothing for anyone.
             use_pool=bool(data.get("use_pool", True)),
+            # An old file has no ceiling: the 8 that was fixed before. Nonsense = 8, out of range = its edge.
+            pool_max=_pool_max(data.get("pool_max")),
         )
+
+
+POOL_MAX_DEFAULT, POOL_MAX_RANGE = 8, (1, 100)
+
+
+def _pool_max(value: Any) -> int:
+    try:
+        number = int(value)
+    except (TypeError, ValueError, OverflowError):     # OverflowError: Infinity in a hand-edited file
+        return POOL_MAX_DEFAULT
+    return max(POOL_MAX_RANGE[0], min(POOL_MAX_RANGE[1], number))
 
 
 def config_path(base_dir: Path) -> Path:
@@ -128,8 +144,8 @@ def load_config(base_dir: Path, fallback_sqlite_path: str) -> DatabaseConfig:
     if path.exists():
         try:
             return DatabaseConfig.from_dict(json.loads(path.read_text(encoding="utf-8")))
-        except (ValueError, OSError):
-            # A damaged file must not mean the application does not start.
+        except (ValueError, OSError, OverflowError):
+            # A damaged file must not mean the application does not start (OverflowError: a port of Infinity).
             # We fall back to SQLite, where the data almost certainly are.
             pass
     return DatabaseConfig(kind=SQLITE, path=fallback_sqlite_path)

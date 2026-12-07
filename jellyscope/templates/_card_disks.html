@@ -126,6 +126,14 @@
                     <td class="num">{{ d.outside | bytes if d.outside is not none else "–" }}</td>
                     <td class="num strong">
                         {{ _n("{n} days", d.days_left) if d.days_left is not none else "–" }}
+                        {# Why there is no forecast (stats.disks._forecast_note), not a bare dash. #}
+                        {% if d.forecast_note == "freed" %}
+                        <div class="card-note">{{ _("Space was freed on {date}; a forecast once it fills again").format(date=d.freed_on | czech_date) }}</div>
+                        {% elif d.forecast_note == "measuring" %}
+                        <div class="card-note">{{ _("A forecast after another day of measuring") }}</div>
+                        {% elif d.forecast_note == "not_filling" %}
+                        <div class="card-note">{{ _("Not filling up") }}</div>
+                        {% endif %}
                     </td>
                     {% if can_edit %}
                     <td class="num">

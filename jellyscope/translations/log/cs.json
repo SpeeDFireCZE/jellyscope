@@ -230,5 +230,9 @@
     "bazarr: could not read the missing subtitles, the last known languages stay: %s": "bazarr: chybějící titulky se nepodařilo načíst, zůstávají poslední známé jazyky: %s",
     "%s: the counts were not updated: %s": "%s: počty se nepodařilo aktualizovat: %s",
     "demo: the downloaded data of %s could not be deleted: %s": "demo: stažená data aplikace %s nešlo smazat: %s",
-    "task %s is running already, not started again": "uloha %s uz bezi, znovu se nespousti"
+    "task %s is running already, not started again": "uloha %s uz bezi, znovu se nespousti",
+    "database setting %s: %s -> %s (by %s, holds now)": "nastaveni databaze %s: %s -> %s (zmenil %s, plati hned)",
+    "database setting %s: %s -> %s (by %s, after a restart)": "nastaveni databaze %s: %s -> %s (zmenil %s, po restartu)",
+    "no free connection to the database for %s %s: %s (%s more not logged)": "zadne volne spojeni do databaze pro %s %s: %s (%s dalsich nezapsano)",
+    "the database cannot be reached for %s %s: %s (%s more not logged)": "databaze neni dosazitelna pro %s %s: %s (%s dalsich nezapsano)"
 }

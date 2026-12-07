@@ -739,7 +739,13 @@ nonsense: files under any of its paths count towards it, not towards the
 physical disk, and every file counts on exactly one disk (a path may also
 sit above several library folders, one quota for all of them). Every disk
 is set up in its own dialog (the Edit button at the end of its row), where
-a physical disk can also get its own name instead of its libraries'. Two
+a physical disk can also get its own name instead of its libraries'. When
+space is freed on a disk at once (a move, a deletion of 1 GB or more) and
+the period would otherwise look like the disk is emptying, the freed space
+is left out and the forecast counts what the disk used apart from it, so a
+move does not hide a disk that fills again; regular clean-ups keep the
+period's net pace. A disk without a forecast says why (not filling, space
+freed, or another day of measuring needed). Two
 volumes that look like one disk (Docker) are only flagged; the admin
 decides, and can take the answer back. On older Jellyfin without the
 per-folder report, one capacity entered by hand (in GB or TB) in *Settings
@@ -1422,13 +1428,25 @@ one file, there is nothing to install, and it is plenty for a household.
 .venv/bin/python -m pip install -r requirements-postgres.txt
 ```
 
-To switch, fill in the connection, then **Test connection**, **Copy data
-into the selected database** (copies everything from the old database),
-**Save and use after restart** and **Restart Jellyscope**.
+To switch, fill in the connection and press **Save**. Jellyscope tests the
+connection and asks in a window whether to copy the data of the current
+database into the new one: **Copy the data and save**, or **Save without
+copying** for a database that already holds the data. Then **Restart
+Jellyscope**.
 
 Two safeguards: the settings are **not saved** until the connection works,
 so you cannot lock yourself out, and the copy empties the target first, so
 running it twice duplicates nothing.
+
+On PostgreSQL the app keeps a **pool** of connections and lends them out
+instead of connecting for every query. **Most connections at once** sets
+its ceiling (1 to 100, 8 by default); a change of the pool alone holds at
+once, and the page shows how many connections are in use and open. When
+every connection is taken for 10 seconds, a page answers **503** ("Jellyscope
+is busy", with `Retry-After: 10`) and the API `{"error": "busy"}`, instead
+of an error page. Every connection carries TCP keepalive, so one that died
+on the way (a firewall, NAT, a router restart) is noticed within about a
+minute instead of hours.
 
 The database settings are the one thing that does not live in the
 database. They are in `data/database.json`, because they are what tells
@@ -1784,6 +1802,7 @@ jellyscope/
     │   ├── __init__.py     the app: middleware, error pages, connecting the routes
     │   ├── start.py        what starts and stops with the server (lifespan)
     │   ├── body_limit.py   refuses an oversized request body before anything reads it
+    │   ├── busy_pool.py    a full pool of database connections answers 503 "busy", not an error
     │   ├── base.py         what every page needs: context, flashes, guards, CSP
     │   ├── periods.py      the period and kind choice shared by the pages
     │   ├── login.py        first run, sign-in, sign-out

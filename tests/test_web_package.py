@@ -68,7 +68,8 @@ PACKAGE = PROJECT / "jellyscope" / "web"
 # The modules of the package (a subpackage under its folder's name).
 MODULES = ["__init__", "start", "base", "settings", "periods", "login", "my_account", "dashboards",
            "library", "users", "history", "network", "status", "disks", "arr", "seerr", "video", "legacy",
-           "music", "books", "album", "book", "music_library", "books_library", "library_kinds", "body_limit"]
+           "music", "books", "album", "book", "music_library", "books_library", "library_kinds", "body_limit",
+           "busy_pool"]
 SETTINGS = "settings"               # the subpackage of the Settings page
 # Subpackages: their entry point (__init__.py) exposes the names of their modules.
 SUBPACKAGES = (SETTINGS, "video", "music", "books")
@@ -264,7 +265,7 @@ POST /setup setup_submit
 POST /video/languages/preferred languages_preferred
 '''.strip().splitlines())
 MIDDLEWARE = [('BaseHTTPMiddleware', 'security_headers'), ('BaseHTTPMiddleware', 'legacy_query_middleware'),
-              ('ApiUsageLog', ''), ('SessionMiddleware', ''), ('LegacySession', ''), ('BodyLimit', ''),
+              ('ApiUsageLog', ''), ('BusyPool', ''), ('SessionMiddleware', ''), ('LegacySession', ''), ('BodyLimit', ''),
               ('BaseHTTPMiddleware', 'account_language_middleware'), ('BaseHTTPMiddleware', 'viewer_scope_middleware'),
               ('BaseHTTPMiddleware', 'demo_mode_middleware')]
 ERROR_HANDLERS = ['fastapi.exceptions.HTTPException', 'fastapi.exceptions.RequestValidationError',

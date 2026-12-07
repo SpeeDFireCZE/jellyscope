@@ -51,6 +51,7 @@ from .accounts import KEY_OPTIONS, _key_tree, _root_key_permissions
 from .common import (
     COMMON_ZONES,
     _capacity_for_form,
+    _draft_clear,
     _draft_read,
     _generation_mismatch,
     _tidy_counts,
@@ -343,7 +344,14 @@ def _section_database(account: dict[str, Any]) -> dict[str, Any]:
         our_image=config.our_image,
         psycopg_available=db.psycopg_available(),
         pool_available=db.pool_available(),
+        # The pool's state while the app runs on PostgreSQL (None on SQLite), and a refused value by its field.
+        pool_state=db.pool_stats(),
+        database_problems=_draft_read(account, "database_problems") or {},
+        # Save found another database: the window asking whether to copy the data opens (once).
+        database_confirm=bool(_draft_read(account, "database_confirm")),
     )
+    _draft_clear(account, "database_problems")      # shown once
+    _draft_clear(account, "database_confirm")
     return context
 
 

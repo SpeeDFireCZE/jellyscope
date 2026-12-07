@@ -230,5 +230,9 @@
     "bazarr: could not read the missing subtitles, the last known languages stay: %s": "bazarr: could not read the missing subtitles, the last known languages stay: %s",
     "%s: the counts were not updated: %s": "%s: the counts were not updated: %s",
     "demo: the downloaded data of %s could not be deleted: %s": "demo: the downloaded data of %s could not be deleted: %s",
-    "task %s is running already, not started again": "task %s is running already, not started again"
+    "task %s is running already, not started again": "task %s is running already, not started again",
+    "database setting %s: %s -> %s (by %s, holds now)": "database setting %s: %s -> %s (by %s, holds now)",
+    "database setting %s: %s -> %s (by %s, after a restart)": "database setting %s: %s -> %s (by %s, after a restart)",
+    "no free connection to the database for %s %s: %s (%s more not logged)": "no free connection to the database for %s %s: %s (%s more not logged)",
+    "the database cannot be reached for %s %s: %s (%s more not logged)": "the database cannot be reached for %s %s: %s (%s more not logged)"
 }

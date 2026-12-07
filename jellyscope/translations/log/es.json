@@ -230,5 +230,9 @@
     "bazarr: could not read the missing subtitles, the last known languages stay: %s": "bazarr: no se pudieron leer los subtítulos que faltan, se mantienen los últimos idiomas conocidos: %s",
     "%s: the counts were not updated: %s": "%s: no se pudieron actualizar los recuentos: %s",
     "demo: the downloaded data of %s could not be deleted: %s": "demo: no se pudieron borrar los datos descargados de %s: %s",
-    "task %s is running already, not started again": "la tarea %s ya se está ejecutando, no se inicia de nuevo"
+    "task %s is running already, not started again": "la tarea %s ya se está ejecutando, no se inicia de nuevo",
+    "database setting %s: %s -> %s (by %s, holds now)": "ajuste de la base de datos %s: %s -> %s (por %s, vale ya)",
+    "database setting %s: %s -> %s (by %s, after a restart)": "ajuste de la base de datos %s: %s -> %s (por %s, tras reiniciar)",
+    "no free connection to the database for %s %s: %s (%s more not logged)": "ninguna conexión libre a la base de datos para %s %s: %s (%s más sin registrar)",
+    "the database cannot be reached for %s %s: %s (%s more not logged)": "la base de datos no es accesible para %s %s: %s (%s más sin registrar)"
 }

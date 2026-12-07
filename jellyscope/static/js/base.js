@@ -84,6 +84,14 @@
         }
     });
 
+    // A window the server drew to be shown at once (Settings -> Database: whether to copy the data): open it modal,
+    // so the keyboard and a screen reader land in it. Once the page is read - this script runs in its head.
+    document.addEventListener("DOMContentLoaded", function () {
+        document.querySelectorAll("dialog[data-open-on-load]").forEach(function (dialog) {
+            if (typeof dialog.showModal === "function" && !dialog.open) { dialog.showModal(); }
+        });
+    });
+
     // A field changed: submit the form (a filter without a button), or show
     // the name of the chosen file (the file picker has its own look, the bare
     // field is hidden).

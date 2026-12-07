@@ -35,6 +35,9 @@ MEASURED = ("jellyfin", "disk")
 DISK_KINDS = ("physical", "virtual")
 # The disk key of a Jellyfin without the disks broken down (scanner.disks.SINGLE_DISK; scanner imports stats).
 SINGLE_DISK = "library"
+# Space freed between two snapshots from this much on (a move, a deletion) is taken out of a pace that says
+# "emptying" (disk_pace, 6 Dec 2026). Smaller rises (a temporary file gone) stay in the pace.
+FREED_BYTES = 1024 ** 3
 
 
 def disk_snapshots(days: Any = 90) -> dict[str, list[dict[str, Any]]]:
@@ -109,6 +112,58 @@ def _segment(series: list[dict[str, Any]], fingerprint: str | None = None) -> li
             break
         segment.insert(0, row)
     return segment
+
+
+def _used_without_freed(source: str, series: list[dict[str, Any]]) -> tuple[int, str | None]:
+    """What the disk used over the series apart from the space freed at once (FREED_BYTES or more between two
+    snapshots), and the last day that happened (None = never). A measured disk uses free space, one counted from its
+    files grows its library."""
+    used, freed_on = 0, None
+    for before, after in zip(series, series[1:]):
+        if source in MEASURED:
+            if before["free"] is None or after["free"] is None:
+                continue
+            change = int(before["free"]) - int(after["free"])
+        else:
+            change = int(after["library"] or 0) - int(before["library"] or 0)
+        if -change >= FREED_BYTES:
+            freed_on = str(after["day"])
+            continue
+        used += change
+    return used, freed_on
+
+
+def disk_pace(source: str, free: Any, series: list[dict[str, Any]]) -> tuple[float | None, int | None, str | None]:
+    """(bytes per day, days left, the day space was freed or None) - one rule for the Disks card, runs_out_first and
+    the disk's Library growth.
+
+    The pace over the period (_pace) as before. Only when it says "emptying" and space was freed in the period at
+    once (a move, a deletion) does the freed space come out: the pace is then what the disk used apart from it. So a
+    move does not hide a disk that fills again for the whole period (6 Dec 2026), while a regular clean-up (a
+    sawtooth) and a one-day blip keep the period's net pace - counting from the last freeing broke both.
+    """
+    daily, days_left = _pace(source, free, series)
+    if daily is None or daily > 0:
+        return daily, days_left, None
+    used, freed_on = _used_without_freed(source, series)
+    if freed_on is None:
+        return daily, days_left, None
+    day_span = (date.fromisoformat(series[-1]["day"]) - date.fromisoformat(series[0]["day"])).days
+    daily = used / day_span
+    if daily <= 0 or free is None:
+        return daily, None, freed_on
+    return daily, int(int(free) / daily), freed_on
+
+
+def _forecast_note(daily: float | None, days_left: int | None, free: Any, freed_on: str | None) -> str | None:
+    """Why a disk has no forecast, for the card: "freed" (space was freed and it used nothing apart from it),
+    "measuring" (one snapshot since its settings changed), "not_filling"; None = it has one, or its free space is
+    unknown. The caller gives None for a disk without snapshots in the period."""
+    if days_left is not None or free is None:
+        return None
+    if freed_on and (daily is None or daily <= 0):
+        return "freed"
+    return "measuring" if daily is None else "not_filling"
 
 
 def _pace(source: str, free: Any, series: list[dict[str, Any]]) -> tuple[float | None, int | None]:
@@ -215,13 +270,16 @@ def disks_overview(days: Any = 90,
             row["daily"] = growth_result.get("daily") if growth_result.get("enough_data") else None
             row["days_left"] = growth_result.get("days_left")
             continue
-        daily, days_left = _pace(
-            str(row["source"] or ""), row["free"], _segment(series_by_disk.get(row["key"], []), row["fingerprint"]))
+        snapshots = series_by_disk.get(row["key"], [])
+        daily, days_left, freed_on = disk_pace(str(row["source"] or ""), row["free"],
+                                               _segment(snapshots, row["fingerprint"]))
         # The fallback only for a disk measured in the period: a past period before its first snapshot has no free
         # space of its own (the chart says nothing there), today's would be a number for another time.
-        if daily is None and disk_growth is not None and row["free"] is not None and series_by_disk.get(row["key"]):
+        if daily is None and disk_growth is not None and row["free"] is not None and snapshots:
             daily, days_left = _files_pace(days, row["key"], row["free"], disk_growth)
-        row["daily"], row["days_left"] = daily, days_left
+        row["daily"], row["days_left"], row["freed_on"] = daily, days_left, freed_on
+        # Why there is none - not for a past period before the disk's first snapshot (nothing measured there).
+        row["forecast_note"] = _forecast_note(daily, days_left, row["free"], freed_on) if snapshots else None
     with_forecast = [row for row in state["disks"] if row["days_left"] is not None]
     state["earliest"] = min(with_forecast, key=lambda row: row["days_left"]) if with_forecast else None
     return state
@@ -254,7 +312,7 @@ def runs_out_first(days: Any = 90,
     best, measured = None, False
     for disk, series in current.items():
         last_row = series[-1]
-        daily, days_left = _pace(str(last_row["source"] or ""), last_row["free"], _segment(series))
+        daily, days_left, _ = disk_pace(str(last_row["source"] or ""), last_row["free"], _segment(series))
         if daily is None and disk_growth is not None and last_row["free"] is not None:
             daily, days_left = _files_pace(days, disk, last_row["free"], disk_growth)
         measured = measured or daily is not None

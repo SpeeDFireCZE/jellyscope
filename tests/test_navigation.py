@@ -100,6 +100,12 @@ check(not personal(jf_admin, "/users")["my_statistics"]["active"]
       and not personal(jf_admin, "/users/u-petr")["my_statistics"]["active"],
       "...but not lit on the list of users nor on somebody else's page")
 check("my_history" not in personal(jf_admin, "/"), "the administrator's History is the shared one: no My history")
+lit = [e["key"] for e in navigation.menu(jf_admin, "/users/u-boss") if e["active"]]
+check(lit == ["my_statistics"], f"on their own page only My statistics is lit, not Users too ({lit})")
+lit = [e["key"] for e in navigation.menu(jf_admin, "/users/u-petr") if e["active"]]
+check(lit == ["users"], f"on somebody else's page Users is lit ({lit})")
+lit = [e["key"] for e in navigation.menu(jf_viewer, "/users/u-petr") if e["active"]]
+check(lit == ["my_statistics"], f"...the same for a viewer on their own page ({lit})")
 check("my_statistics" not in personal(admin, "/"), "a local administrator has no person in Jellyfin: no My statistics")
 mine = personal(jf_viewer, "/users/u-petr")
 check(mine.get("my_statistics", {}).get("url") == "/users/u-petr" and mine["my_statistics"]["active"] and "my_history" in mine,

@@ -162,6 +162,10 @@ def summarise(config: dialect.DatabaseConfig) -> dict[str, int]:
                     continue
                 row = conn.execute(f"SELECT COUNT(*) AS n FROM {table}").fetchone()
                 counts[table] = int(dict(row)["n"]) if row else 0
-    except Exception:  # noqa: BLE001 - an unreachable database is not a bug of the program
+    except Exception as error:  # noqa: BLE001 - an unreachable database is not a bug of the program
+        # A full pool goes through: the page answers 503 at once (web/busy_pool.py) instead of drawing on and
+        # waiting its 10 s again at the next query.
+        if db.is_pool_timeout(error):
+            raise
         return {}
     return counts

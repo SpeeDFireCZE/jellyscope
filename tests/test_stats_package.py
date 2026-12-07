@@ -102,7 +102,7 @@ SUBMODULES: dict[str, list[str]] = {
     "network": ["_network_rows", "_seconds", "_flow_events", "_Flows", "network_flows", "bandwidth_timeline", "flow_now",
                 "SHORTEST_LIVE_WINDOW", "LIVE_STEP_SECONDS", "MAX_LIVE_POINTS", "bandwidth_live", "bandwidth_daily_peaks",
                 "bandwidth_summary", "bandwidth_by"],
-    "disks": ["MEASURED", "DISK_KINDS", "SINGLE_DISK", "disk_snapshots", "complete_disks", "disk_changes", "_has_kinds", "_segment",
+    "disks": ["MEASURED", "DISK_KINDS", "SINGLE_DISK", "disk_snapshots", "complete_disks", "disk_changes", "_has_kinds", "_segment", "FREED_BYTES", "_used_without_freed", "disk_pace", "_forecast_note",
               "_pace", "files_forecast", "_files_pace", "disks_to_choose", "_outside_series", "outside_series", "disks_overview", "runs_out_first"],
     "growth": ["_backfilled_curve", "library_state", "snapshots", "_first_snapshot", "_period_days", "_anchor", "_free_space_now",
                "library_growth", "_growth_base", "_segment_start", "_SERIES_MEMO", "disk_growth_memo", "disk_growth_series", "_disk_growth_series", "disk_growth", "_by_disk",

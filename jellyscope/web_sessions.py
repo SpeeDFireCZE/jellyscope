@@ -59,11 +59,13 @@ def _lock_errors() -> tuple[type[Exception], ...]:
     return (sqlite3.OperationalError,)
 
 
-def _write(sql: str, params: Any, best_effort: bool = False) -> int:
+def _write(sql: str, params: Any, best_effort: bool = False, in_request: bool = False) -> int:
     """One write. Returns how many rows it changed.
 
     best_effort: a write on the side (see the module's docstring) - it waits for the lock SIDE_WRITE_WAIT_MS at
-    most and is skipped (0) when it cannot have it.
+    most and is skipped (0) when it cannot have it. in_request: a side write of a request lets a full pool through
+    - skipped, the request went on to its next query and waited another 10 s before its 503; outside a request (the
+    clean-up of the quick sync, the start) a full pool is skipped like a lock, the task goes on.
     """
     try:
         with db.connect() as conn:
@@ -71,8 +73,8 @@ def _write(sql: str, params: Any, best_effort: bool = False) -> int:
                 conn.execute(dialect.short_lock_wait(conn.kind, SIDE_WRITE_WAIT_MS))
             cursor = conn.execute(sql, params)
             conn.commit()
-    except _lock_errors():
-        if not best_effort:
+    except _lock_errors() as error:
+        if not best_effort or (in_request and db.is_pool_timeout(error)):
             raise
         return 0
     return int(cursor.rowcount or 0)
@@ -104,21 +106,21 @@ def account_of(token: Any) -> dict[str, Any] | None:
         return None
     last_used = str(row.pop("session_last_used_at") or "")
     if last_used < _cutoff(LIFETIME_SECONDS):
-        end(token, best_effort=True)
+        end(token, best_effort=True, in_request=True)
         return None
     if last_used < _cutoff(TOUCH_SECONDS):
         _write("UPDATE web_sessions SET last_used_at = ? WHERE token_hash = ?", (db.utcnow(), token_hash),
-               best_effort=True)
+               best_effort=True, in_request=True)
     return row
 
 
-def end(token: Any, best_effort: bool = False) -> None:
+def end(token: Any, best_effort: bool = False, in_request: bool = False) -> None:
     """Ends one session: every copy of its cookie stops opening the account.
 
     best_effort for a session a check refused (web.base.current_account), never for signing out.
     """
     if isinstance(token, str) and token:
-        _write("DELETE FROM web_sessions WHERE token_hash = ?", (_hash(token),), best_effort)
+        _write("DELETE FROM web_sessions WHERE token_hash = ?", (_hash(token),), best_effort, in_request)
 
 
 def end_all(account_id: int, best_effort: bool = False) -> int:

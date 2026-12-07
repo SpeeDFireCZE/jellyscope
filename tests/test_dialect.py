@@ -344,12 +344,18 @@ else:
 
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
+        # Only the running configuration builds the shared pool (6. 12. 2026): another one connects directly.
+        running_before = db._db_config
+        check(db._get_pool(pg_config) is None, "a configuration that is not the running one gets no pool")
+        db._db_config = pg_config
         pool = db._get_pool(pg_config)
         check(pool is not None, "the pool was built")
-        check(pool.max_size == db.POOL_MAX_SIZE, f"the ceiling is {db.POOL_MAX_SIZE}")
+        check(pool.max_size == 8, f"the ceiling is the default 8 ({pool.max_size})")
         check(db._get_pool(pg_config) is pool, "a second call returns the same pool")
+        db._db_config = other_config
         check(db._get_pool(other_config) is not pool, "another server = a new pool")
         db.close_pool()
+        db._db_config = running_before
         check(db._pool is None, "close_pool() tidied the pool away")
 
         # A switched-off choice means "no pool", even when the library is there.

@@ -43,7 +43,7 @@
        so nothing flickers on loading. JavaScript only switches the class
        when you click another kind of database - see app.js. Without
        JavaScript the part that really applies stays visible. #}
-    <form method="post" action="/settings/database"
+    <form method="post" action="/settings/database" id="db-form"
           class="db-form {{ 'is-postgres' if database.kind == 'postgres' else 'is-sqlite' }}"
           data-db-form>
         <div class="radio-set" role="radiogroup" aria-labelledby="database-title">
@@ -144,34 +144,72 @@
                     </span>
                 </label>
             </div>
+
+            {# The pool's ceiling (6. 12. 2026): 1-100, empty = 8. A refused value comes back by the field with its
+               reason (database_problems), nothing saved. #}
+            {% set pool_problem = database_problems.get("pg_pool_max") %}
+            <div class="field">
+                <label for="pg_pool_max">{{ _("Most connections at once") }}</label>
+                <input type="number" id="pg_pool_max" name="pg_pool_max" min="1" max="100" step="1" inputmode="numeric"
+                       value="{{ pool_problem[0] if pool_problem else database.pool_max }}"
+                       {% if pool_problem %}aria-invalid="true" aria-describedby="pg_pool_max_problem pg_pool_max_hint"
+                       {% else %}aria-describedby="pg_pool_max_hint"{% endif %}>
+                {% if pool_problem %}
+                <p class="field-error" id="pg_pool_max_problem">{{ _(pool_problem[1]) }}</p>
+                {% endif %}
+                <p class="hint" id="pg_pool_max_hint">{{ _("From 1 to 100, 8 when empty. Each connection holds a process on the database server; more of them serve more requests at once.") }}</p>
+            </div>
+            {% if pool_state %}
+            <p class="hint" id="pool-state">
+                {% if pool_state.pool %}
+                {{ _("Connections: {used} in use, {open} open, at most {max}").format(used=pool_state.used, open=pool_state.open, max=pool_state.max) }}
+                {% else %}
+                {{ _("No pool: a new connection for every use") }}
+                {% endif %}
+            </p>
+            {% endif %}
         </div>
 
         <div class="btn-row">
-            {# Three buttons, one form: they differ by the value of "action",
-               so all the fields need not be copied three times. #}
+            {# Test and Save (7 Dec 2026: one button instead of Save and Copy). Saving another database than the
+               running one opens the window below - copy the data and save, or save without copying. #}
             <button data-keep-scroll class="btn" type="submit" name="action" value="test">
                 {{ _("Test connection") }}
             </button>
             <button data-keep-scroll class="btn primary" type="submit" name="action" value="save">
-                {{ _("Save and use after restart") }}
+                {{ _("Save") }}
             </button>
-            <button data-keep-scroll class="btn" type="submit" name="action" value="migrate">
-                {{ _("Copy data into the selected database") }}
-            </button>
-        </div>
-
-        <div class="flash warning" style="margin-top:16px">
-            <span class="dot"></span>
-            <span>{{ _("The copy empties the target database first and only then writes the data. Save the settings only after the copy has finished.") }}</span>
-        </div>
-
-        {# The most common misunderstanding: a person just wants to connect to a database
-           they have already, and presses Move data - which wipes it. #}
-        <div class="flash info" style="margin-top:10px">
-            <span class="dot"></span>
-            <span>{{ _("Connecting to a database that already holds data (after reinstalling the app, say)? Then do NOT run the transfer; just Save the settings and restart. The app connects to it and the data stays where it is.") }}</span>
         </div>
     </form>
+
+    {# Drawn open by the server after Save found another database (database_confirm): nothing is saved before a
+       choice. Its buttons send the form above (form="db-form") with the fields as they were. #}
+    {% if database_confirm %}
+    <dialog class="modal" id="modal-db-copy" aria-labelledby="modal-db-copy-title" data-open-on-load>
+        <form method="dialog" class="modal-head">
+            <h2 id="modal-db-copy-title">{{ _("Copy the data into the new database?") }}</h2>
+            <button class="btn modal-close" type="submit" aria-label="{{ _("Close") }}">&times;</button>
+        </form>
+        <p>{{ _("After a restart Jellyscope uses {database}. Copy the data of the current database into it now?").format(database=database.describe()) }}</p>
+        <div class="flash warning">
+            <span class="dot"></span>
+            <span>{{ _("The copy empties the target database first and only then writes the data.") }}</span>
+        </div>
+        <div class="flash info" style="margin-top:10px">
+            <span class="dot"></span>
+            <span>{{ _("Connecting to a database that already holds data (after reinstalling the app, say)? Then do NOT run the transfer: choose Save without copying. The app connects to it and the data stays where it is.") }}</span>
+        </div>
+        <div class="btn-row">
+            <button data-keep-scroll class="btn primary" type="submit" form="db-form" name="action" value="copy_and_save">
+                {{ _("Copy the data and save") }}
+            </button>
+            <button data-keep-scroll class="btn" type="submit" form="db-form" name="action" value="save_without_copy">
+                {{ _("Save without copying") }}
+            </button>
+            <button class="btn" type="button" data-close-modal>{{ _("Cancel") }}</button>
+        </div>
+    </dialog>
+    {% endif %}
 
     {% if database_counts %}
     <div class="table-wrap" style="margin-top:18px">

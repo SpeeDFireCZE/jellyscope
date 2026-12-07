@@ -3,6 +3,9 @@
 A part of the subpackage web/settings (see jellyscope/web/settings/__init__.py)."""
 from __future__ import annotations
 
+import dataclasses
+from pathlib import Path
+
 from fastapi import APIRouter, Depends, Form, Request
 from fastapi.responses import RedirectResponse
 from typing import Any
@@ -10,7 +13,7 @@ from typing import Any
 from ... import db, dbmigrate, dialect, i18n, jellyfin, services
 from ...config import BASE_DIR as PROJECT_DIR
 from ...jellyfin import JellyfinClient, JellyfinError, QUICK_TIMEOUT
-from ..base import _clamp, _flash, log, require_admin
+from ..base import _clamp, _flash, config as app_config, log, require_admin
 from .common import _draft_clear, _draft_read, _draft_save
 
 router = APIRouter()
@@ -132,6 +135,7 @@ def settings_database(
     # default "" = off. That is also why Form(True) cannot go
     # here - it could be switched on, but never off again.
     pg_use_pool: str = Form(""),
+    pg_pool_max: str = Form(""),
     action: str = Form("save"),
     account: dict[str, Any] = Depends(require_admin),
 ):
@@ -141,6 +145,7 @@ def settings_database(
     to it at all. So it is saved into the file data/database.json.
     """
     current = db.database_config()
+    saved = dialect.load_config(PROJECT_DIR, str(app_config.database_path))
     # The password is never written into the form, so an empty field means
     # "keep what is known already". The draft comes first in that order:
     # after testing the connection exactly what was tested is to be saved.
@@ -156,7 +161,19 @@ def settings_database(
         password=pg_password or (draft.password if draft else "")
                  or current.password,
         use_pool=bool(pg_use_pool),
+        # What is saved, not what runs: while a restart is pending the two differ, and the saved one is the base.
+        pool_max=saved.pool_max,
     )
+    # The pool's ceiling (6. 12. 2026): read for PostgreSQL only, empty = the default 8; a wrong value is refused by
+    # the field and nothing is saved, the rest of the form kept as a draft.
+    if candidate.is_postgres:
+        pool_max, problem = _read_pool_max(pg_pool_max)
+        if problem:
+            _draft_save(account, "database", candidate)
+            # Said by the field only (the page shows it there, named for a screen reader) - not twice.
+            _draft_save(account, "database_problems", {"pg_pool_max": (pg_pool_max, problem)})
+            return RedirectResponse("/settings?section=database", status_code=303)
+        candidate = dataclasses.replace(candidate, pool_max=pool_max)
 
     # Neither the test nor the move saves anything, but the draft values are held -
     # otherwise the user would fill them in again after every click.
@@ -169,39 +186,113 @@ def settings_database(
         return RedirectResponse("/settings?section=database", status_code=303)
 
     if action == "migrate":
+        # A page opened before the one Save button (7 Dec 2026) still sends it: copy only, as it did.
         ok, message = db.test_connection(candidate)
         if not ok:
             _flash(request, "The target database is not reachable: {reason}", "error",
                    reason=message)
             return RedirectResponse("/settings?section=database", status_code=303)
-
         result = dbmigrate.copy_all(current, candidate)
-        if result.get("table"):
-            _flash(request, "The transfer stopped at table {table}, nothing was changed: {error}",
-                   "error", table=result["table"], error=result.get("error", ""))
-        elif result.get("status") != "ok":
-            _flash(request, result.get("message", "Transfer failed."), "error")
-        else:
-            _flash(
-                request,
-                "Transferred {n} rows. Save the settings and restart "
-                "so the application switches to the new database.",
-                "success",
-                n=result["total"],
-            )
+        if not _copy_failed(request, result):
+            _flash(request, "Transferred {n} rows. Save the settings and restart "
+                   "so the application switches to the new database.", "success", n=result["total"])
         return RedirectResponse("/settings?section=database", status_code=303)
 
     ok, message = db.test_connection(candidate)
     if not ok:
+        _draft_save(account, "database", candidate)
         _flash(request, "Not saving, the connection does not work: {reason}", "error",
                reason=message)
         return RedirectResponse("/settings?section=database", status_code=303)
 
+    # One Save button (7 Dec 2026): another database than the running one asks first, in a window, whether to copy
+    # the data into it - nothing is saved before the choice; the running one with other settings saves at once.
+    if action == "save" and not _same_database(current, candidate):
+        _draft_save(account, "database", candidate)
+        _draft_save(account, "database_confirm", True)
+        return RedirectResponse("/settings?section=database", status_code=303)
+    copied = None
+    if action == "copy_and_save":
+        result = dbmigrate.copy_all(current, candidate)
+        if _copy_failed(request, result):
+            _draft_save(account, "database", candidate)
+            return RedirectResponse("/settings?section=database", status_code=303)
+        copied = result["total"]
+
     dialect.save_config(PROJECT_DIR, candidate)
     _draft_clear(account, "database")   # saved, the draft is of no use any more
-    _flash(
-        request,
-        "Database settings saved. The change takes effect after a restart.",
-        "success",
-    )
+    live = _only_pool_changed(current, candidate)
+    _log_pool_change(saved, candidate, account, live)
+    if live:
+        # The same database, only the pool switched or its ceiling changed: it holds now - the pool's identity
+        # changed, so the next connection makes a new one (connections lent out close when they come back).
+        db.database_config(reload=True)
+        _flash(request, "Database settings saved.", "success")
+    elif copied is not None:
+        _flash(request, "Copied {n} rows and saved. Restart Jellyscope so it switches to the new database.",
+               "success", n=copied)
+    else:
+        _flash(request, "Database settings saved. The change takes effect after a restart.", "success")
     return RedirectResponse("/settings?section=database", status_code=303)
+
+
+def _copy_failed(request: Request, result: dict[str, Any]) -> bool:
+    """Says why a copy of the data failed (True), or nothing (False) when it went through."""
+    if result.get("table"):
+        _flash(request, "The transfer stopped at table {table}, nothing was changed: {error}",
+               "error", table=result["table"], error=result.get("error", ""))
+        return True
+    if result.get("status") != "ok":
+        _flash(request, result.get("message", "Transfer failed."), "error")
+        return True
+    return False
+
+
+def _same_database(running: dialect.DatabaseConfig, saved: dialect.DatabaseConfig) -> bool:
+    """Is it the same database (the same file, or the same server and database)? Then saving asks nothing."""
+    if running.kind != saved.kind:
+        return False
+    if running.is_postgres:
+        return (running.host, running.port, running.database) == (saved.host, saved.port, saved.database)
+    # A relative path lies in the app's home, as db opens it (not in the working folder).
+    def where(path: str) -> Path:
+        file = Path(path).expanduser()
+        return (file if file.is_absolute() else PROJECT_DIR / file).resolve()
+    return where(running.path) == where(saved.path)
+
+
+POOL_MAX_PROBLEM = "Enter a whole number from 1 to 100."
+
+
+def _read_pool_max(raw: str) -> tuple[int, str]:
+    """The ceiling from the form: (the number, "") or (0, the problem). Empty = the default."""
+    text = (raw or "").strip()
+    if not text:
+        return dialect.POOL_MAX_DEFAULT, ""
+    # ASCII digits only and at most three of them: isdigit() alone takes "²" or "①", which int() refuses (a 500).
+    if not (text.isascii() and text.isdigit() and len(text) <= 3) \
+            or not dialect.POOL_MAX_RANGE[0] <= int(text) <= dialect.POOL_MAX_RANGE[1]:
+        return 0, POOL_MAX_PROBLEM
+    return int(text), ""
+
+
+def _only_pool_changed(running: dialect.DatabaseConfig, saved: dialect.DatabaseConfig) -> bool:
+    """Is the saved database the running one, only with another pool (on/off, the ceiling)?"""
+    pool_keys = ("use_pool", "pool_max")
+    return ({k: v for k, v in running.to_dict().items() if k not in pool_keys}
+            == {k: v for k, v in saved.to_dict().items() if k not in pool_keys})
+
+
+def _log_pool_change(saved: dialect.DatabaseConfig, new: dialect.DatabaseConfig, account: dict[str, Any],
+                     live: bool) -> None:
+    """The pool's settings changed against what was saved go to the log with who changed them and when they hold -
+    the application's log is the record of changed settings (db._log_change)."""
+    for key in ("use_pool", "pool_max"):
+        before, after = getattr(saved, key), getattr(new, key)
+        if before == after:
+            continue
+        if live:
+            log.info("database setting %s: %s -> %s (by %s, holds now)", key, before, after, account.get("username", "?"))
+        else:
+            log.info("database setting %s: %s -> %s (by %s, after a restart)", key, before, after,
+                     account.get("username", "?"))

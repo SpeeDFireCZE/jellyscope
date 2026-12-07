@@ -116,6 +116,37 @@ def page(error: BaseException | str, language: str = i18n.SOURCE_LANGUAGE) -> st
                        sections="\n".join(sections))
 
 
+# A full pool of connections to PostgreSQL (6. 12. 2026, web/__init__.py BusyPool): every connection was taken for
+# 10 s. The same plain page, nothing read from the database - another read would wait its 10 s again.
+BUSY_TITLE = "Jellyscope is busy"
+BUSY = "Jellyscope is busy: every connection to the database is taken. Try again in a moment."
+BUSY_SECTION = """<section{css} lang="{language}">
+  <h1>{title}</h1>
+  <p>{message}</p>
+</section>"""
+
+
+# The same PoolTimeout while the database cannot be reached (the pool could not open its connections): not "busy" -
+# that would send the administrator to raise the ceiling instead of looking at the database server.
+UNREACHABLE_TITLE = "Jellyscope cannot reach its database"
+UNREACHABLE = ("Jellyscope cannot reach its database right now. Try again in a moment; if it lasts, check that the "
+               "database server is running.")
+
+
+def busy_page(language: str = i18n.SOURCE_LANGUAGE, unreachable: bool = False) -> str:
+    """The page of a full pool (or of a database the pool cannot reach) in `language`, English below it."""
+    title_key, message_key = (UNREACHABLE_TITLE, UNREACHABLE) if unreachable else (BUSY_TITLE, BUSY)
+
+    def section(lang: str, css: str = "") -> str:
+        return BUSY_SECTION.format(css=css, language=lang, title=html.escape(i18n.translate(title_key, lang)),
+                                   message=html.escape(i18n.translate(message_key, lang)))
+    sections = [section(language)]
+    if language != i18n.SOURCE_LANGUAGE:
+        sections.append(section(i18n.SOURCE_LANGUAGE, ' class="source"'))
+    return PAGE.format(language=language, title=html.escape(i18n.translate(title_key, language)),
+                       sections="\n".join(sections))
+
+
 def app(error: BaseException | str) -> Starlette:
     """A server that answers anything with that one page, in the browser's language."""
 

@@ -319,8 +319,8 @@ Read access is enough; the app never writes to media files.
 
 ## PostgreSQL
 
-Optional. In **Settings → Database**, fill in the connection, then *Test
-connection*, *Copy data into the selected database*, and restart.
+Optional. In **Settings → Database**, fill in the connection, press *Save*,
+choose *Copy the data and save* in the window, and restart.
 
 ```sql
 CREATE USER jellyscope WITH PASSWORD '...';

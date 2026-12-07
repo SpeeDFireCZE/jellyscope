@@ -16,7 +16,7 @@ from ..base import BACK_TO_IMPORT, CAPACITY_UNITS, _clamp, _flash, _import_messa
 
 # The draft of the database settings.
 #
-# The buttons "Test connection" and "Copy data into the selected database" save nothing - after them the
+# "Test connection", and Save while its window asks whether to copy the data, save nothing - after them the
 # page loads again and the form would go back to what is saved. So you fill in
 # the server, the port, the user and the password, test the connection, it says "works"
 # - and the form is empty again and switched to SQLite. Hence the values being

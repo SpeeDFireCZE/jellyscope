@@ -179,6 +179,8 @@ def menu(account: dict[str, Any] | None, path: str,
 
     viewer = access.own_viewer(account)
     entries = _personal(account, path)
+    # The own page (My statistics) lies under /users too: lit there, the Users section is not lit as well.
+    own_page_lit = any(entry["active"] for entry in entries)
     for section in SECTIONS:
         # A viewer has their own history above; the shared one is not for them.
         if section.key == "history" and viewer:
@@ -186,7 +188,7 @@ def menu(account: dict[str, Any] | None, path: str,
         if not has(section.available):
             continue
         pages = [{"key": page.key, "label": _page_label(page), "url": page.url,
-                  "active": _is_open(path, page.prefixes)}
+                  "active": _is_open(path, page.prefixes) and not own_page_lit}
                  for page in section.pages if _page_available(page, memo) and may_open(page.url)]
         if not pages:
             continue

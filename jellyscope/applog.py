@@ -254,6 +254,8 @@ ERROR_VALUES: dict[str, tuple[int, ...]] = {
     '%s sync failed: %s': (1,),
     '%s: the counts were not updated: %s': (1,),
     'address %s could not be located: %s': (1,),
+    'no free connection to the database for %s %s: %s (%s more not logged)': (2,),
+    'the database cannot be reached for %s %s: %s (%s more not logged)': (2,),
     'aligning the imported history failed: %s': (0,),
     'backup %s could not be deleted: %s': (1,),
     'backup %s skipped by the pruning, its time cannot be read: %s': (1,),

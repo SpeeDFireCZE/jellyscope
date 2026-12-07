@@ -10,6 +10,30 @@ grows rather than a new one arriving.
 The database migrates itself on start, so upgrading is `git pull` and a
 restart.
 
+## Unreleased
+
+## 1.9.4
+
+Switch the database with one Save button, see the PostgreSQL pool at work, and keep disk forecasts after a move.
+
+### ✨ Features
+
+- Set the PostgreSQL pool's ceiling and see its connections in Settings → Database
+- Switch the database with one Save button that asks whether to copy the data
+
+### 🐛 Fixes
+
+- Answer 503 "busy" instead of an error page when every connection is taken
+- Notice a dead PostgreSQL connection within a minute (TCP keepalive)
+- Keep a disk's forecast after space was moved off it, and say why a forecast is missing
+- Light only My statistics in the menu on one's own page, not Users too
+
+### 🔧 Changes
+
+- Update `httpx` to 0.29.0
+
+**Full Changelog**: https://github.com/SpeeDFireCZE/jellyscope/compare/1.9.3...1.9.4
+
 ## 1.9.3
 
 Choose how each task is scheduled, read every section through the API, and give Network traffic without the addresses.

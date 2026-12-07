@@ -4271,3 +4271,5 @@ table.forget-table form { display: inline; }
 #modal-api-docs tr.api-section th { padding-top: 14px; text-align: left; }
 #modal-api-docs .api-area { display: block; margin-top: 3px; color: var(--text-muted); font-size: 12.5px; }
 
+/* A value a form refused, under its field (Settings -> Database, the pool's ceiling). */
+.field-error { color: var(--critical, #e5484d); font-size: 13px; margin: 4px 0 0; }

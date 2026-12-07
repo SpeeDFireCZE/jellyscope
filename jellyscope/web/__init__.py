@@ -18,7 +18,7 @@ the application (app.include_router):
 
 * `__init__` - the application: app, middleware, error handling, attaching the routes
 * `start` - start and shutdown (lifespan)
-* `body_limit` - the ceiling of a request's body, before anything reads it
+* `body_limit`, `busy_pool` - the ceiling of a request's body, before anything reads it; a full pool of connections = 503
 * `base` - what every page needs (templates, context, flash messages, the sign-in guard)
 * `settings` - Settings
 * `periods` - the choice of the period and of the kind of content
@@ -94,7 +94,7 @@ from .periods import ALLOWED_DAYS, DAY_LABELS
 from .start import lifespan
 
 # The submodules with routes - app.include_router at the end of the file attaches them.
-from . import (album, arr, body_limit, books, dashboards, disks, history, legacy, library, login, music, my_account, network, seerr, settings,
+from . import (album, arr, body_limit, books, busy_pool, dashboards, disks, history, legacy, library, login, music, my_account, network, seerr, settings,
                status, users, video)
 from ..arr.registry import connected as _arr_connected
 from ..music import has_music as _has_music
@@ -267,10 +267,10 @@ app.add_middleware(
     max_age=web_sessions.LIFETIME_SECONDS,      # a record on the server lives as long (web_sessions.py)
     # same_site="lax": the cookie is not sent with a request from a foreign site - its form cannot act in your name.
     same_site="lax",
-    # Behind an HTTPS proxy SECURE_COOKIES=1 in .env: the cookie goes only over an encrypted connection. On
-    # localhost without HTTPS it stays off, otherwise nobody would sign in.
+    # Behind an HTTPS proxy SECURE_COOKIES=1 in .env: the cookie only over HTTPS (off on localhost, or nobody signs in).
     https_only=config.secure_cookies,
 )
+app.add_middleware(busy_pool.BusyPool)     # a full pool = 503: outside the session, inside the API's log
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
 # The read API. A module and a guard of its own: pages prove themselves by the
@@ -327,8 +327,8 @@ _last_write_error = 0.0
 
 async def _record_usage(scope, result: int) -> None:
     global _last_write_error
-    key = (scope.get("state") or {}).get("api_key_in_log")
-    if not key:
+    key, state = (scope.get("state") or {}).get("api_key_in_log"), scope.get("state") or {}
+    if not key or state.get(busy_pool.STATE_KEY):     # a full pool's answer: the write would wait 10 s again
         return
     path = scope["path"]
     query = scope.get("query_string", b"").decode("latin-1")
@@ -378,11 +378,11 @@ legacy.wire_up(app)
 @app.middleware("http")
 async def security_headers(request: Request, call_next):
     response = await call_next(request)
-    # The OpenStreetMap basemap changes two headers (CSP and Referrer-Policy).
-    # When the settings cannot be read (the database is down right now), the strict
-    # variant holds - a header must not bring the response down, nor /health or styles.
+    # The OpenStreetMap basemap changes two headers (CSP and Referrer-Policy). When the settings cannot be read (the
+    # database is down right now), the strict variant holds - a header must not bring the response down, nor /health
+    # or styles; a full pool's answer (busy_pool.py) reads none at all, it would wait another 10 s.
     try:
-        osm = _map_basemap() == "osm"
+        osm = not busy_pool.is_busy_answer(response) and _map_basemap() == "osm"
     except Exception:  # noqa: BLE001 - any error = strict headers
         osm = False
     # "Do not guess the content type." Without it the browser ignores the declared

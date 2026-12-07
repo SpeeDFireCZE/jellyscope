@@ -23,8 +23,9 @@ import os
 import re
 import sqlite3
 import sys
+import threading
 import time
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from datetime import datetime, UTC
 from pathlib import Path
 from typing import Any
@@ -362,16 +363,25 @@ def _lock_against_1_8(conn: Any) -> None:
 _pool: Any = None
 _pool_key: tuple | None = None
 
-# The ceiling is 8: the collector in the background + a few concurrent requests
-# from the web. A higher number would not help - the requests are served by a
-# limited number of threads anyway - and would only hold processes on the
-# database server for nothing.
-POOL_MAX_SIZE = 8
+# The ceiling is the administrator's (Settings -> Database, `DatabaseConfig.pool_max`, 8 by default): the collector
+# in the background + a few concurrent requests from the web. Higher rarely helps - the requests are served by a
+# limited number of threads anyway - and holds processes on the database server for nothing.
+
+# TCP keepalive on every connection to PostgreSQL (6. 12. 2026): one that died on the way (a firewall, NAT, a router
+# restarted) is known in about a minute - 30 s idle, then 3 probes 10 s apart. Without it a query waits for the
+# system's timeout, on Linux up to two hours.
+KEEPALIVE = {"keepalives": 1, "keepalives_idle": 30, "keepalives_interval": 10, "keepalives_count": 3}
 
 
 def _pool_identity(config: dialect.DatabaseConfig) -> tuple:
-    """What tells us the pool belongs to another server than now."""
-    return (config.host, config.port, config.database, config.user, config.password)
+    """What tells us the pool belongs to another server than now - or should be of another size."""
+    return (config.host, config.port, config.database, config.user, config.password, config.pool_max)
+
+
+# Guards the swap of the shared pool (6. 12. 2026): a change of the pool in Settings holds at once, so requests, the
+# collector and the scheduler may all see a new identity together - without the lock each built a pool and closed
+# the others', and a request got PoolClosed.
+_pool_lock = threading.Lock()
 
 
 def close_pool() -> None:
@@ -382,68 +392,144 @@ def close_pool() -> None:
     timeout.
     """
     global _pool, _pool_key
-    if _pool is not None:
-        try:
-            _pool.close()
-        except Exception:  # noqa: BLE001 - an error does not matter while shutting down
-            pass
-    _pool = None
-    _pool_key = None
+    with _pool_lock:
+        old, _pool, _pool_key = _pool, None, None
+    _close_quietly(old)
+
+
+def _close_quietly(pool: Any) -> None:
+    """Closes a pool that is no longer the shared one. Its lent connections close when they come back."""
+    if pool is None:
+        return
+    try:
+        pool.close()
+    except Exception:  # noqa: BLE001 - an error does not matter while shutting down
+        pass
+
+
+def _is_running(config: dialect.DatabaseConfig) -> bool:
+    """Is it the configuration the app runs with? Only that one may build, swap or close the shared pool."""
+    return config.to_dict() == database_config().to_dict()
 
 
 def _get_pool(config: dialect.DatabaseConfig) -> Any:
     """Returns the pool for the given connection, or None.
 
-    None means "go the old way, connection by connection". It happens in two
-    cases, and neither is an error:
+    None means "go the old way, connection by connection". It happens when:
 
-      * the user switched the pool off in Settings,
-      * the psycopg_pool library is not available and cannot be installed.
+      * the database is SQLite, or the user switched the pool off in Settings,
+      * the psycopg_pool library is not available and cannot be installed,
+      * the configuration is not the running one (a page drawn before a change was saved, the target of copying
+        the data): it connects directly and never touches the shared pool - it would close the pool others use.
 
-    In both cases the application keeps working, only it connects anew for
+    In all cases the application keeps working, only it connects anew for
     every query. On the same network the difference is small, over a WAN
     noticeable - but it has to work always.
     """
     global _pool, _pool_key
 
-    if not config.use_pool:
-        close_pool()
+    if not config.is_postgres or not config.use_pool:
+        if _is_running(config):
+            close_pool()
         return None
 
     identity = _pool_identity(config)
-    if _pool is not None and _pool_key == identity:
-        return _pool
+    with _pool_lock:
+        # Under the lock: a check before it could pass a configuration that a reload made stale meanwhile, which
+        # would then swap the new pool back for an old one.
+        if not _is_running(config):
+            return None
+        if _pool is not None and _pool_key == identity and not _pool.closed:
+            return _pool
+        try:
+            from psycopg.rows import dict_row
+            from psycopg_pool import ConnectionPool
+        except ImportError:
+            return None
+        old = _pool
+        _pool = ConnectionPool(
+            conninfo="",
+            kwargs={
+                "host": config.host,
+                "port": config.port,
+                "dbname": config.database,
+                "user": config.user,
+                "password": config.password,
+                "row_factory": dict_row,
+                "connect_timeout": 10,
+                **KEEPALIVE,
+            },
+            min_size=1,
+            max_size=config.pool_max,
+            # When every connection is lent out, wait at most 10 s, then fail.
+            # Without a limit the request would get stuck forever.
+            timeout=10.0,
+            max_idle=300.0,
+            open=True,
+            name="jellyscope",
+        )
+        _pool_key = identity
+        pool = _pool
+    _close_quietly(old if old is not pool else None)
+    return pool
 
-    close_pool()
+
+# By pool (its id): the successful and the failed connections counted at the last check, and whether that check found
+# the database unreachable. Read and written by web/busy_pool.py only, in the event loop - no lock needed.
+_last_check: dict[int, tuple[int, int, bool]] = {}
+
+
+def is_pool_timeout(error: BaseException) -> bool:
+    """Is it psycopg_pool's PoolTimeout (every connection taken, or the database unreachable)? False without the
+    library - then there is no pool to time out."""
+    try:
+        from psycopg_pool import PoolTimeout
+    except ImportError:
+        return False
+    return isinstance(error, PoolTimeout)
+
+
+def pool_is_full() -> bool | None:
+    """Was the shared pool full - every connection open and lent out, the database answering? None = no pool.
+
+    psycopg_pool raises the same PoolTimeout when the database cannot be reached. A healthy pool with clients waiting
+    grows to its ceiling, so fewer connections open than the ceiling = it cannot open them: unreachable (False). At
+    the ceiling (which counts the attempts under way too): unreachable when it never connected, or when no connection
+    succeeded since the last check and either it failed again or that check found it unreachable - the pool retries
+    with a backoff of up to minutes, so new failures alone come rarely. Errors of a past outage the pool recovered
+    from (its successes grew since) do not count.
+    """
+    pool = _pool
+    if pool is None or pool.closed:
+        return None
+    counts = pool.get_stats()
+    failed = int(counts.get("connections_errors", 0))
+    succeeded = int(counts.get("connections_num", 0)) - failed
+    seen_succeeded, seen_failed, was_unreachable = _last_check.get(id(pool), (0, 0, False))
+    no_success_since = succeeded <= seen_succeeded
+    # `pool_size` counts the attempts under way too, so a fresh pool against a dead server sits at its ceiling.
+    unreachable = (int(counts.get("pool_size", 0)) < pool.max_size or succeeded == 0
+                   or (no_success_since and (was_unreachable or failed > seen_failed)))
+    _last_check.clear()                                 # only the shared pool's entry is kept
+    _last_check[id(pool)] = (succeeded, failed, unreachable)
+    return not unreachable and int(counts.get("pool_available", 0)) == 0
+
+
+def _borrow(stack: ExitStack, pool: Any) -> Any:
+    """A connection from the pool, or None = connect directly. A pool swapped meanwhile (closed under the request)
+    is asked once more as the new one - nothing ran on it yet, so trying again is safe; a pool switched off meanwhile
+    leaves no new one, and the request connects directly (it used to end in PoolClosed, a 500)."""
+    from psycopg_pool import PoolClosed
 
     try:
-        from psycopg.rows import dict_row
-        from psycopg_pool import ConnectionPool
-    except ImportError:
-        return None
-
-    pool = ConnectionPool(
-        conninfo="",
-        kwargs={
-            "host": config.host,
-            "port": config.port,
-            "dbname": config.database,
-            "user": config.user,
-            "password": config.password,
-            "row_factory": dict_row,
-            "connect_timeout": 10,
-        },
-        min_size=1,
-        max_size=POOL_MAX_SIZE,
-        # When every connection is lent out, wait at most 10 s, then fail.
-        # Without a limit the request would get stuck forever.
-        timeout=10.0,
-        max_idle=300.0,
-        open=True,
-        name="jellyscope",
-    )
-    _pool, _pool_key = pool, identity
-    return pool
+        return stack.enter_context(pool.connection())
+    except PoolClosed:
+        fresh = _get_pool(database_config())
+        if fresh is None:
+            return None
+        if fresh is pool:
+            raise
+        return stack.enter_context(fresh.connection())
 
 
 class DatabaseUnavailable(TranslatableError):
@@ -565,6 +651,7 @@ def _open_raw(config: dialect.DatabaseConfig) -> Any:
             password=config.password,
             row_factory=dict_row,
             connect_timeout=10,
+            **KEEPALIVE,
         )
 
         # The connection's time zone has to be the one the application counts in.
@@ -642,11 +729,13 @@ def connect(config: dialect.DatabaseConfig | None = None) -> Iterator[Connection
     # lending it to the next one.
     pool = _get_pool(config) if config.is_postgres else None
     if pool is not None:
-        with pool.connection() as raw:
-            connection = Connection(raw, config.kind)
-            yield connection
-            connection.commit()
-        return
+        with ExitStack() as stack:
+            raw = _borrow(stack, pool)
+            if raw is not None:
+                connection = Connection(raw, config.kind)
+                yield connection
+                connection.commit()
+                return
 
     connection = Connection(_open_raw(config), config.kind)
     try:
@@ -733,6 +822,20 @@ def psycopg_available() -> bool:
     install it. Advice you do not need only takes up space and confuses.
     """
     return _importable("psycopg")
+
+
+def pool_stats() -> dict[str, Any] | None:
+    """The pool's state for Settings -> Database. None = not PostgreSQL; {"pool": False} = connection by connection;
+    otherwise {"pool": True, "used", "open", "max"} (psycopg_pool's own counts, read without a connection)."""
+    config = database_config()
+    if not config.is_postgres:
+        return None
+    pool = _get_pool(config)
+    if pool is None:
+        return {"pool": False}
+    counts = pool.get_stats()
+    size, available = int(counts.get("pool_size", 0)), int(counts.get("pool_available", 0))
+    return {"pool": True, "used": max(0, size - available), "open": size, "max": int(counts.get("pool_max", config.pool_max))}
 
 
 def pool_available() -> bool:

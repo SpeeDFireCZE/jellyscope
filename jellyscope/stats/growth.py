@@ -12,8 +12,8 @@ from typing import Any
 
 from .. import content_kinds, db, formatting
 from .content_history import Changes, all_changes, complete_library_rows, kind_changes, series_from_changes
-from .disks import (DISK_KINDS, _pace, _segment, complete_disks, disk_changes, files_forecast, runs_out_first,
-                    disk_snapshots)
+from .disks import (DISK_KINDS, _segment, complete_disks, disk_changes, disk_pace, disk_snapshots, files_forecast,
+                    runs_out_first)
 from .periods import _from_day_before, _local_day, _as_period
 from .tech import RESOLUTION_CASE, RANGE_CASE
 
@@ -518,7 +518,7 @@ def disk_growth(days: Any, key: str) -> dict[str, Any]:
 
     The increase and "daily" from the disk's curve, from the end of the day before the period (see _from_day_before).
     "The space runs out in" and the free space the same as the Disks card and the notifications: the pace over the
-    last segment of snapshots with the same disk settings (stats.disks._pace). A period that ends before the disk's
+    last segment of snapshots with the same disk settings (stats.disks.disk_pace). A period that ends before the disk's
     first snapshot has only the backfill: then there is neither the free space nor a forecast. The disks' snapshots
     carry no count of items, hence `item_count` None. The curve is the chart's one (disk_growth_series): within
     disk_growth_memo() it is computed once - the backfill walks the items of the whole library.
@@ -533,8 +533,8 @@ def disk_growth(days: Any, key: str) -> dict[str, Any]:
     result["item_count"] = None
     result["free_space"] = last_snapshot["free"] if last_snapshot else None
     if last_snapshot:
-        pace, result["days_left"] = _pace(str(last_snapshot["source"] or ""), last_snapshot["free"],
-                                          _segment(snapshot_series))
+        pace, result["days_left"], _ = disk_pace(str(last_snapshot["source"] or ""), last_snapshot["free"],
+                                                 _segment(snapshot_series))
         if pace is None:
             # The snapshots give no pace yet (a single one in the segment): the curve's own growth.
             result["days_left"] = files_forecast(result["free_space"], result)
