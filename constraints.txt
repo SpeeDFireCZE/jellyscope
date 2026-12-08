@@ -31,9 +31,9 @@ click==8.5.1                # uvicorn
 h11==0.16.0                 # uvicorn, httpcore - reads HTTP/1.1
 httpcore==1.0.9             # httpx
 httptools==0.9.0            # uvicorn[standard] - the fast HTTP parser
-idna==3.20                  # httpx, anyio
+idna==3.21                  # httpx, anyio
 MarkupSafe==3.0.4           # Jinja2 - the escaping of the pages
-opentelemetry-api==1.45.2   # FastAPI (tracing, which Jellyscope does not switch on)
+opentelemetry-api==1.46.1   # FastAPI (tracing, which Jellyscope does not switch on)
 pydantic==2.14.4            # FastAPI
 pydantic_core==2.50.5       # pydantic
 python-dotenv==1.2.4        # uvicorn[standard]
