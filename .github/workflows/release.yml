@@ -24,19 +24,23 @@ on:
     # novější ne.
     tags: ["v*", "[0-9]*"]
 
+# Read-only by default. The tests and every pip install run without the right to write, and their checkout keeps no
+# token in .git/config: code they run could otherwise push commits or tags to this public repository or change its
+# releases (audit 14 Dec 2026). Only the job that creates the release may write, and it runs nothing installed.
+# Every action is pinned to a commit (a moved tag cannot swap its code); Dependabot keeps the pins current.
 permissions:
-  contents: write   # bez toho vydání nevznikne
+  contents: read
 
 jobs:
-  release:
+  test:
     runs-on: ubuntu-latest
 
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
-          fetch-depth: 0   # kvůli poznámkám z historie commitů
+          persist-credentials: false
 
-      - uses: actions/setup-python@v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: "3.13"
           cache: pip
@@ -66,6 +70,18 @@ jobs:
               python "$soubor" > /dev/null || { echo "FAIL $soubor"; selhalo=$((selhalo + 1)); }
           done
           exit $selhalo
+
+  release:
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write   # bez toho vydání nevznikne
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 0   # kvůli poznámkám z historie commitů
+          persist-credentials: false   # gh gets the token in its own step, git needs none
 
       - name: Create the release
         env:
@@ -111,4 +127,7 @@ jobs:
     uses: ./.github/workflows/docker-image.yml
     with:
       version: ${{ github.ref_name }}
-    secrets: inherit
+    # Only the two it needs, not every secret of the repository.
+    secrets:
+      DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+      DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}

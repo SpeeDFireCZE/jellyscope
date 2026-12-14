@@ -15,6 +15,11 @@ on:
         description: "Tag it as latest too"
         type: boolean
         default: true
+    secrets:
+      DOCKERHUB_USERNAME:
+        required: true
+      DOCKERHUB_TOKEN:
+        required: true
   workflow_dispatch:
     inputs:
       version:
@@ -26,7 +31,9 @@ on:
         type: boolean
         default: true
 
-# Only reads the code: the image goes to Docker Hub with its own login, not with the GitHub token.
+# Only reads the code: the image goes to Docker Hub with its own login, not with the GitHub token. The Docker Hub
+# token is handed to third-party actions, so each is pinned to a commit: a moved tag (the tj-actions/changed-files
+# attack of 2025) cannot run foreign code with it (audit 14 Dec 2026). Dependabot keeps the pins current.
 permissions:
   contents: read
 
@@ -35,27 +42,28 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Stažení kódu z repozitáře
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           ref: ${{ inputs.version || github.ref }}
+          persist-credentials: false
 
       # arm64 (Raspberry Pi 4/5 on a 64-bit system, Apple Silicon) is built under emulation. Every compiled
       # dependency has an aarch64 wheel on PyPI, so nothing compiles; 32-bit ARM (armv7) would need a compiler.
       - name: Emulace ARM (QEMU)
-        uses: docker/setup-qemu-action@v3
+        uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130  # v3.7.0
 
       - name: Sestavení pro víc platforem (Buildx)
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f  # v3.12.0
 
       - name: Přihlášení k Docker Hubu
-        uses: docker/login-action@v3
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9  # v3.7.0
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
       - name: Příprava verzí (tagů)
         id: meta
-        uses: docker/metadata-action@v5
+        uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051  # v5.10.0
         with:
           images: ${{ secrets.DOCKERHUB_USERNAME }}/jellyscope
           tags: |
@@ -63,7 +71,7 @@ jobs:
             type=raw,value=latest,enable=${{ inputs.latest }}
 
       - name: Sestavení a nahrání na Docker Hub
-        uses: docker/build-push-action@v5
+        uses: docker/build-push-action@ca052bb54ab0790a636c9b5f226502c73d547a25  # v5.4.0
         with:
           context: .
           platforms: linux/amd64,linux/arm64
