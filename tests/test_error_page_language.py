@@ -55,11 +55,12 @@ def page(user: str, language: str, path: str) -> tuple[int, str]:
 
 
 print("--- a reason of a 404 in the reader's language ---")
+# German is a contributor's file (Weblate): its sentence when he has translated it (he did on 8 Dec 2026, which
+# broke the fixed English expected here), English - the source, never Czech - until then.
+GERMAN = json.loads((PROJECT / "jellyscope" / "translations" / "de.json").read_text(encoding="utf-8"))
 for language, sentence in (("cs", "Knihovna nenalezena."), ("en", "Library not found."),
                            ("es", "Biblioteca no encontrada."),
-                           # German is the contributor's file (PR #23): a sentence he has not translated yet
-                           # shows in English, the source - never Czech.
-                           ("de", "Library not found.")):
+                           ("de", GERMAN.get("Library not found.", "Library not found."))):
     code, text = page("error_admin", language, "/library/no-such-library")
     check(code == 404 and sentence in text, f"{language}: {sentence} ({code})")
 code, text = page("error_admin", "en", "/library/no-such-library")

@@ -10,6 +10,16 @@ grows rather than a new one arriving.
 The database migrates itself on start, so upgrading is `git pull` and a
 restart.
 
+## Unreleased
+
+### 🔧 Changes
+
+- Update FastAPI to 0.168.0, uvicorn to 0.56.0, psycopg to 3.3.10 and four more
+
+### 🌍 Translations
+
+- Update German from Weblate
+
 ## 1.9.5
 
 A security release after a review of the whole project, with stronger sign-in protection and many fixes to the database, imports and updates.
