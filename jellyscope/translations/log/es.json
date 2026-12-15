@@ -234,5 +234,12 @@
     "database setting %s: %s -> %s (by %s, holds now)": "ajuste de la base de datos %s: %s -> %s (por %s, vale ya)",
     "database setting %s: %s -> %s (by %s, after a restart)": "ajuste de la base de datos %s: %s -> %s (por %s, tras reiniciar)",
     "no free connection to the database for %s %s: %s (%s more not logged)": "ninguna conexión libre a la base de datos para %s %s: %s (%s más sin registrar)",
-    "the database cannot be reached for %s %s: %s (%s more not logged)": "la base de datos no es accesible para %s %s: %s (%s más sin registrar)"
+    "the database cannot be reached for %s %s: %s (%s more not logged)": "la base de datos no es accesible para %s %s: %s (%s más sin registrar)",
+    "the public demo account was refused outside the demo mode": "la cuenta pública de la demo fue rechazada fuera del modo demo",
+    "quick connect not started: too many codes in progress": "quick connect no iniciado: demasiados códigos en curso",
+    "sign-in refused here: too many wrong passwords for one local account": "inicio de sesión rechazado aquí: demasiadas contraseñas incorrectas para una cuenta local",
+    "sign-in through Jellyfin refused here: one more wrong password would lock the account %s": "inicio de sesión mediante Jellyfin rechazado aquí: otra contraseña incorrecta bloquearía la cuenta %s",
+    "sign-in through Jellyfin refused here: too many wrong passwords for one name": "inicio de sesión mediante Jellyfin rechazado aquí: demasiadas contraseñas incorrectas para un nombre",
+    "account %s signed out its other devices (%d sessions)": "la cuenta %s cerró la sesión en sus otros dispositivos (%d sesiones)",
+    "the enabled state cannot be written": "no se puede guardar el estado de activación"
 }

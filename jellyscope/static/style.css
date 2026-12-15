@@ -24,6 +24,13 @@
        on the --surface-2 surface that gave 3.2 : 1 and normal text wants at least 4.5 : 1.
        Guarded by tests/test_contrast.py. */
     --text-muted:      #6e6c67;
+    /* Text in a state's or the application's colour (a badge, a change against the previous period, the bitrate):
+       the bare colours are for marks and lines and gave 2.4-4.4 : 1 as text (audit 14 Dec 2026). Guarded by
+       tests/test_contrast.py. */
+    --good-text:       #055f05;
+    --warning-text:    #7a5000;
+    --serious-text:    #933b16;
+    --accent-text:     #065f86;
     --border:          rgba(11, 11, 11, 0.10);
     --grid:            #e1e0d9;
     --axis:            #c3c2b7;
@@ -123,6 +130,11 @@
 @media (prefers-color-scheme: dark) {
     :root:not([data-theme="light"]) {
         color-scheme: dark;
+        /* On the dark surfaces the bare colours read as text (5.5 : 1 and more). */
+        --good-text:    var(--good);
+        --warning-text: var(--warning);
+        --serious-text: var(--serious);
+        --accent-text:  var(--accent);
 
         --page:           #0d0f17;
         --surface-1:      #161a26;
@@ -190,6 +202,11 @@
 
 :root[data-theme="dark"] {
     color-scheme: dark;
+    /* On the dark surfaces the bare colours read as text (5.5 : 1 and more). */
+    --good-text:    var(--good);
+    --warning-text: var(--warning);
+    --serious-text: var(--serious);
+    --accent-text:  var(--accent);
 
     --page:           #0d0f17;
     --surface-1:      #161a26;
@@ -723,7 +740,7 @@ h3 { font-size: 14px; margin: 0 0 10px; font-weight: 620; color: var(--text-seco
 }
 
 .delta.flat { font-weight: 500; }
-.delta.up   { color: var(--good); }
+.delta.up   { color: var(--good-text); }
 .delta.down { color: var(--critical); }
 .delta.flat { color: var(--text-muted); }
 
@@ -1197,7 +1214,7 @@ h3 { font-size: 14px; margin: 0 0 10px; font-weight: 620; color: var(--text-seco
     font-size: 14px;
     font-weight: 650;
     font-variant-numeric: tabular-nums;
-    color: var(--accent);
+    color: var(--accent-text);
 }
 
 .session-tech { font-size: 12px; color: var(--text-muted); }
@@ -1956,17 +1973,17 @@ details.paths pre {
 
 .session-tags .badge.good {
     background: color-mix(in oklab, var(--good) 20%, transparent);
-    color: color-mix(in oklab, var(--good) 78%, var(--text-primary));
+    color: var(--good-text);
 }
 
 .session-tags .badge.warning {
     background: color-mix(in oklab, var(--warning) 22%, transparent);
-    color: color-mix(in oklab, var(--warning) 82%, var(--text-primary));
+    color: var(--warning-text);
 }
 
 .session-tags .badge.serious {
     background: color-mix(in oklab, var(--serious) 22%, transparent);
-    color: color-mix(in oklab, var(--serious) 82%, var(--text-primary));
+    color: var(--serious-text);
 }
 
 .session-tags .badge.critical {
@@ -3631,6 +3648,7 @@ input[type="checkbox"].menu-toggle { display: none; }
         /* In dark the app's colour is the first series again; dark text belongs
            on it (white on #3987e5 had 3.6 : 1). */
         --accent:     var(--series-1);
+        --accent-text: #5aaaff;   /* the classic blue as text on its dark surfaces (4.3 : 1 bare) */
         --accent-2:   var(--series-1);
         --accent-ink: #04161d;
         --data-color:     var(--series-1);
@@ -3662,6 +3680,7 @@ input[type="checkbox"].menu-toggle { display: none; }
     /* In dark the app's colour is the first series again; dark text belongs
        on it (white on #3987e5 had 3.6 : 1). */
     --accent:     var(--series-1);
+    --accent-text: #5aaaff;   /* the classic blue as text on its dark surfaces (4.3 : 1 bare) */
     --accent-2:   var(--series-1);
     --accent-ink: #04161d;
     --data-color:     var(--series-1);
@@ -3812,7 +3831,7 @@ input[type="checkbox"].menu-toggle { display: none; }
     font-size: 12px;
     font-weight: 600;
     line-height: 1.25;
-    color: var(--text-secondary);
+    color: var(--text-primary);       /* on the poster's placeholder - --text-secondary gave 3.5 : 1 */
 }
 .poster-missing-icon { opacity: 0.75; flex: none; }
 /* A badge with a request's state can be longer than "3 díly": so it wraps
@@ -4273,3 +4292,16 @@ table.forget-table form { display: inline; }
 
 /* A value a form refused, under its field (Settings -> Database, the pool's ceiling). */
 .field-error { color: var(--critical, #e5484d); font-size: 13px; margin: 4px 0 0; }
+
+/* Text for screen readers only - a page's level-one heading where the page shows none (audit 14 Dec 2026). */
+.visually-hidden {
+    position: absolute !important;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
+}

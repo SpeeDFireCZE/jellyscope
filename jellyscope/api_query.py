@@ -55,7 +55,9 @@ _FILTER_KEY = re.compile(r"(?:([a-z0-9_]+)\.)?([a-z0-9_]+)\[([a-z0-9_]+)\]")
 # from Jellyfin): fractions of a second and the Z are dropped, compared in UTC.
 _TIME = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}"
                    r"(?:[ T][0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,9})?Z?)?")
-_INTEGER = re.compile(r"-?[0-9]+")
+# At most 18 digits: Python refuses to convert a text of more than 4300 (a 500, audit 14 Dec 2026, A2-02), and no
+# limit of the API needs more.
+_INTEGER = re.compile(r"-?[0-9]{1,18}")
 # A decimal number with a dot. float() by itself would take `1_0`, `٣`, `５`,
 # `1e3` or a space and a newline around too - none of that belongs in an address.
 _DECIMAL = re.compile(r"-?[0-9]+(?:\.[0-9]+)?")

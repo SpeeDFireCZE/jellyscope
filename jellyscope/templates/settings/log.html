@@ -16,7 +16,7 @@
     <table>
         <thead><tr>
             <th>{{ _("File") }}</th><th class="num">{{ _("Size") }}</th>
-            <th>{{ _("Saved") }}</th><th></th>
+            <th>{{ _("Saved") }}</th><th><span class="visually-hidden">{{ _("Actions") }}</span></th>
         </tr></thead>
         <tbody>
         {% for backup in log_backups %}

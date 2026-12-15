@@ -4,16 +4,19 @@ A part of the web package (see jellyscope/web/__init__.py)."""
 from __future__ import annotations
 
 import asyncio
+import secrets
 import time
+from contextvars import ContextVar
 from typing import Any
 
-from fastapi import APIRouter, Form, Request
+from fastapi import APIRouter, Form, Request, Response
 from fastapi.responses import HTMLResponse, RedirectResponse
+from itsdangerous import BadSignature, URLSafeTimedSerializer
 
 from .. import access, accounts, db, i18n, navigation
 from ..jellyfin import JellyfinClient, JellyfinError, QUICK_TIMEOUT
-from .base import (_flash, current_account, end_session, forget_secret, hold_secret, log, peek_secret,
-                   start_session, templates)
+from .base import (HeldSecretsFull, _flash, config, current_account, end_session, forget_secret, hold_secret,
+                   log, peek_secret, start_session, templates)
 
 router = APIRouter()
 
@@ -116,7 +119,16 @@ async def _refused_without_asking(password: str) -> None:
     return None
 
 
-async def _sign_in_through_jellyfin(name: str, password: str) -> dict[str, Any] | None:
+# Tries at the Jellyfin door still waiting for Jellyfin, by name (casefold) - for its lockout edge. The event loop
+# only, no lock needed.
+_in_flight: dict[str, int] = {}
+# Was a password really checked in this sign-in (by Jellyfin or the local hash)? Only such a failure costs a trusted
+# browser its trust - not Jellyfin being down, its lockout edge or the address's brake (the review of the brakes,
+# 14 Dec 2026). Per request: a context variable, set False by login_submit.
+_password_checked: ContextVar[bool] = ContextVar("password_checked", default=False)
+
+
+async def _sign_in_through_jellyfin(name: str, password: str, trusted: bool = False) -> dict[str, Any] | None:
     """Tries the name and the password against Jellyfin. None = not signed in.
 
     A second way in, not a replacement: the local accounts stay, because when
@@ -139,21 +151,151 @@ async def _sign_in_through_jellyfin(name: str, password: str) -> dict[str, Any] 
     url, api_key = db.jellyfin_connection()
     if not url or not api_key:
         return await _refused_without_asking(password)
+    if not trusted and accounts.name_blocked("jellyfin", name):
+        log.warning("sign-in through Jellyfin refused here: too many wrong passwords for one name")
+        return await _refused_without_asking(password)
 
+    # Never the wrong password that would make Jellyfin lock the account (its own limit and the failures so far, the
+    # owner's decision of 14 Dec 2026): not even a right one is sent then - Quick Connect still is. Tries for the
+    # name still under way count too: two at the same moment both read the failures before either was sent, and
+    # the account got locked (the review of the brakes). The name's try is taken only after that check - a try
+    # refused at the edge is no wrong password - and given back when Jellyfin did not answer.
+    flight = name.strip().casefold()
+    _in_flight[flight] = _in_flight.get(flight, 0) + 1
+    state, took, details = "unknown", False, None
     try:
         async with JellyfinClient(url, api_key, timeout=QUICK_TIMEOUT) as jf:
-            details = await jf.verify_login(name, password)
+            state = await jf.lockout_state(name, pending=_in_flight[flight] - 1)
+            if state != "edge":
+                # A real Jellyfin user's name is never pushed out of the brake's store - known from Jellyfin, or from
+                # the synchronised users when Jellyfin gives no list (the review of the brakes).
+                known = state == "open" or (state == "unknown" and accounts.synced_jellyfin_user(name))
+                took = trusted or accounts.take_name_try("jellyfin", name, known=known)
+                if took:
+                    details = await jf.verify_login(name, password)
+                    _password_checked.set(True)
     except JellyfinError as error:
+        if took and not trusted:
+            accounts.give_back_name_try("jellyfin", name)
         log.warning("could not verify the Jellyfin sign-in: %s", error)
         return None
+    finally:
+        _in_flight[flight] -= 1
+        if not _in_flight[flight]:
+            del _in_flight[flight]
+    # Both refusals take as long as a checked password: the speed would tell that the name exists in Jellyfin.
+    if state == "edge":
+        accounts.note_jellyfin_limit(name)
+        log.warning("sign-in through Jellyfin refused here: one more wrong password would lock the account %s",
+                    name.strip()[:accounts.NAME_SHOWN])
+        return await _refused_without_asking(password)
+    if not took:
+        log.warning("sign-in through Jellyfin refused here: too many wrong passwords for one name")
+        return await _refused_without_asking(password)
 
     if details is None:
         return None
+    accounts.forget_name_tries("jellyfin", name)
     if details["is_disabled"]:
         log.warning("account %s is disabled in Jellyfin, not letting it in",
                     details["name"])
         return None
     return accounts.from_jellyfin(details)
+
+
+async def _sign_in_locally(name: str, password: str, own_name: str, trusted: bool = False) -> dict[str, Any] | None:
+    """A local account's password. The name has a brake of its own (accounts.take_name_try, blocks of at most 15
+    minutes) against guessing from many addresses - not for a browser that signed in to it before (`trusted`), and
+    not for the demo's public account in the demo (its password is public: a brake would only let anybody lock it
+    for everybody). The brake is keyed by the account's own name (`own_name`, _identity): the database finds "ADMİN"
+    as admin too. A blocked name takes as long as a checked one."""
+    from ..demodata import DEMO_USERNAME
+
+    braked = not trusted and not (config.demo_mode and own_name == DEMO_USERNAME)
+    if braked and not accounts.take_name_try("local", own_name):
+        log.warning("sign-in refused here: too many wrong passwords for one local account")
+        return await _refused_without_asking(password)
+    # In a thread: the hash takes a quarter of a second and would hold up every other request.
+    account = await asyncio.to_thread(accounts.authenticate, name, password)
+    _password_checked.set(True)
+    if account is not None:
+        accounts.forget_name_tries("local", own_name)
+    return account
+
+
+# A browser that signed in to a name before is trusted for it (OWASP's device cookies, the review of the brakes,
+# 14 Dec 2026): the name's brake does not hold it back, so a stranger chaining the short blocks of a local
+# administrator cannot keep the administrator out. A signed cookie with a random id and the names' fingerprints;
+# DEVICE_FAILURES wrong passwords from it end its trust for that name (counted here, by its id - a copy of the
+# cookie replays nothing). The address's brake holds for it as for anybody.
+DEVICE_COOKIE = "jellyscope_device"
+DEVICE_DAYS = 180
+DEVICE_NAMES = 10
+DEVICE_FAILURES = 5
+DEVICE_FAILURES_KEPT = 5000
+_device_failures: dict[str, int] = {}
+
+
+def _device_signer() -> URLSafeTimedSerializer:
+    return URLSafeTimedSerializer(config.secret_key, salt="jellyscope-device-trust")
+
+
+def _device(request: Request) -> dict[str, Any] | None:
+    """The browser's device cookie, checked - None when it has none or a forged or expired one."""
+    raw = request.cookies.get(DEVICE_COOKIE)
+    if not raw or len(raw) > 4096:
+        return None
+    try:
+        data = _device_signer().loads(raw, max_age=DEVICE_DAYS * 86400)
+    except BadSignature:
+        return None
+    if not isinstance(data, dict) or not isinstance(data.get("n"), str) or not isinstance(data.get("k"), list):
+        return None
+    return data
+
+
+def _failure_mark(device: dict[str, Any], key: str) -> str:
+    """Where the device's wrong passwords for a name are counted: by its random id, so a copy of the cookie shares
+    them."""
+    return f"{device['n']}:{key}"
+
+
+def _device_trusts(request: Request, door: str, identity: str) -> bool:
+    device = _device(request)
+    if device is None:
+        return False
+    key = accounts.name_key(door, identity)
+    return key in device["k"] and _device_failures.get(_failure_mark(device, key), 0) < DEVICE_FAILURES
+
+
+def _device_failed(request: Request, door: str, identity: str) -> None:
+    device = _device(request)
+    if device is None:
+        return
+    mark = _failure_mark(device, accounts.name_key(door, identity))
+    _device_failures[mark] = _device_failures.pop(mark, 0) + 1
+    while len(_device_failures) > DEVICE_FAILURES_KEPT:
+        del _device_failures[next(iter(_device_failures))]
+
+
+def _trust_device(request: Request, response: Response, door: str, identity: str) -> None:
+    """After a right password (or Quick Connect): the browser is trusted for the name."""
+    device = _device(request) or {"n": secrets.token_hex(16), "k": []}
+    key = accounts.name_key(door, identity)
+    _device_failures.pop(_failure_mark(device, key), None)
+    names = [k for k in device["k"] if isinstance(k, str) and k != key][-(DEVICE_NAMES - 1):] + [key]
+    response.set_cookie(DEVICE_COOKIE, _device_signer().dumps({"n": device["n"], "k": names}),
+                        max_age=DEVICE_DAYS * 86400, httponly=True, samesite="lax", secure=config.secure_cookies,
+                        path="/")
+
+
+def _identity(door: str, username: str) -> str:
+    """The name the brakes and the device cookie know a sign-in by: a local account's own name, the typed one at the
+    Jellyfin door (compared like Jellyfin compares names)."""
+    if door == "local":
+        account_row = accounts.get_by_name(username)
+        return str(account_row["username"]) if account_row else username
+    return username
 
 
 def _brake_name(door: str, username: str) -> str:
@@ -168,8 +310,10 @@ async def login_submit(
     request: Request, username: str = Form(""), password: str = Form(""),
 ):
     # The brake against guessing passwords. The key is the address the attempt came
-    # from - not the user name: by the name somebody else's account could easily be
-    # locked and its owner pushed out.
+    # from: by the name alone somebody else's account could easily be locked and its
+    # owner pushed out. Each name has a brake of its own beside it, against guessing
+    # from many addresses - short for a local account (at most 15 minutes), see
+    # accounts.take_name_try (the owner's decision of 14 Dec 2026).
     address = _client_address(request)
     remaining = accounts.block_remaining(address)
     if remaining:
@@ -184,21 +328,28 @@ async def login_submit(
     # password is checked here only - its password never leaves for Jellyfin and a wrong one is a refusal;
     # any other name goes to Jellyfin (when signing in through it is on). A form from before sends a
     # `method` of its own; it is not read.
-    door = "local" if accounts.has_local_password(username) else "jellyfin"
+    _password_checked.set(False)
+    # A NUL character is no name and no password - PostgreSQL refuses it in a query, which was a 500.
+    clean = "\x00" not in username and "\x00" not in password
+    door = "local" if clean and accounts.has_local_password(username) else "jellyfin"
+    identity = _identity(door, username) if clean else ""
+    # A browser that signed in to this name before (the device cookie): the name's brake does not hold it back.
+    trusted = clean and _device_trusts(request, door, identity)
 
     # Counted before the password is checked and with nothing awaited since the check above,
     # so requests sent at once cannot all pass it while the first ones wait for the answer.
     # A success forgets the attempt again.
     block = accounts.begin_attempt(address, _brake_name(door, username))
 
-    if block:
+    if block or not clean:
         account = None
     elif door == "jellyfin":
-        account = await _sign_in_through_jellyfin(username, password)
+        account = await _sign_in_through_jellyfin(username, password, trusted)
     else:
-        # In a thread: the hash takes a quarter of a second and would hold up every other request.
-        account = await asyncio.to_thread(accounts.authenticate, username, password)
+        account = await _sign_in_locally(username, password, identity, trusted)
     if account is None:
+        if trusted and _password_checked.get():
+            _device_failed(request, door, identity)
         block = block or accounts.attempt_failed(address)
         if block:
             log.warning("sign-in from %s blocked (level %s, %s)", address,
@@ -228,7 +379,9 @@ async def login_submit(
     accounts.forget_failures(address, _brake_name(door, username))
 
     start_session(request, account)
-    return RedirectResponse(_landing_after_login(account), status_code=303)
+    response = RedirectResponse(_landing_after_login(account), status_code=303)
+    _trust_device(request, response, door, identity)
+    return response
 
 
 def _landing_after_login(account: dict[str, Any]) -> str:
@@ -303,14 +456,19 @@ async def login_quick(request: Request):
     # in the server's memory as long as Jellyfin keeps the code; the session carries its handle. A code started
     # before in this browser ends.
     forget_secret(request.session.get("quick_handle"))
-    request.session["quick_handle"] = hold_secret(started["secret"], QUICK_CODE_LIFETIME)
+    try:
+        request.session["quick_handle"] = hold_secret(started["secret"], QUICK_CODE_LIFETIME, kind="quick")
+    except HeldSecretsFull:
+        # The memory of codes in progress is full (a flood of starts): refused, nothing else is dropped (A1-02).
+        log.warning("quick connect not started: too many codes in progress")
+        return _login_error(request, "Too many sign-ins with a code are in progress. Try again in a moment.")
     request.session["quick_started"] = int(time.time())
     return templates.TemplateResponse(
         request, "login_quick.html", {"code_value": started["code"]})
 
 
 @router.get("/login/quick/status")
-async def login_quick_status(request: Request):
+async def login_quick_status(request: Request, response: Response):
     """Asks Jellyfin whether somebody confirmed the code already.
 
     The page asks here every second. The answer is poor on purpose - only
@@ -345,9 +503,13 @@ async def login_quick_status(request: Request):
         return _end_quick(request)
 
     forget_secret(handle)     # a copy of the cookie signs nobody in again
+    # The real person: the name's brake at the password door starts afresh, the browser is trusted for the name.
+    name = str(details.get("name") or "")
+    accounts.forget_name_tries("jellyfin", name)
     account = accounts.from_jellyfin(details)
     start_session(request, account)
     accounts.forget_failures(_client_address(request))     # the starts of codes, not wrong passwords
+    _trust_device(request, response, "jellyfin", name)
     log.info("signed in through Quick Connect: %s", details.get("name"))
     return {"done": True}
 

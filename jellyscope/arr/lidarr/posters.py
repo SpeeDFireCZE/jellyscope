@@ -39,7 +39,7 @@ MAX_REMEMBERED = 5000
 
 def _connection() -> tuple[str, str]:
     """Lidarr's address and key from the settings."""
-    return db.get_setting(f"{SETTINGS_PREFIX}_url", ""), db.get_setting(f"{SETTINGS_PREFIX}_api_key", "")
+    return db.get_settings_together(f"{SETTINGS_PREFIX}_url", f"{SETTINGS_PREFIX}_api_key")
 
 
 def poster_missing(album_id: int | None) -> bool:

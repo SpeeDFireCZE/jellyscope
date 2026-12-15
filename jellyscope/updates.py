@@ -19,6 +19,8 @@ if more applications were running.
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import fcntl
 import json
 import logging
 import os
@@ -28,10 +30,11 @@ import signal
 import sys
 import sysconfig
 import tempfile
+from collections.abc import Iterator
 from datetime import datetime, timedelta, UTC
 from typing import Any
 
-from . import db, i18n
+from . import config, db, i18n
 
 # The application's folder - it is updated from here and requirements.txt lies here.
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -366,7 +369,47 @@ def notes_html(text: str) -> str:
     return release_notes.to_html(text)
 
 
+# One update at a time (audit 14 Dec 2026, A5-03): a second click or a second administrator ran git and pip into the
+# same environment while the first one was installing. The file lock is shared with deploy/update.sh, which takes the
+# same file: the lock in the process alone let the script and the button run git and pip together (the final review).
+_updating = asyncio.Lock()
+ALREADY_UPDATING = "An update is running already. The page refreshes itself once it is done."
+LOCK_FILE = config.BASE_DIR / "data" / "update.lock"
+
+
+@contextlib.contextmanager
+def _held_by_nobody_else() -> Iterator[bool]:
+    """Takes LOCK_FILE for the block: True = taken, False = deploy/update.sh (or another process) holds it."""
+    try:
+        LOCK_FILE.parent.mkdir(parents=True, exist_ok=True)
+        handle = open(LOCK_FILE, "a")
+    except OSError:
+        yield True                    # no data folder to write into: nothing else could have taken it either
+        return
+    with handle:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            yield False
+            return
+        yield True
+
+
 async def update() -> dict[str, Any]:
+    """See _update. A second call while one runs is refused (A5-03), here or in deploy/update.sh."""
+    if _updating.locked():
+        return {"status": "error", "message": ALREADY_UPDATING}
+    async with _updating:
+        with _held_by_nobody_else() as taken:
+            if not taken:
+                return {"status": "error", "message": ALREADY_UPDATING}
+            return await _update()
+
+
+LOCAL_CHANGES = "There are local changes in the app folder. The update would lose them, so I did not run it."
+
+
+async def _update() -> dict[str, Any]:
     """Downloads the new version and installs the dependencies. Does not restart.
 
     Exactly two steps of `deploy/update.sh` are done - `git pull` and
@@ -388,11 +431,10 @@ async def update() -> dict[str, Any]:
     if reason:
         return {"status": "error", "message": reason}
 
-    changes = await _git("diff", "--quiet")
+    # Against HEAD: a staged change counts too (the final review of 14 Dec 2026) - `diff --quiet` saw only the rest.
+    changes = await _git("diff", "--quiet", "HEAD")
     if changes["code"] != 0:
-        return {"status": "error",
-                "message": "There are local changes in the app "
-                           "folder. The update would lose them, so I did not run it."}
+        return {"status": "error", "message": LOCAL_CHANGES}
 
     # One fetch and a remembered commit. On it the translations and the
     # packages are checked and exactly that one is then downloaded
@@ -403,7 +445,7 @@ async def update() -> dict[str, Any]:
                               "a moment."}
     if (await _git("fetch", "--quiet"))["code"] != 0:
         return unavailable
-    verified = (await _git("rev-parse", "@{u}"))["output"].strip()
+    verified = await _target_commit()
     if not re.fullmatch(r"[0-9a-f]{7,64}", verified):
         return unavailable
 
@@ -423,29 +465,29 @@ async def update() -> dict[str, Any]:
                                "your version (code not yet released). "
                                "The update waits for the release."}
 
+    # Whether the merge will go through, before anything is installed: the packages go first (A5-04), and a merge
+    # failing after them left the old code with the new packages (the final review of 14 Dec 2026).
+    blocked = await _merge_blocked(verified)
+    if blocked is None:
+        return unavailable
+    if blocked:
+        return {"status": "error", "message": LOCAL_CHANGES}
+
     failed = await _package_check(verified)
     if failed:
         return failed
 
-    # The way back, should the packages fail after the download (see _put_back).
-    running = (await _git("rev-parse", "HEAD"))["output"].strip()
-    if not re.fullmatch(r"[0-9a-f]{7,64}", running):
-        return unavailable
+    # The packages of the new version first, from its own files, and only then the code (audit 14 Dec 2026, A5-04):
+    # the code used to be merged first, and for the whole pip run (up to half an hour) the old process served the new
+    # templates and scripts to everyone - the mix ends in errors. A failure now downloads nothing, this version keeps
+    # running.
+    failed = await _install_packages(verified)
+    if failed:
+        return failed
 
     pull = await _git("merge", "--ff-only", verified)
     if pull["code"] != 0:
         return {"status": "error", "message": pull["output"][-400:]}
-
-    pip = await _pip("-r", str(ROOT / "requirements.txt"), limit=PIP_TIMEOUT_SECONDS)
-    if pip["code"] != 0:
-        return await _put_back(running, pip["output"])
-    # The PostgreSQL driver is not in requirements.txt (a platform without its packages must not fail every
-    # update). Where it is installed, it goes to the version of requirements-postgres.txt, as with update.sh - or
-    # it would stay at the one of the day of the installation for good. A failure leaves the installed one working.
-    if db.psycopg_available():
-        driver = await _pip("-r", str(ROOT / "requirements-postgres.txt"), limit=PIP_TIMEOUT_SECONDS)
-        if driver["code"] != 0:
-            log.warning("the PostgreSQL driver could not be updated, the installed one keeps working")
 
     log.info("update downloaded: %s", pull["output"].strip().splitlines()[-1:])
     # What was just downloaded is no longer "new". Without this the message
@@ -455,23 +497,64 @@ async def update() -> dict[str, Any]:
     return {"status": "ok", "output": pull["output"]}
 
 
-async def _put_back(running: str, output: str) -> dict[str, Any]:
-    """The packages failed after the download: the code goes back to the commit that runs.
+async def _merge_blocked(verified: str) -> bool | None:
+    """Would `merge --ff-only <verified>` fail? Own commits in the folder (not a fast-forward) or an untracked file the
+    new version adds - git refuses to overwrite it. None = git could not tell."""
+    ancestor = await _git("merge-base", "--is-ancestor", "HEAD", verified)
+    if ancestor["code"] == 1:
+        return True
+    if ancestor["code"] != 0:
+        return None
+    added = await _git("diff", "--name-only", "--diff-filter=A", "-z", "HEAD", verified)
+    if added["code"] != 0:
+        return None
+    paths = [path for path in added["output"].split("\0") if path.strip()]
+    if not paths:
+        return False
+    untracked = await _git("ls-files", "--others", "--exclude-standard", "-z", "--",
+                           *(f":(literal){path}" for path in paths))
+    if untracked["code"] != 0:
+        return None
+    return bool(untracked["output"].strip("\0").strip())
 
-    Left in place, the new code would start at the next restart (for any reason) with the old packages and
-    could fail at import, while the old one goes on running from memory until then.
-    """
-    said = output.strip()[-400:]
-    if (await _git("reset", "--keep", running))["code"] == 0:
-        return {"status": "error",
-                "message": "The packages of the new version could not be installed, so the previous version "
-                           "was put back and keeps running. What pip says: {output}",
-                "parameters": {"output": said}}
-    return {"status": "error",
-            "message": "The packages of the new version could not be installed, and the previous version could "
-                       "not be put back. Before the next restart run in the app folder: git reset --keep {commit} "
-                       "- What pip says: {output}",
-            "parameters": {"output": said, "commit": running}}
+
+async def _install_packages(verified: str) -> dict[str, Any] | None:
+    """Installs the verified commit's packages (requirements.txt, and the PostgreSQL driver where it is installed) -
+    before its code is downloaded. None = done."""
+    with tempfile.TemporaryDirectory() as folder:
+        root = pathlib.Path(folder)
+        source = root if await _materialise(verified, "requirements.txt", root) else ROOT
+        pip = await _pip("-r", str(source / "requirements.txt"), limit=PIP_TIMEOUT_SECONDS)
+        if pip["code"] != 0:
+            return _packages_error(pip["output"])
+        # The PostgreSQL driver is not in requirements.txt (a platform without its packages must not fail every
+        # update). Where it is installed, it goes to the version of requirements-postgres.txt, as with update.sh -
+        # or it would stay at the one of the day of the installation for good. A failure leaves the installed one.
+        if db.psycopg_available():
+            driver_source = root if await _materialise(verified, "requirements-postgres.txt", root) else ROOT
+            driver = await _pip("-r", str(driver_source / "requirements-postgres.txt"), limit=PIP_TIMEOUT_SECONDS)
+            if driver["code"] != 0:
+                log.warning("the PostgreSQL driver could not be updated, the installed one keeps working")
+    return None
+
+
+async def _target_commit() -> str:
+    """The commit the update installs: the found release's tag when a newer release is out (audit 14 Dec 2026,
+    A5-05 - @{u} is whatever main is now, possibly with code not released), otherwise @{u} (translations only,
+    checked by the caller). "" = it cannot be found."""
+    found = db.get_setting(FOUND_VERSION_KEY, "").strip()
+    if state()["is_newer"] and re.fullmatch(r"[0-9]+(\.[0-9]+){1,3}", found):
+        # --force: a release tag re-created upstream (to fix its subject) is taken over, a plain fetch refused to
+        # clobber the local one and every update failed (the final review of 14 Dec 2026).
+        if (await _git("fetch", "--tags", "--force", "--quiet"))["code"] != 0:
+            return ""
+        for tag in (found, f"v{found}"):
+            answer = await _git("rev-parse", "--verify", "--quiet", f"refs/tags/{tag}^{{commit}}")
+            commit = answer["output"].strip()
+            if answer["code"] == 0 and re.fullmatch(r"[0-9a-f]{7,64}", commit):
+                return commit
+        return ""
+    return (await _git("rev-parse", "@{u}"))["output"].strip()
 
 
 def _python_error(required: str) -> dict[str, Any]:
@@ -486,9 +569,45 @@ def _python_error(required: str) -> dict[str, Any]:
             "parameters": {"required": required, "current": "%d.%d" % sys.version_info[:2]}}
 
 
+def _packages_error(pip_output: str) -> dict[str, Any]:
+    """The new version's packages do not install on this server - with the end of what pip says."""
+    return {"status": "error",
+            "message": "The packages of the new version cannot be installed on this server, so "
+                       "nothing was downloaded and this version keeps running. What pip says: {output}",
+            "parameters": {"output": pip_output.strip()[-400:]}}
+
+
 # How many files the new version's requirements.txt may pull in through -r / -c -
 # a safeguard against references in a circle.
 MAX_EMBEDDED = 10
+
+
+async def _materialise(verified: str, name: str, root: pathlib.Path) -> bool:
+    """Writes `name` of the verified commit into the folder, with the files it refers to (-r base.txt,
+    -c constraints.txt) - those from the new version too, otherwise pip would not find them there. False = the
+    commit has no such file."""
+    new = await _git_content("show", f"{verified}:{name}")
+    if new["code"] != 0:
+        return False
+    (root / name).write_text(new["output"], encoding="utf-8")
+    queue = [new["output"]]
+    fetched: set[str] = set()
+    while queue and len(fetched) < MAX_EMBEDDED:
+        for path in re.findall(r"(?m)^\s*(?:-r|-c|--requirement|--constraint)[\s=]+(\S+)",
+                               queue.pop()):
+            path = pathlib.PurePosixPath(path).as_posix()
+            if (path in fetched or path.startswith(("/", "..")) or "/../" in path
+                    or "://" in path):
+                continue
+            fetched.add(path)
+            embedded = await _git_content("show", f"{verified}:{path}")
+            if embedded["code"] != 0:
+                continue
+            target = root / path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(embedded["output"], encoding="utf-8")
+            queue.append(embedded["output"])
+    return True
 
 
 async def _package_check(verified: str) -> dict[str, Any] | None:
@@ -518,32 +637,10 @@ async def _package_check(verified: str) -> dict[str, Any] | None:
         return _python_error(required)
     if (await _git("diff", "--quiet", "HEAD", verified, "--", "requirements.txt", "constraints.txt"))["code"] == 0:
         return None
-    new = await _git_content("show", f"{verified}:requirements.txt")
-    if new["code"] != 0:
-        return None
     with tempfile.TemporaryDirectory() as folder:
         root = pathlib.Path(folder)
-        (root / "requirements.txt").write_text(new["output"], encoding="utf-8")
-        # References to further files (-r base.txt, -c constraints.txt) - those
-        # from the new version too, otherwise pip would not find them in the
-        # temporary folder.
-        queue = [new["output"]]
-        fetched: set[str] = set()
-        while queue and len(fetched) < MAX_EMBEDDED:
-            for path in re.findall(r"(?m)^\s*(?:-r|-c|--requirement|--constraint)[\s=]+(\S+)",
-                                   queue.pop()):
-                path = pathlib.PurePosixPath(path).as_posix()
-                if (path in fetched or path.startswith(("/", "..")) or "/../" in path
-                        or "://" in path):
-                    continue
-                fetched.add(path)
-                embedded = await _git_content("show", f"{verified}:{path}")
-                if embedded["code"] != 0:
-                    continue
-                target = root / path
-                target.parent.mkdir(parents=True, exist_ok=True)
-                target.write_text(embedded["output"], encoding="utf-8")
-                queue.append(embedded["output"])
+        if not await _materialise(verified, "requirements.txt", root):
+            return None
         trial = await _pip("--dry-run", "-r", str(root / "requirements.txt"), limit=PIP_TIMEOUT_SECONDS)
     output = trial["output"]
     if trial["code"] == 0 or "no such option: --dry-run" in output:
@@ -551,10 +648,7 @@ async def _package_check(verified: str) -> dict[str, Any] | None:
     required = _required_python(output)
     if required:
         return _python_error(required)
-    return {"status": "error",
-            "message": "The packages of the new version cannot be installed on this server, so "
-                       "nothing was downloaded and this version keeps running. What pip says: {output}",
-            "parameters": {"output": output.strip()[-400:]}}
+    return _packages_error(output)
 
 
 def _required_python(output: str) -> str:

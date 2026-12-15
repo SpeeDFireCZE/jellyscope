@@ -309,6 +309,8 @@ check(len(files) == count("missing = 0 AND path <> ''") and all(f[1].startswith(
       f"current files come with their paths ({len(files)})")
 check(any(r["kind"] == "books" and r["size"] > 0 for r in content_kinds.history()), "history knows the books")
 
+# wipe() deletes only in the demo's own database (the final review of 14 Dec 2026): this one is marked as such.
+db.set_setting(demodata.CONTENT_KEY, str(demodata.DEMO_CONTENT_VERSION))
 demodata.wipe()
 demodata.seed()
 check(books.has_books() and count("kind = 'book'") >= 5 and count("kind = 'audiobook'") >= 5,

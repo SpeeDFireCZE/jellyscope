@@ -34,7 +34,9 @@ os.environ["JELLYSCOPE_DEMO"] = "0"
 from fastapi.testclient import TestClient  # noqa: E402
 
 from _network import refuse_network  # noqa: E402
+from _package import substitute  # noqa: E402
 from jellyscope import accounts, db, dbmigrate, web  # noqa: E402
+from jellyscope.web import settings as web_settings  # noqa: E402
 
 failures = 0
 
@@ -48,6 +50,10 @@ def check(condition: bool, label: str, detail: str = "") -> None:
 
 refuse_network()
 db.init_db()
+# A switch to another database restarts the application at once (audit 14 Dec 2026, A3-09): what the collector and
+# the tasks wrote until a manual restart stayed in the old database. Here the restart is only counted.
+restarts: list[bool] = []
+restore_restart = substitute(web_settings, "_schedule_restart", lambda: restarts.append(True))
 running = db.database_config()
 accounts.create("boss", "longpassword", is_admin=True)
 admin = TestClient(web.app)
@@ -86,6 +92,7 @@ else:
     same = saved().get("path") == running.path
 check(not window_open(page) and same and "Database settings saved" in page, "the same database: saved, no window",
       f"({ {k: v for k, v in saved().items() if k != 'password'} })")
+check(not restarts, f"...and no restart: the same database holds at once ({restarts})")
 
 print("--- another database: the window asks first ---")
 CONFIG.unlink()
@@ -107,7 +114,9 @@ page = post("copy_and_save", target)
 check(saved().get("path") == target, f"saved after the copy ({saved()})")
 copied = sqlite3.connect(target).execute("SELECT username FROM accounts").fetchall()
 check(copied == [("boss",)], f"the data is in the new database ({copied})")
-check("Copied" in page and "Restart Jellyscope" in page and not window_open(page), "it says so and asks for a restart")
+check("Copied" in page and "restarting on the new database" in page and not window_open(page),
+      "it says so and restarts on the new database")
+check(len(restarts) == 1, f"...at once, nothing written meanwhile stays in the old one ({restarts})")
 
 print("--- save without copying ---")
 other = str(Path(_tmp) / "other.db")
@@ -116,6 +125,7 @@ page = post("save_without_copy", other)
 tables = sqlite3.connect(other).execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall() \
     if Path(other).exists() else []
 check(saved().get("path") == other and not tables, "saved, nothing copied", f"({saved()} {tables})")
+check(len(restarts) == 2 and "restarting on the new database" in page, f"...and it restarts on it too ({restarts})")
 
 print("--- a copy that fails saves nothing ---")
 CONFIG.write_text(json.dumps({"kind": "sqlite", "path": running.path}), encoding="utf-8")
@@ -126,6 +136,35 @@ try:
 finally:
     dbmigrate.copy_all = real_copy
 check(saved().get("path") == running.path and "the target is full" in page, "the old settings stay, the reason is shown")
+check(len(restarts) == 2, f"...and nothing restarts ({restarts})")
+
+print("--- the real restart, scheduled from the route ---")
+# The route is a plain def: FastAPI runs it in a worker thread, where there is no event loop, and the restart's
+# asyncio.create_task raised RuntimeError - a 500, database.json already written, the process still on the old
+# database (the final review of 14 Dec 2026). Here only os.execv is stood in for; the client runs as a context
+# manager, so its event loop lives on after the answer like the server's does.
+import time  # noqa: E402
+
+restore_restart()
+replaced: list[list[str]] = []
+real_execv = os.execv
+os.execv = lambda path, arguments: replaced.append(list(arguments))
+CONFIG.write_text(json.dumps({"kind": "sqlite", "path": running.path}), encoding="utf-8")
+try:
+    with TestClient(web.app) as live:
+        live.post("/login", data={"username": "boss", "password": "longpassword"})
+        answer = live.post("/settings/database", follow_redirects=False,
+                           data={"kind": "sqlite", "sqlite_path": str(Path(_tmp) / "restart.db"),
+                                 "action": "save_without_copy"})
+        for _ in range(50):
+            if replaced:
+                break
+            time.sleep(0.1)
+finally:
+    os.execv = real_execv
+check(answer.status_code == 303 and len(replaced) == 1,
+      f"the answer is the redirect and the process is replaced by itself a moment later ({answer.status_code}, {replaced})")
+CONFIG.write_text(json.dumps({"kind": "sqlite", "path": running.path}), encoding="utf-8")
 
 print("--- in a browser: the window opens by itself, modal ---")
 try:

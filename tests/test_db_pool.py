@@ -303,13 +303,29 @@ home = Path(os.environ["JELLYSCOPE_HOME"])
 config_file = home / "data" / "database.json"
 kept = config_file.read_text(encoding="utf-8") if config_file.exists() else None
 config_file.parent.mkdir(parents=True, exist_ok=True)
-for odd in ('{"kind": "postgres", "pool_max": Infinity}', '{"kind": "postgres", "port": Infinity}'):
-    config_file.write_text(odd, encoding="utf-8")
-    try:
-        loaded = dialect.load_config(home, "data/x.db")
-        check(loaded is not None, f"{odd}: read without an error ({loaded.kind}, {loaded.pool_max})")
-    except Exception as error:  # noqa: BLE001
-        check(False, f"{odd}: read without an error", f"({error!r})")
+# A nonsense ceiling is the default 8 (the file is still right); a nonsense port stops the start with the reason
+# - the outage page, not a crash and not a fresh SQLite database (audit 14 Dec 2026, A3-05).
+config_file.write_text('{"kind": "postgres", "pool_max": Infinity}', encoding="utf-8")
+try:
+    loaded = dialect.load_config(home, "data/x.db")
+    check(loaded.pool_max == dialect.POOL_MAX_DEFAULT, f"pool_max Infinity: read, the default ceiling ({loaded.pool_max})")
+except Exception as error:  # noqa: BLE001
+    check(False, "pool_max Infinity: read, the default ceiling", f"({error!r})")
+config_file.write_text('{"kind": "postgres", "port": Infinity}', encoding="utf-8")
+try:
+    dialect.load_config(home, "data/x.db")
+    check(False, "port Infinity: the start stops with the reason")
+except dialect.UnreadableConfig as error:
+    check("database.json" in str(error), f"port Infinity: the start stops with the reason ({error})")
+# The outage page used to advise deleting the file: on a PostgreSQL installation that is a new, empty SQLite
+# database with /setup open to the first visitor - the very hazard A3-05 closed (the final review of 14 Dec 2026).
+try:
+    db.database_config(reload=True)
+    advice = ""
+except db.DatabaseUnavailable as error:
+    advice = str(error)
+check("Fix data/database.json" in advice and "or delete it" not in advice and "Do not delete it" in advice,
+      f"the outage page says to fix the file and not to delete it ({advice[:160]})")
 if kept is None:
     config_file.unlink()
 else:

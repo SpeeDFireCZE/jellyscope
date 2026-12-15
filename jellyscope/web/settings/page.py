@@ -291,6 +291,14 @@ def _section_blocks() -> dict[str, Any]:
         block_levels=accounts.BLOCK_STEPS,
         block_attempts=accounts.ATTEMPTS_BEFORE_BLOCK,
         block_forget_hours=accounts.FORGET_AFTER_HOURS,
+        # Names blocked after wrong passwords (accounts.take_name_try); not shown in the demo, where they are
+        # strangers' typing.
+        blocked_names=[] if config.demo_mode else accounts.blocked_names(),
+        unknown_names=0 if config.demo_mode else accounts.unknown_blocked_count(),
+        name_block_steps=accounts.JELLYFIN_BLOCK_STEPS,
+        name_wrong_max=accounts.JELLYFIN_WRONG_MAX,
+        local_block_steps=accounts.LOCAL_BLOCK_STEPS,
+        local_wrong_max=accounts.LOCAL_WRONG_MAX,
     )
     return context
 

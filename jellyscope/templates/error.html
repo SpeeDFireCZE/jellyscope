@@ -1,11 +1,11 @@
 {%- from "_macros.html" import head -%}
 <!doctype html>
-<html lang="{{ ui_language | default('cs') }}">
+<html lang="{{ ui_language | default(current_language()) }}">
 <head>
     {{ head(code) }}
 </head>
 <body>
-<div class="login-page">
+<main class="login-page">
     <div class="login-box" style="max-width:420px; text-align:center">
         <div class="hero" style="font-size:44px">{{ code }}</div>
         <p class="subtitle" style="margin:10px 0 20px">{{ _(message) }}</p>
@@ -13,6 +13,6 @@
             {{ _("Back to overview") }}
         </a>
     </div>
-</div>
+</main>
 </body>
 </html>

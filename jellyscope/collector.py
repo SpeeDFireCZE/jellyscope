@@ -83,6 +83,19 @@ async def _store_error_quietly(error: BaseException | i18n.Message) -> None:
         log.exception("collector: the error could not be stored")
 
 
+def _note_poll() -> None:
+    """After a successful poll, in a thread: the time of the poll, and the status and the error only when they
+    change - one write. Four writes on the event loop after every poll made the whole web wait for a locked
+    database (audit 14 Dec 2026, A3-06)."""
+    values = {LAST_POLL_KEY: db.utcnow()}
+    status, error, error_values = db.get_settings_together(STATUS_KEY, ERROR_KEY, ERROR_VALUES_KEY)
+    if status != "ok":
+        values[STATUS_KEY] = "ok"
+    if error or error_values:
+        values.update({ERROR_KEY: "", ERROR_VALUES_KEY: ""})
+    db.set_settings(values)
+
+
 def clear_error() -> None:
     db.set_setting(ERROR_KEY, "")
     db.set_setting(ERROR_VALUES_KEY, "")
@@ -90,7 +103,7 @@ def clear_error() -> None:
 
 def error_text(language: str | None = None) -> str:
     """The stored error in a language - the reader's when None."""
-    return i18n.stored_text(db.get_setting(ERROR_KEY, ""), db.get_setting(ERROR_VALUES_KEY, ""), language)
+    return i18n.stored_text(*db.get_settings_together(ERROR_KEY, ERROR_VALUES_KEY), language)
 
 
 def _parse(timestamp: str) -> datetime:
@@ -115,7 +128,7 @@ TAKEOVER_MINUTES = 15
 
 
 def _take_over_session(conn: Any, key: str, session: dict[str, Any],
-                       item: dict[str, Any], now: str) -> Any:
+                       item: dict[str, Any], now: str, snapshot_keys: tuple[str, ...] = ()) -> Any:
     """Does this playback not run under another key already? Then take it over.
 
     Why it is here: **more collectors at once** can by mistake run against one
@@ -139,9 +152,13 @@ def _take_over_session(conn: Any, key: str, session: dict[str, Any],
     # function of SQLite; PostgreSQL does not know it and the dialect translator
     # handles only the shape `datetime('now', ?)`. A finished time as a parameter works in both.
     since = (_parse(now) - timedelta(minutes=TAKEOVER_MINUTES)).strftime(db.TIME_FORMAT)
+    # A row whose key is in this snapshot belongs to that session - the same account on another device with the
+    # same title. Taking it over swapped the row between the two at every poll: one playback, the second device
+    # never recorded (audit 14 Dec 2026, A3-04). Only a row under a key nobody reports now is another collector's.
+    taken = tuple(dict.fromkeys((key, *snapshot_keys)))
 
     row = conn.execute(
-        """SELECT id, last_seen_at, watched_seconds,
+        f"""SELECT id, last_seen_at, watched_seconds,
                   audio_language, subtitle_language,
                   current_audio_language, current_subtitle_language,
                   language_since, language_confirmed
@@ -149,9 +166,10 @@ def _take_over_session(conn: Any, key: str, session: dict[str, Any],
             WHERE is_active = 1
               AND user_id = ? AND item_id = ?
               AND last_seen_at >= ?
+              AND session_key NOT IN ({", ".join("?" * len(taken))})
          ORDER BY last_seen_at DESC
             LIMIT 1""",
-        (str(user), str(item_id), since),
+        (str(user), str(item_id), since, *taken),
     ).fetchone()
 
     if row is None:
@@ -377,7 +395,7 @@ async def poll_once(client: JellyfinClient, max_gap_seconds: int) -> dict[str, i
 
 
 def _find_session(conn: Any, key: str, session: dict[str, Any], item: dict[str, Any],
-                  play_state: dict[str, Any], now: str) -> Any:
+                  play_state: dict[str, Any], now: str, snapshot_keys: tuple[str, ...] = ()) -> Any:
     """The running record of this playback - by the key, taken over, or resumed after a pause.
 
     `None` = there is no such thing and the playback is to be created as new.
@@ -392,7 +410,7 @@ def _find_session(conn: Any, key: str, session: dict[str, Any], item: dict[str, 
     ).fetchone()
 
     if existing is None:
-        existing = _take_over_session(conn, key, session, item, now)
+        existing = _take_over_session(conn, key, session, item, now, snapshot_keys)
 
     # Only when nothing runs: are we not resuming something the viewer paused a
     # moment ago? It has to be only here - a running record wins over a closed one.
@@ -664,6 +682,9 @@ def _store_sessions(sessions: list[dict[str, Any]], max_gap_seconds: int) -> dic
     active_keys: list[str] = []
     started = 0
 
+    # Every key of the snapshot first: a running row of one of them is never taken over by another (A3-04).
+    snapshot_keys = tuple(_session_key(s, s["NowPlayingItem"]) for s in sessions if s.get("NowPlayingItem"))
+
     with db.connect() as conn:
         for session in sessions:
             item = session.get("NowPlayingItem")
@@ -682,7 +703,7 @@ def _store_sessions(sessions: list[dict[str, Any]], max_gap_seconds: int) -> dic
             # stands and the average would claim the server did not keep up.
             fps_sample = stream["fps"] if stream["fps"] and not is_paused else None
 
-            existing = _find_session(conn, key, session, item, play_state, now)
+            existing = _find_session(conn, key, session, item, play_state, now, snapshot_keys)
             if existing is None:
                 _create_session(conn, key, session, item, play_state, is_paused, stream,
                                 chosen, fps_sample, now)
@@ -731,9 +752,7 @@ async def run_forever() -> None:
                 # HTTP connection again every time is needless work.
                 for _ in range(60):
                     result = await poll_once(client, max_gap_seconds=interval * 3)
-                    db.set_setting(STATUS_KEY, "ok")
-                    clear_error()
-                    db.set_setting(LAST_POLL_KEY, db.utcnow())
+                    await asyncio.to_thread(_note_poll)
                     backoff = 0
 
                     if result["started"] or result["ended"]:

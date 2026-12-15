@@ -11,15 +11,16 @@
    does not run, there is the button "Check now" - it just has to be clicked. #}
 {#- Seasonal decoration (see seasonal.py); without an account it always moves. -#}
 {%- set holiday = seasonal_event() %}
-<html lang="{{ ui_language | default('cs') }}"
+<html lang="{{ ui_language | default(current_language()) }}"
       {%- if holiday %} data-event="{{ holiday }}" data-event-motion="1"{% endif %}>
 <head>
     {{ head(_("Signing in with a code")) }}
     {% include "_event_head.html" %}
 </head>
 <body>
-<div class="login-page">
+<main class="login-page">
     <div class="login-box">
+        <h1 class="visually-hidden">{{ _("Sign in") }}</h1>
         <div class="brand" style="margin-bottom:20px; padding:0">
             {% include "_brand.html" %}
             {%- if holiday %}{% include "_event_game.html" %}{% endif %}
@@ -43,7 +44,7 @@
             </button>
         </div>
     </div>
-</div>
+</main>
 
 <script type="application/json" id="texts-js">{{ {"codeExpired": _("The code is no longer valid. Try again.")} | tojson }}</script>
 <script src="/static/js/quick-login.js?v={{ asset_version }}" defer></script>

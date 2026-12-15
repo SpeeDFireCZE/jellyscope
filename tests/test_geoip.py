@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 r"""The GeoLite2 database for the map: a file that is no database brings nothing down.
 
-The file comes from a mirror on GitHub (geoip.SOURCE_URL) and a click on Download replaces the old one. Guarded here:
+The file comes from a mirror on GitHub (geoip.RELEASE_API) and a click on Download replaces the old one. Guarded here:
 
 * a file in data/ that is no MaxMind database (an HTML page from a captive portal, an empty file) is no error of
   the Network page - the map is an extra, the page shows without it and with the button to download it again;
@@ -111,20 +111,35 @@ for content, label in ((b"<html><body>Sign in to the Wi-Fi</body></html>", "an H
 
 print()
 print("--- a download that is no database keeps the old one ---")
-ANSWER: dict = {"content": b""}
+ANSWER: dict = {"content": b"", "digest": None}
 _real_client = httpx.AsyncClient
 
 
+async def _mirror(request: httpx.Request) -> httpx.Response:
+    """The mirror on GitHub: its latest release (with the file's SHA-256, as GitHub publishes it) and the file - which
+    takes a moment, as a real download does (two downloads at once overlap)."""
+    import hashlib
+    if request.url.host == "api.github.com":
+        digest = ANSWER["digest"] if ANSWER["digest"] is not None else \
+            "sha256:" + hashlib.sha256(ANSWER["content"]).hexdigest()
+        return httpx.Response(200, json={"assets": [{
+            "name": geoip.FILE_NAME, "digest": digest,
+            "browser_download_url": "https://github.com/P3TERX/GeoLite.mmdb/releases/download/2026.12.13/"
+                                    + geoip.FILE_NAME}]})
+    await asyncio.sleep(0.05)
+    return httpx.Response(200, content=ANSWER["content"])
+
+
 class _Mirror(_real_client):
-    """The mirror on GitHub, substituted: it answers 200 with ANSWER["content"]."""
+    """The mirror on GitHub, substituted (_mirror)."""
 
     def __init__(self, *arguments, **named) -> None:
-        named["transport"] = httpx.MockTransport(lambda request: httpx.Response(200, content=ANSWER["content"]))
+        named["transport"] = httpx.MockTransport(_mirror)
         super().__init__(*arguments, **named)
 
 
-def download(content: bytes) -> dict:
-    ANSWER["content"] = content
+def download(content: bytes, digest: str | None = None) -> dict:
+    ANSWER["content"], ANSWER["digest"] = content, digest
     httpx.AsyncClient = _Mirror
     try:
         return asyncio.run(geoip.download())
@@ -145,6 +160,31 @@ for content, label in ((b"<html>Rate limit exceeded</html>", "an HTML page"), (b
     check(target.read_bytes() == good and not partial.exists(),
           f"{label}: the old database stays and nothing half-written lies beside it")
     check((geoip.lookup("203.0.113.1") or {}).get("city") == "Prague", f"{label}: and it is still read")
+
+# The file is checked against the SHA-256 the release publishes (audit 14 Dec 2026, A4-09): a real database that is
+# not the published one does not replace the working one.
+result = download(mmdb("Brno"), digest="sha256:" + "0" * 64)
+check(result.get("status") == "error" and target.read_bytes() == good,
+      f"a file whose SHA-256 is not the published one: an error, the old database stays ({result})")
+check(not list(target.parent.glob("*.part")) and not partial.exists(), "and nothing half-written lies beside it")
+result = download(mmdb("Brno"), digest="")
+check(result.get("status") == "error" and target.read_bytes() == good,
+      f"a release without a checksum: an error, nothing unverified replaces the database ({result})")
+
+
+async def twice() -> list:
+    return await asyncio.gather(geoip.download(), geoip.download())
+
+ANSWER["content"], ANSWER["digest"] = mmdb("Brno"), None
+httpx.AsyncClient = _Mirror
+try:
+    both = asyncio.run(twice())
+finally:
+    httpx.AsyncClient = _real_client
+check(sorted(r.get("status") for r in both) == ["error", "ok"],
+      f"two downloads at once: one goes, the other is refused (A4-10, {[r.get('status') for r in both]})")
+target.write_bytes(good)
+geoip.forget()
 
 ceiling = geoip.MAX_BYTES
 geoip.MAX_BYTES = len(mmdb("Brno")) - 1

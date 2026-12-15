@@ -139,11 +139,18 @@ async def queue(token: dict[str, Any], key: str) -> dict[str, Any]:
     return {"available": True, "reason": None, "queue": items, "errors": errors}
 
 
+# How many days ahead every download app's live state fetches its calendar (arr/<app>/live.py CALENDAR_DAYS).
+LIVE_CALENDAR_DAYS = 7
+
+
 async def calendar(token: dict[str, Any], key: str, days: int) -> dict[str, Any]:
     app = _app(key, "calendar")
     state = await app.live_state()
     if not state.get("available") or state.get("calendar") is None:
         return _unavailable("calendar")
+    # The live state holds the app's calendar for LIVE_CALENDAR_DAYS ahead: a longer window asked for is answered
+    # with the one there is, and says so (audit 14 Dec 2026, A2-01 - it used to claim up to 90).
+    days = min(days, LIVE_CALENDAR_DAYS)
     until = (datetime.now(UTC) + timedelta(days=days)).strftime(db.TIME_FORMAT)
     return {"available": True, "reason": None, "days": days,
             "calendar": [{"title": c.get("title"), "detail": c.get("episode") or None, "release": c.get("at"),
@@ -185,7 +192,7 @@ def install(api) -> None:
     @api.router.get("/arr/{app}/calendar", name="arr_calendar")
     async def _calendar(app: str, token: dict[str, Any] = Depends(api.may_open_path),
                         query: api_query.Query = Depends(api.request_query)) -> dict[str, Any]:
-        return await calendar(token, app, api_query.integer(query, "days", 14, 1, 90))
+        return await calendar(token, app, api_query.integer(query, "days", LIVE_CALENDAR_DAYS, 1, 90))
 
     @api.router.get("/arr/{app}/stats", name="arr_stats")
     async def _stats(app: str, token: dict[str, Any] = Depends(api.may_open_path),

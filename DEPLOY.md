@@ -182,7 +182,7 @@ with three differences:
 | `PGDUMP` | `0` builds an image without `pg_dump`, about 30 MB smaller. It only affects PostgreSQL backups, which then use the app's own export. |
 | `PSYCOPG` | `0` builds an image without the PostgreSQL driver, about 20 MB smaller. Only for SQLite: without it a database switched to PostgreSQL cannot be opened. |
 | `SECURE_COOKIES`, `FORWARDED_ALLOW_IPS` | behind HTTPS; see [Reverse proxy](#reverse-proxy). In a container `FORWARDED_ALLOW_IPS` is not `127.0.0.1`: the proxy's connection comes from the Docker network, so put that in, e.g. `172.16.0.0/12`. |
-| `JELLYSCOPE_DEMO` | `1` runs the container as a public demo: everything can be looked at, nothing can be saved. Off unless set. It does not replace the login on a normal installation. |
+| `JELLYSCOPE_DEMO` | `1` runs the container as a public demo: everything can be looked at, nothing can be saved. Off unless set. It does not replace the login on a normal installation. A demo fills its database with made-up data, so give it its own empty `DATA_DIR`: on a real installation's data it refuses to start. |
 
 **Data.** Everything worth keeping (the database, the log, the image
 cache, backups) is in the folder mounted at `/app/data`. `docker compose
@@ -346,8 +346,9 @@ Read access is enough; the app never writes to media files.
 
 ## PostgreSQL
 
-Optional. In **Settings → Database**, fill in the connection, press *Save*,
-choose *Copy the data and save* in the window, and restart.
+Optional. In **Settings → Database**, fill in the connection, press *Save*
+and choose *Copy the data and save* in the window; Jellyscope restarts on
+the new database by itself.
 
 ```sql
 CREATE USER jellyscope WITH PASSWORD '...';

@@ -104,9 +104,14 @@ class DatabaseConfig:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> DatabaseConfig:
+        if not isinstance(data, dict):
+            raise ValueError("the settings are not an object")
         kind = str(data.get("kind", SQLITE)).lower()
+        if kind not in (SQLITE, POSTGRES):
+            # "postgresql" used to mean SQLite - an empty new database instead of the real one (A3-05).
+            raise ValueError(f"unknown kind {kind!r} (sqlite or postgres)")
         return cls(
-            kind=kind if kind in (SQLITE, POSTGRES) else SQLITE,
+            kind=kind,
             path=str(data.get("path") or "data/jellyscope.db"),
             host=str(data.get("host") or "localhost"),
             port=int(data.get("port") or 5432),
@@ -134,6 +139,10 @@ def _pool_max(value: Any) -> int:
     return max(POOL_MAX_RANGE[0], min(POOL_MAX_RANGE[1], number))
 
 
+class UnreadableConfig(ValueError):
+    """data/database.json is there but cannot be read - the start stops with the reason (db.database_config)."""
+
+
 def config_path(base_dir: Path) -> Path:
     return base_dir / "data" / "database.json"
 
@@ -144,10 +153,12 @@ def load_config(base_dir: Path, fallback_sqlite_path: str) -> DatabaseConfig:
     if path.exists():
         try:
             return DatabaseConfig.from_dict(json.loads(path.read_text(encoding="utf-8")))
-        except (ValueError, OSError, OverflowError):
-            # A damaged file must not mean the application does not start (OverflowError: a port of Infinity).
-            # We fall back to SQLite, where the data almost certainly are.
-            pass
+        except (ValueError, OSError, OverflowError) as error:
+            # A file that is there but cannot be read used to mean SQLite - for a PostgreSQL installation a NEW empty
+            # database, a second history, and /setup open to the first visitor (audit 14 Dec 2026, A3-05). Only a
+            # missing file means SQLite; a damaged one stops the start with the reason (OverflowError: a port of
+            # Infinity).
+            raise UnreadableConfig(f"{path}: {error}") from error
     return DatabaseConfig(kind=SQLITE, path=fallback_sqlite_path)
 
 

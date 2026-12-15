@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -164,7 +165,12 @@ def unencrypted_over_network(url: str) -> bool:
     address = str(url or "").strip().lower()
     if not address.startswith("http://"):
         return False
-    host = address[len("http://"):].split("/")[0].split(":")[0]
+    # The host as an address parser takes it: splitting on ':' made "[" of [::1] and kept a user@ in front of the
+    # name (audit 14 Dec 2026, A4-12).
+    try:
+        host = urlsplit(address).hostname or ""
+    except ValueError:
+        return True
     return host not in LOCAL_ADDRESSES
 
 
@@ -532,6 +538,35 @@ class JellyfinClient:
         except httpx.RequestError:
             return None
         return (bytes(content), content_type) if content else None
+
+    async def lockout_state(self, username: str, pending: int = 0) -> str:
+        """Where the account stands with Jellyfin's own lockout (its /Users): "edge" = one more wrong password - with
+        `pending` tries of it still under way - would make Jellyfin lock it; "open" = a user of Jellyfin, not at the
+        edge (or its lockout off); "unknown" = no such user, or Jellyfin gave no list.
+
+        The limit LoginAttemptsBeforeLockout: -1 = never, 0 = Jellyfin's default - read as 3 for everybody (an
+        administrator's may be 5; two tries fewer cost less than a locked administrator), the failures so far
+        InvalidLoginAttemptCount. A list Jellyfin does not give or an odd answer: "unknown" - the sign-in itself then
+        says whether Jellyfin answers; never a 500 (the reviews of 14 Dec 2026)."""
+        wanted = username.strip().casefold()
+        try:
+            users = await self.users()
+        except JellyfinError:
+            return "unknown"
+        if not isinstance(users, list):
+            return "unknown"
+        for user in users:
+            if not isinstance(user, dict) or str(user.get("Name") or "").strip().casefold() != wanted:
+                continue
+            policy = user.get("Policy")
+            if not isinstance(policy, dict):
+                return "open"
+            limit, failures = policy.get("LoginAttemptsBeforeLockout"), policy.get("InvalidLoginAttemptCount")
+            numbers = all(isinstance(value, int) and not isinstance(value, bool) for value in (limit, failures))
+            if not numbers or limit < 0:
+                return "open"
+            return "edge" if failures + max(pending, 0) + 1 >= (limit or 3) else "open"
+        return "unknown"
 
     async def verify_login(self, username: str, password: str) -> dict[str, Any] | None:
         """Checks a name and a password against Jellyfin. None = they do not match.

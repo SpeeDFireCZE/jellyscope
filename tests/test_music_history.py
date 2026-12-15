@@ -147,6 +147,8 @@ for areas, shows in ((["music"], True), (["library"], False)):
 
 print()
 print("--- C) the sample data ---")
+# wipe() deletes only in the demo's own database (the final review of 14 Dec 2026): this one is marked as such.
+db.set_setting(demodata.CONTENT_KEY, str(demodata.DEMO_CONTENT_VERSION))
 demodata.wipe()
 check(not db.query_value("SELECT 1 FROM music_track LIMIT 1") and not db.query_value("SELECT 1 FROM music_album LIMIT 1")
       and not db.query_value("SELECT 1 FROM music_artist LIMIT 1"), "wipe() deletes the music too")

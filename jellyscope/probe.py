@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import concurrent.futures
 import json
+import re
 import shutil
 from pathlib import Path
 from typing import Any
@@ -90,7 +91,11 @@ def apply_path_mappings(path: str, mappings: list[dict[str, str]]) -> str:
     if not path:
         return path
 
-    for mapping in mappings:
+    # The longest source first: /media/tv/kids wins over /media/tv for what lies in kids (audit 14 Dec 2026, A4-06).
+    def source_length(mapping: Any) -> int:
+        return len(str(mapping.get("from") or "")) if isinstance(mapping, dict) else 0
+
+    for mapping in sorted(mappings, key=source_length, reverse=True):
         # A mapping stored before the save checked its shape (a pair of texts, a number for a path) is skipped,
         # not a reason for every analysis to fail.
         if not isinstance(mapping, dict):
@@ -101,11 +106,16 @@ def apply_path_mappings(path: str, mappings: list[dict[str, str]]) -> str:
         source, target = source.strip(), target.strip()
         if not source:
             continue
-        # Compared regardless of case and of the direction of slashes -
-        # Windows and Linux differ in both.
+        # Compared regardless of the direction of slashes, and of case only for a Windows path - on Linux
+        # /media/TV is another folder than /media/tv. And only on a folder's boundary: /media/tv used to rewrite
+        # /media/tv-kids too (audit 14 Dec 2026, A4-06; the rule of stats.disks.is_inside).
         normalised = path.replace("\\", "/")
-        normalised_source = source.replace("\\", "/")
-        if normalised.lower().startswith(normalised_source.lower()):
+        normalised_source = source.replace("\\", "/").rstrip("/")
+        windows = "\\" in path or "\\" in source or re.match(r"[A-Za-z]:", path) is not None
+        compared, compared_source = normalised, normalised_source
+        if windows:
+            compared, compared_source = compared.lower(), compared_source.lower()
+        if compared == compared_source or compared.startswith(compared_source + "/"):
             rest = normalised[len(normalised_source):].lstrip("/")
             # The separator is taken from the TARGET path, not from the system
             # (os.sep). The target describes what a path looks like on the

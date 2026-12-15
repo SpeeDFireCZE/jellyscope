@@ -31,6 +31,7 @@ from __future__ import annotations
 import html as html_lib
 import json
 import asyncio
+from datetime import datetime, timedelta, timezone
 import os
 import re
 import sys
@@ -130,6 +131,20 @@ def handler(request: httpx.Request) -> httpx.Response:
     return bazarr_handler(queries, space)(request)
 
 
+def recent(rows: list[dict[str, Any]], shift: timedelta) -> list[dict[str, Any]]:
+    """The recorded history moved by `shift`, so its newest record is two minutes old as when it was recorded.
+
+    With the dates as recorded (14 Nov 2026) the 30-day checks broke exactly 30 days later (14 Dec 2026).
+    """
+    return [{**r, "parsed_timestamp": (datetime.strptime(r["parsed_timestamp"], BAZARR_TIME) + shift).strftime(BAZARR_TIME)}
+            if r.get("parsed_timestamp") else r for r in rows]
+
+
+BAZARR_TIME = "%m/%d/%y %H:%M:%S"        # the recorded Bazarr's format, and it runs in UTC
+_newest = max(datetime.strptime(r["parsed_timestamp"], BAZARR_TIME) for r in [*EPISODES, *MOVIES] if r.get("parsed_timestamp"))
+_shift = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(minutes=2) - _newest
+space["episodes/history"] = {"data": recent(EPISODES, _shift), "total": len(EPISODES)}
+space["movies/history"] = {"data": recent(MOVIES, _shift), "total": len(MOVIES)}
 restore = substitute(bazarr, "BazarrClient", bazarr_client(handler))
 connect_bazarr(KEY)
 fill_bazarr()

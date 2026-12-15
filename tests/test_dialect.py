@@ -197,9 +197,14 @@ check("secret" not in str(config.to_dict(include_password=False)),
 restored = dialect.DatabaseConfig.from_dict(config.to_dict())
 check(restored.to_dict() == config.to_dict(), "saving and reading give the same")
 
-# An unknown kind of database has to fall back to SQLite, not break the start.
-odd = dialect.DatabaseConfig.from_dict({"kind": "oracle"})
-check(odd.kind == dialect.SQLITE, "an unknown kind of database -> SQLite")
+# An unknown kind of database is an error, not SQLite: for a PostgreSQL installation SQLite was a NEW empty database
+# and /setup open to anyone (audit 14 Dec 2026, A3-05). The start then shows the outage page with the reason
+# (tests/test_db_connection_faults.py).
+try:
+    dialect.DatabaseConfig.from_dict({"kind": "oracle"})
+    check(False, "an unknown kind of database is refused, not taken for SQLite")
+except ValueError as error:
+    check("oracle" in str(error), "an unknown kind of database is refused, not taken for SQLite")
 
 
 print("--- the message when psycopg is missing ---")

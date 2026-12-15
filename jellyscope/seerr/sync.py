@@ -387,7 +387,7 @@ async def _walk(client: SeerrClient, now: str) -> tuple[int, set[int]]:
 
 
 async def _fetch(transport: httpx.AsyncBaseTransport | None) -> dict[str, int]:
-    url, key = db.get_setting("seerr_url", ""), db.get_setting("seerr_api_key", "")
+    url, key = db.get_settings_together("seerr_url", "seerr_api_key")
     if not url or not key:
         raise SeerrError("{name} has no address or API key filled in.", name=NAME)
     now = db.utcnow()

@@ -74,7 +74,7 @@ async def check_images(transport: httpx.AsyncBaseTransport | None = None) -> str
     if not is_connected():
         return images_state()
     try:
-        async with SeerrClient(db.get_setting("seerr_url", ""), db.get_setting("seerr_api_key", ""),
+        async with SeerrClient(*db.get_settings_together("seerr_url", "seerr_api_key"),
                                transport=transport) as client:
             public = await client.public_settings()
     except SeerrError as error:
@@ -128,7 +128,7 @@ async def _from_seerr(path: str) -> bytes | None:
     if not path or not is_connected():
         return None
     try:
-        async with SeerrClient(db.get_setting("seerr_url", ""), db.get_setting("seerr_api_key", "")) as client:
+        async with SeerrClient(*db.get_settings_together("seerr_url", "seerr_api_key")) as client:
             return await client.tmdb_poster(path)
     except ServiceError as error:
         log.debug("could not download poster %s from Seerr: %s", path, error)

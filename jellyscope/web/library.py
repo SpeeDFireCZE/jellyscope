@@ -532,7 +532,9 @@ async def item_image(
     # from the disk, otherwise from Jellyfin - and then it is saved, so that it is downloaded only once.
     result = await images.item_image(safe_id, kind, w, safe_tag)
     if result is None:
-        raise HTTPException(status_code=404, detail="The picture is not available.")
+        # A bare 404 the browser keeps for five minutes, as My account's picture: every page asked a Jellyfin that is
+        # down again for every poster (audit 14 Dec 2026, A4-08).
+        return Response(status_code=404, headers={"Cache-Control": "private, max-age=300"})
 
     content, media_type = result
     return Response(

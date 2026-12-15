@@ -132,6 +132,11 @@ CALLS: list[tuple] = []
 def fake_git(*args):
     async def run():
         CALLS.append(args)
+        # Whether the merge can go through (the final review of 14 Dec 2026): a fast-forward, no new file in the way.
+        if args[0] == "merge-base":
+            return {"code": 0, "output": ""}
+        if args[0] == "ls-files":
+            return {"code": 0, "output": ""}
         if args[0] == "diff" and "--name-only" in args:
             return {"code": 0, "output": chr(10).join(REMOTE)}
         if args[0] == "rev-parse":

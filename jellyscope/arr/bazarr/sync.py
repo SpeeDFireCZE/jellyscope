@@ -268,7 +268,7 @@ async def refresh_counts(transport: httpx.AsyncBaseTransport | None = None) -> N
     Called by the *Arr sync task after the history (registry.synchronize_all), in the background - not by "Sync now"
     in Settings, which waits for its result: two big lists take long (23. 11. 2026).
     """
-    url, key = db.get_setting("arr_bazarr_url", ""), db.get_setting("arr_bazarr_api_key", "")
+    url, key = db.get_settings_together("arr_bazarr_url", "arr_bazarr_api_key")
     if not url or not key:
         return
     async with BazarrClient(url, key, transport=transport) as client:
@@ -276,7 +276,7 @@ async def refresh_counts(transport: httpx.AsyncBaseTransport | None = None) -> N
 
 
 async def _fetch(transport: httpx.AsyncBaseTransport | None) -> dict[str, int]:
-    url, key = db.get_setting("arr_bazarr_url", ""), db.get_setting("arr_bazarr_api_key", "")
+    url, key = db.get_settings_together("arr_bazarr_url", "arr_bazarr_api_key")
     if not url or not key:
         raise BazarrError("{name} has no address or API key filled in.", name=NAME)
     now = db.utcnow()

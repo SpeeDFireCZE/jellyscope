@@ -35,6 +35,13 @@ log = logging.getLogger("jellyscope.arr")
 
 BEGINNING = "2000-01-01T00:00:00Z"   # "from the beginning" (an invalid sync mark)
 OVERLAP = timedelta(hours=1)
+# A gap since the last sync longer than this is read page by page (_page_by_page), not in one answer.
+LONG_GAP = timedelta(days=2)
+PAGES_STUCK = ("{name} answered the same page of its history again, or without totalRecords; the sync did not "
+               "move its mark.")
+# A page without its records (an error body with 200): the read used to end quietly and the mark moved past the
+# whole gap (the final review of 14 Dec 2026).
+NO_RECORDS = "{name} answered a page of its history without its records; the sync did not move its mark."
 # The page size of the first sync (the whole history): about 3.5 MB of JSON.
 PAGE_SIZE = 1000
 # A safeguard against an endless loop, should the app page differently: 10 million records.
@@ -152,6 +159,15 @@ def _since() -> str | None:
     return when.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def _long_gap(since: str) -> bool:
+    """Is the mark so old (or unreadable - BEGINNING) that the increment is read page by page? (A6-02)"""
+    try:
+        when = datetime.strptime(since, "%Y-%m-%dT%H:%M:%SZ")
+    except ValueError:
+        return True
+    return datetime.strptime(db.utcnow(), db.TIME_FORMAT) - when > LONG_GAP
+
+
 def _rows(records: Any) -> list[dict[str, Any]]:
     """Valid history records as rows of the table (without an id or a date they are dropped)."""
     if not isinstance(records, list):
@@ -160,23 +176,42 @@ def _rows(records: Any) -> list[dict[str, Any]]:
     return [r for r in rows if r["arr_id"] is not None and r["happened_at"]]
 
 
-async def _page_by_page(client: ReadarrClient) -> tuple[int, int]:
-    """The first sync: the whole history page by page, each written at once. Returns (new, total).
+async def _page_by_page(client: ReadarrClient, since: str | None = None) -> tuple[int, int, set[Any]]:
+    """The history page by page, each written at once. Returns (new, total, the ids of the titles written) - the titles
+    go to the list of titles like those of one answer (the final review of 14 Dec 2026).
 
-    The pages go oldest first, so what Readarr writes meanwhile arrives at the end and nothing is
-    skipped. Converting JSON into rows and writing them run in a thread - a big history must not stop
-    serving the other pages.
+    since=None (the first sync): the whole history, oldest first, so what Readarr writes meanwhile arrives at the end
+    and nothing is skipped. A `since` (a long gap, audit 14 Dec 2026, A6-02): newest first, until a record older
+    than it - history/since would bring the whole gap in one answer. Converting JSON into rows and writing them run
+    in a thread - a big history must not stop serving the other pages.
+
+    A full page that brings no record not seen in this run (the app repeats a page), or one without totalRecords,
+    is an error: the mark must not move past what was never read (A6-03, as Bazarr and Prowlarr do).
     """
     new = total = 0
+    seen_ids: set[Any] = set()
+    titles: set[Any] = set()
+    floor = since.replace("T", " ").rstrip("Z")[:19] if since else None
     for page in range(1, MAX_PAGES + 1):
-        answer = await client.history_page(page, PAGE_SIZE)
+        answer = await client.history_page(page, PAGE_SIZE, newest_first=since is not None)
         records = answer.get("records") if isinstance(answer, dict) else None
-        rows = await asyncio.to_thread(_rows, records if records is not None else [])
-        new += await asyncio.to_thread(_write, rows)
-        total += len(rows)
-        if not records or len(records) < PAGE_SIZE or page * PAGE_SIZE >= int(answer.get("totalRecords") or 0):
+        if not isinstance(records, list):
+            raise ReadarrError(NO_RECORDS, name=NAME)
+        rows = await asyncio.to_thread(_rows, records)
+        fresh = [r for r in rows if r["arr_id"] not in seen_ids]
+        seen_ids.update(r["arr_id"] for r in rows)
+        wanted = [r for r in fresh if floor is None or r["happened_at"] >= floor]
+        new += await asyncio.to_thread(_write, wanted)
+        total += len(wanted)
+        titles.update(r["title_id"] for r in wanted)
+        if not records or len(records) < PAGE_SIZE or len(wanted) < len(fresh):
             break
-    return new, total
+        count = answer.get("totalRecords")
+        if not fresh or not isinstance(count, int) or isinstance(count, bool):
+            raise ReadarrError(PAGES_STUCK, name=NAME)
+        if page * PAGE_SIZE >= count:
+            break
+    return new, total, titles
 
 
 def event_count() -> int:
@@ -226,7 +261,7 @@ async def _check_app(client: ReadarrClient) -> None:
 
 
 async def _fetch(transport: httpx.AsyncBaseTransport | None) -> dict[str, int]:
-    url, key = db.get_setting(_key("url"), ""), db.get_setting(_key("api_key"), "")
+    url, key = db.get_settings_together(_key("url"), _key("api_key"))
     if not url or not key:
         raise ReadarrError("{name} has no address or API key filled in.", name=NAME)
     # The mark is the start of the sync, not its end: what Readarr writes during the fetch comes next
@@ -236,8 +271,8 @@ async def _fetch(transport: httpx.AsyncBaseTransport | None) -> dict[str, int]:
     seen: set[Any] = set()        # book ids from the history just fetched (for the list of books)
     async with ReadarrClient(url, key, transport=transport) as client:
         await _check_app(client)
-        if since is None:
-            new, total = await _page_by_page(client)
+        if since is None or _long_gap(since):
+            new, total, seen = await _page_by_page(client, since)
         else:
             # The increment (an hour and a bit) is small: one answer. Converting and writing are
             # blocking work - in a thread, so the web runs meanwhile.
@@ -267,7 +302,7 @@ async def refresh_counts(transport: httpx.AsyncBaseTransport | None = None) -> N
     Called by the *Arr sync task after the history (registry.synchronize_all), in the background - not by "Sync now"
     in Settings, which waits for its result: a big library counts them for minutes (23. 11. 2026).
     """
-    url, key = db.get_setting(_key("url"), ""), db.get_setting(_key("api_key"), "")
+    url, key = db.get_settings_together(_key("url"), _key("api_key"))
     if not url or not key:
         return
     async with ReadarrClient(url, key, transport=transport) as client:

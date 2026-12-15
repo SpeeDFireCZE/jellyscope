@@ -114,11 +114,11 @@ def _segment(series: list[dict[str, Any]], fingerprint: str | None = None) -> li
     return segment
 
 
-def _used_without_freed(source: str, series: list[dict[str, Any]]) -> tuple[int, str | None]:
+def _used_without_freed(source: str, series: list[dict[str, Any]]) -> tuple[int, str | None, int]:
     """What the disk used over the series apart from the space freed at once (FREED_BYTES or more between two
-    snapshots), and the last day that happened (None = never). A measured disk uses free space, one counted from its
-    files grows its library."""
-    used, freed_on = 0, None
+    snapshots), the last day that happened (None = never) and how many times it did. A measured disk uses free space,
+    one counted from its files grows its library."""
+    used, freed_on, freeings = 0, None, 0
     for before, after in zip(series, series[1:]):
         if source in MEASURED:
             if before["free"] is None or after["free"] is None:
@@ -127,10 +127,10 @@ def _used_without_freed(source: str, series: list[dict[str, Any]]) -> tuple[int,
         else:
             change = int(after["library"] or 0) - int(before["library"] or 0)
         if -change >= FREED_BYTES:
-            freed_on = str(after["day"])
+            freed_on, freeings = str(after["day"]), freeings + 1
             continue
         used += change
-    return used, freed_on
+    return used, freed_on, freeings
 
 
 def disk_pace(source: str, free: Any, series: list[dict[str, Any]]) -> tuple[float | None, int | None, str | None]:
@@ -138,15 +138,17 @@ def disk_pace(source: str, free: Any, series: list[dict[str, Any]]) -> tuple[flo
     the disk's Library growth.
 
     The pace over the period (_pace) as before. Only when it says "emptying" and space was freed in the period at
-    once (a move, a deletion) does the freed space come out: the pace is then what the disk used apart from it. So a
-    move does not hide a disk that fills again for the whole period (6 Dec 2026), while a regular clean-up (a
-    sawtooth) and a one-day blip keep the period's net pace - counting from the last freeing broke both.
+    once ONCE (a move, a deletion) does the freed space come out: the pace is then what the disk used apart from it.
+    So a move does not hide a disk that fills again for the whole period (6 Dec 2026), while a regular clean-up (a
+    sawtooth) and a one-day blip keep the period's net pace - counting from the last freeing broke both. Recurring
+    freeings are the disk's rhythm, not an event: a download disk cleaned every week whose period ended after a
+    clean-up used to get a forecast from its writes alone, for a disk that never fills (audit 14 Dec 2026, A8-01).
     """
     daily, days_left = _pace(source, free, series)
     if daily is None or daily > 0:
         return daily, days_left, None
-    used, freed_on = _used_without_freed(source, series)
-    if freed_on is None:
+    used, freed_on, freeings = _used_without_freed(source, series)
+    if freeings != 1:
         return daily, days_left, None
     day_span = (date.fromisoformat(series[-1]["day"]) - date.fromisoformat(series[0]["day"])).days
     daily = used / day_span

@@ -709,13 +709,15 @@ with TestClient(app) as client:
     # An empty password must not delete the stored one.
     db.set_setting(notifications.setting_key("smtp", "password"), "puvodni")
     db.forget_settings()
+    # The same server (host, port, encryption) - for another one the password is typed again (audit 14 Dec 2026,
+    # A5-01; tests/test_secret_to_changed_host.py).
     client.post("/settings/notifications", follow_redirects=False, data={
-        "smtp_enabled": "1", "smtp_host": "jiny.server", "smtp_port": "465",
-        "smtp_to": "ja@doma.cz", "smtp_password": ""})
+        "smtp_enabled": "1", "smtp_host": "smtp.doma.cz", "smtp_port": "587", "smtp_tls": "1", "smtp_verify": "1",
+        "smtp_to": "jiny@doma.cz", "smtp_password": ""})
     db.forget_settings()
     check(db.get_setting(notifications.setting_key("smtp", "password"), "") == "puvodni",
           "an empty password field leaves it be")
-    check(db.get_setting(notifications.setting_key("smtp", "host"), "") == "jiny.server",
+    check(db.get_setting(notifications.setting_key("smtp", "recipient"), "") == "jiny@doma.cz",
           "and the other fields are saved")
 
     client.post("/settings/notifications", follow_redirects=False, data={
@@ -817,7 +819,8 @@ with TestClient(app) as client:
         "event_summary": "1", "silence_minutes": "90", "free_space_days": "7", "summary_day": "1",
         "summary_hour": "7", "summary_minute": "40"})
     client.post("/settings/notifications", follow_redirects=False, data={
-        "smtp_enabled": "1", "smtp_host": "jiny.server", "smtp_to": "ja@doma.cz", "smtp_port": "465"})
+        "smtp_enabled": "1", "smtp_host": "jiny.server", "smtp_to": "ja@doma.cz", "smtp_port": "465",
+        "smtp_password": "nove"})          # another port = another server: the password typed again
     check(saved_numbers() == {"notify_quiet_minutes": "90", "notify_space_days": "7", "notify_summary_day": "1",
                               notifications.setting_key("smtp", "port"): "465"},
           f"a filled-in number is saved ({saved_numbers()})")

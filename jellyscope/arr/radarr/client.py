@@ -79,13 +79,15 @@ class RadarrClient(HttpClient):
         """
         return await self._get("history/since", {"date": date, **INCLUDE}, timeout=DEFAULT_TIMEOUT) or []
 
-    async def history_page(self, page: int, size: int) -> dict[str, Any]:
+    async def history_page(self, page: int, size: int, newest_first: bool = False) -> dict[str, Any]:
         """One page of the whole history, oldest first (the first sync).
 
         The whole history in one answer (`history/since` from the year 2000) is hundreds of MB with a
         big library - every record carries the whole movie. Page by page only one is in memory.
         """
-        params = {"page": page, "pageSize": size, "sortKey": "date", "sortDirection": "ascending", **INCLUDE}
+        # Newest first for what is newer than a mark after a long gap (sync._page_by_page, audit 14 Dec 2026, A6-02).
+        params = {"page": page, "pageSize": size, "sortKey": "date",
+                  "sortDirection": "descending" if newest_first else "ascending", **INCLUDE}
         return await self._get("history", params, timeout=DEFAULT_TIMEOUT) or {}
 
     async def queue(self) -> dict[str, Any]:

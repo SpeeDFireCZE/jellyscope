@@ -224,8 +224,13 @@ check(line.get("ip") == "testclient", "the client's IP address is written")
 check(line.get("result") == 200 and line.get("token_id") == server_key["id"],
       "the result is written and whose key it was")
 api.disable_token(server_key["id"])
+# A disabled key's refusals are written once a minute (audit 14 Dec 2026, A2-03); this key was refused above already.
+api._REFUSED_SEEN.clear()
 call(server_key["token"])
 check(last_use().get("result") == 403, "a refused request is written too (403)")
+written = last_use()
+call(server_key["token"])
+check(last_use() == written, "the next refusal of the disabled key within the minute is only counted")
 api.enable_token(server_key["id"])
 
 before = use_count()

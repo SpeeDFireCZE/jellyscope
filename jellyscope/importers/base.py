@@ -3,7 +3,11 @@
 Part of the package importers (see jellyscope/importers/__init__.py)."""
 from __future__ import annotations
 
+import functools
+import math
 import re
+import threading
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -31,6 +35,22 @@ class ImportError_(TranslatableError):
 # Shared helpers
 # ---------------------------------------------------------------------------
 
+# The longest play an import believes (audit 14 Dec 2026, A4-03): 'inf' aborted the whole import (OverflowError in
+# timedelta), absurd values spoiled every statistic. A duration that is no number, not positive or longer is none.
+MAX_IMPORTED_SECONDS = 7 * 24 * 3600
+
+
+def duration_seconds(value: Any) -> int:
+    """A play's duration from an import, in whole seconds; 0 = none or not believable."""
+    try:
+        seconds = float(value)
+    except (TypeError, ValueError):
+        return 0
+    if not math.isfinite(seconds) or not 0 < seconds <= MAX_IMPORTED_SECONDS:
+        return 0
+    return int(seconds)
+
+
 def _parse_time(raw: Any) -> str | None:
     """Convert a time from a foreign format to our single shape.
 
@@ -44,11 +64,22 @@ def _parse_time(raw: Any) -> str | None:
     if not text:
         return None
 
-    candidate = text.replace("Z", "+00:00").replace("T", " ")
+    # An offset (+02:00, -05:00, Z) is applied, not cut off: a negative one used to lose the record, a positive one
+    # moved the play by its hours (audit 14 Dec 2026, A4-11). A time without one is UTC, as before. Fractions of a
+    # second beyond six digits (Jellystat writes seven) are dropped first - fromisoformat takes at most six.
+    iso = re.sub(r"(\.\d{1,6})\d*", r"\1", text.replace("Z", "+00:00"))
+    try:
+        parsed = datetime.fromisoformat(iso)
+    except ValueError:
+        parsed = None
+    if parsed is not None:
+        if parsed.tzinfo is not None:
+            parsed = parsed.astimezone(UTC)
+        return parsed.replace(tzinfo=UTC).strftime(db.TIME_FORMAT)
+
+    candidate = text.replace("T", " ")
     if "." in candidate:
         candidate = candidate.split(".", 1)[0]
-    if "+" in candidate[10:]:
-        candidate = candidate[:10] + candidate[10:].split("+", 1)[0]
 
     for pattern in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%d"):
         try:
@@ -251,3 +282,24 @@ def split_episode_title(title: Any) -> dict[str, Any] | None:
         "episode": int(match.group("episode")),
         "name": (match.group("name") or "").strip(),
     }
+
+
+# One import at a time (the final review of 14 Dec 2026). The store phase reads the keys already there and then
+# writes, in a thread since A4-01: two imports at once - a double click on a big upload, two administrators - each
+# missed the other's rows and every play was stored twice. A second one is refused at once, not queued: waiting
+# minutes for a 200 MB file behind a click nobody meant helps nobody.
+ALREADY_IMPORTING = "An import is already running. Wait until it ends and try again."
+_importing = threading.Lock()
+
+
+def one_import_at_a_time(run: Callable[..., Awaitable[dict[str, Any]]]) -> Callable[..., Awaitable[dict[str, Any]]]:
+    """An import function that answers ALREADY_IMPORTING while another import runs - before it starts its task log."""
+    @functools.wraps(run)
+    async def guarded(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        if not _importing.acquire(blocking=False):
+            return {"status": "error", "message": ALREADY_IMPORTING}
+        try:
+            return await run(*args, **kwargs)
+        finally:
+            _importing.release()
+    return guarded

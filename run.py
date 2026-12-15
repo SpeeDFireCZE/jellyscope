@@ -9,6 +9,7 @@ hand the reins to uvicorn — the server that serves our web application.
 from __future__ import annotations
 
 import os
+import sys
 
 import uvicorn
 
@@ -23,9 +24,15 @@ def _outage_mode(config, error: Exception) -> int:
     """
     from jellyscope import outage
 
+    # A server that cannot be reached may come up a moment later (a host's reboot): the page tries it again and
+    # starts the application by itself (the final review of 14 Dec 2026). Anything else waits for a person.
+    recheck = outage.database_answers if getattr(error, "retry", False) else None
     print(f"A stand-in page runs at  http://{config.host}:{config.port}")
-    print("Once the database can be reached again, restart the application.")
-    uvicorn.run(outage.app(error), host=config.host, port=config.port,
+    if recheck:
+        print(f"The database is tried again every {outage.RECHECK_SECONDS} s; the application starts once it answers.")
+    else:
+        print("Once that is fixed, restart the application.")
+    uvicorn.run(outage.app(error, recheck), host=config.host, port=config.port,
                 log_level="warning", use_colors=False)
     return 1
 
@@ -69,9 +76,17 @@ def main() -> int:
     if config.demo_mode:
         from jellyscope import demodata
 
-        demo = demodata.prepare(quiet=True)
+        try:
+            demo = demodata.prepare(quiet=True)
+        except demodata.NotADemoDatabase as refusal:
+            # Not the demo's database - it would be wiped (audit 14 Dec 2026, A9-02). Said where it is read: the
+            # log of the container or the service.
+            print(f"Jellyscope does not start in the demo mode: {refusal}", file=sys.stderr)
+            return 1
 
     database = db.database_config()
+    from jellyscope import services
+
     jellyfin_url, jellyfin_key = db.jellyfin_connection()
 
     # The version right on the first line: in a container `docker compose logs`
@@ -104,7 +119,8 @@ def main() -> int:
     if demo is not None:
         print("Jellyfin:               made up inside the demo (nothing goes to the network)")
     elif jellyfin_url and jellyfin_key:
-        print(f"Jellyfin:               {jellyfin_url}")
+        # Without a name and password in the address: this goes to the log of the service or the container (A9-09).
+        print(f"Jellyfin:               {services.shown_address(jellyfin_url)}")
     else:
         print("Jellyfin:               not set "
               "- fill it in under Settings → Jellyfin")

@@ -145,11 +145,16 @@ with db.connect() as conn:
                  " VALUES ('u-mirek', 'Mirek', 0, 0, 'qc-stary')")
     conn.commit()
 
+# Two wrong passwords for Mirek at the Jellyfin door: the name is blocked (accounts.take_name_try).
+accounts.take_name_try("jellyfin", "Mirek")
+accounts.take_name_try("jellyfin", "Mirek")
 state["confirmed"] = True
 web_login._quick_polls.clear()      # the status may ask Jellyfin once a second; this is the next second
 status_response = client.get("/login/quick/status")
 check(status_response.json() == {"done": True},
       f"after the confirmation they signed in ({status_response.json()})")
+check("mirek" not in {entry["name"].casefold() for entry in accounts.blocked_names()},
+      "signing in through Quick Connect unblocks the name at the password door (the final review of 14 Dec 2026)")
 
 account = db.query_one(
     "SELECT * FROM accounts WHERE jellyfin_user_id = 'u-mirek'")

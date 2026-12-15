@@ -273,7 +273,7 @@
                 <table>
                     <thead>
                     <tr><th>#</th><th>{{ _("Language") }}</th><th>{{ _("Codec") }}</th>
-                        <th class="num">{{ _("Channels") }}</th><th>{{ _("Label") }}</th><th></th></tr>
+                        <th class="num">{{ _("Channels") }}</th><th>{{ _("Label") }}</th><th><span class="visually-hidden">{{ _("State") }}</span></th></tr>
                     </thead>
                     <tbody>
                     {% for s in streams.Audio %}
@@ -330,7 +330,7 @@
                 <table>
                     <thead>
                     <tr><th>#</th><th>{{ _("Language") }}</th><th>{{ _("Format") }}</th>
-                        <th>{{ _("Label") }}</th><th></th></tr>
+                        <th>{{ _("Label") }}</th><th><span class="visually-hidden">{{ _("State") }}</span></th></tr>
                     </thead>
                     <tbody>
                     {% for s in streams.Subtitle %}

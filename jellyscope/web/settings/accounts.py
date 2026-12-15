@@ -135,6 +135,18 @@ def blocks_unblock(request: Request, ip: str = Form(""),
     return RedirectResponse("/settings?section=blocks", status_code=303)
 
 
+@router.post("/settings/blocks/unblock-name")
+def blocks_unblock_name(request: Request, key: str = Form(""),
+                        account: dict[str, Any] = Depends(require_admin)):
+    """Lets a name blocked after wrong passwords (accounts.take_name_try) sign in with a password again. The form sends
+    the name's key from the list, not the name: only a fingerprint of it is kept."""
+    if accounts.unblock_name(key.strip()):
+        _flash(request, "The name can sign in with a password again.", "success")
+    else:
+        _flash(request, "There is no such block in the list.", "warning")
+    return RedirectResponse("/settings?section=blocks", status_code=303)
+
+
 @router.post("/settings/blocks/permanent")
 def blocks_permanent(request: Request, ip: str = Form(""),
                      account: dict[str, Any] = Depends(require_admin)):

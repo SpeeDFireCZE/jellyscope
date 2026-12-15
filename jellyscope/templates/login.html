@@ -2,15 +2,16 @@
 <!doctype html>
 {#- Seasonal decoration (see seasonal.py); without an account it always moves. -#}
 {%- set holiday = seasonal_event() %}
-<html lang="{{ ui_language | default('cs') }}"
+<html lang="{{ ui_language | default(current_language()) }}"
       {%- if holiday %} data-event="{{ holiday }}" data-event-motion="1"{% endif %}>
 <head>
     {{ head(_("Sign in")) }}
     {% include "_event_head.html" %}
 </head>
 <body>
-<div class="login-page">
+<main class="login-page">
     <form class="login-box" method="post" action="/login">
+        <h1 class="visually-hidden">{{ _("Sign in") }}</h1>
         <div class="brand" style="margin-bottom:20px; padding:0">
             {% include "_brand.html" %}
             {%- if holiday %}{% include "_event_game.html" %}{% endif %}
@@ -83,7 +84,7 @@
         </p>
         {% endif %}
     </form>
-</div>
+</main>
 
 {# ------------------------------------------------------------------ #}
 {# The forgotten-password window                                      #}

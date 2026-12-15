@@ -89,6 +89,10 @@ def _resolved_filters(
     period = period if period in PERIOD_CHOICES else ("custom" if (since or until) else "all")
     if period == "custom":
         since_iso, until_iso = _date_from_text(since), _date_from_text(until)
+        # Whole days: a chart selection carries a time ("2026-12-13 00:01"), and SQLite then compared a date with it
+        # as text and dropped the first day (audit 14 Dec 2026, A7-02).
+        since_iso = since_iso[:10] if since_iso else None
+        until_iso = until_iso[:10] if until_iso else None
     else:
         days = PERIOD_CHOICES[period][1]
         # "The last 7 days" are today and the six before it - as `days=7` in the

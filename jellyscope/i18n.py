@@ -548,3 +548,6 @@ def register(env: Any) -> None:
     env.globals["_n"] = translate_plural
     env.globals["stored_text"] = stored_text
     env.globals["ui_languages"] = LANGUAGES
+    # The <html lang> of a page rendered without the full context (sign-in, first run, an error): the language its
+    # text is in - the default 'cs' of the Czech-first days told a screen reader the wrong one (audit 14 Dec 2026).
+    env.globals["current_language"] = current_language

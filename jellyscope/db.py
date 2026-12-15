@@ -25,6 +25,7 @@ import sqlite3
 import sys
 import threading
 import time
+import weakref
 from contextlib import ExitStack, contextmanager
 from datetime import datetime, UTC
 from pathlib import Path
@@ -209,9 +210,22 @@ def database_config(reload: bool = False) -> dialect.DatabaseConfig:
     """Which database we stick to. Read once at start."""
     global _db_config
     if _db_config is None or reload:
-        _db_config = dialect.load_config(
-            BASE_DIR, str(load_config().database_path)
-        )
+        app = load_config()
+        if app.demo_mode:
+            # The demo saves nothing, so a saved choice (data/database.json) belongs to a real installation in the
+            # same folder - `python demo.py` next to a PostgreSQL one took its database and wiped the history
+            # (audit 14 Dec 2026, A9-01). The demo keeps to its own SQLite file.
+            _db_config = dialect.DatabaseConfig(kind=dialect.SQLITE, path=str(app.database_path))
+        else:
+            try:
+                _db_config = dialect.load_config(BASE_DIR, str(app.database_path))
+            except dialect.UnreadableConfig as error:
+                raise DatabaseUnavailable([(
+                    # Not "delete it": on a PostgreSQL installation that is a new, empty SQLite database with
+                    # /setup open to the first visitor (the final review of 14 Dec 2026).
+                    "The database settings cannot be read ({error}). Fix data/database.json and restart. Do not "
+                    "delete it: without it the application starts on a new, empty SQLite database, not on your "
+                    "data.", {"error": str(error)})]) from error
     return _db_config
 
 
@@ -374,8 +388,9 @@ KEEPALIVE = {"keepalives": 1, "keepalives_idle": 30, "keepalives_interval": 10, 
 
 
 def _pool_identity(config: dialect.DatabaseConfig) -> tuple:
-    """What tells us the pool belongs to another server than now - or should be of another size."""
-    return (config.host, config.port, config.database, config.user, config.password, config.pool_max)
+    """What tells us the pool belongs to another server than now - or should be of another size or time zone."""
+    return (config.host, config.port, config.database, config.user, config.password, config.pool_max,
+            os.environ.get("TZ", "").strip())
 
 
 # Guards the swap of the shared pool (6. 12. 2026): a change of the pool in Settings holds at once, so requests, the
@@ -467,11 +482,43 @@ def _get_pool(config: dialect.DatabaseConfig) -> Any:
             max_idle=300.0,
             open=True,
             name="jellyscope",
+            # Every new connection counts in the application's zone like a direct one (A3-02); a connection that lay
+            # idle is checked before it is lent, so a restarted server's dead ones are replaced, not turned into 500s
+            # (A3-11, audit 14 Dec 2026) - _check_if_idle.
+            configure=_set_zone,
+            check=_check_if_idle,
+            reset=_note_returned,
         )
         _pool_key = identity
         pool = _pool
     _close_quietly(old if old is not pool else None)
     return pool
+
+
+# A connection is checked before it is lent (A3-11) - only one that lay idle a while. Every check is a round trip and a
+# page takes many connections: with the database across a network that was tens of milliseconds a page (the final
+# review of 14 Dec 2026). One returned moments ago worked then; a server restarted in between costs that one request.
+CHECK_AFTER_IDLE_SECONDS = 5.0
+_returned_at: "weakref.WeakKeyDictionary[Any, float]" = weakref.WeakKeyDictionary()
+
+
+def _note_returned(raw_conn: Any) -> None:
+    """The pool's reset: when a connection came back."""
+    _returned_at[raw_conn] = time.monotonic()
+
+
+def _check_if_idle(raw_conn: Any) -> None:
+    """The pool's check: a connection idle for CHECK_AFTER_IDLE_SECONDS or more (or never returned) is asked."""
+    returned = _returned_at.get(raw_conn)
+    if returned is None or time.monotonic() - returned >= CHECK_AFTER_IDLE_SECONDS:
+        _live_check(raw_conn)
+
+
+def _live_check(raw_conn: Any) -> None:
+    """psycopg_pool's own check - a round trip; raises when the connection is dead."""
+    from psycopg_pool import ConnectionPool
+
+    ConnectionPool.check_connection(raw_conn)
 
 
 # By pool (its id): the successful and the failed connections counted at the last check, and whether that check found
@@ -545,6 +592,11 @@ class DatabaseUnavailable(TranslatableError):
     cannot be used: it is a setting stored in the database that could not be opened.
     """
 
+    # Worth trying again by itself: a server that cannot be reached may come up a moment later (a host's reboot) -
+    # the outage page then replaces the process once it answers (outage.app). Not a file to fix or a failed
+    # conversion: tried again every half a minute, those would restart in a circle.
+    retry = False
+
     def __init__(self, lines: list[tuple[str, dict[str, Any]]]) -> None:
         self.lines = lines
         super().__init__(lines[0][0], **lines[0][1])
@@ -607,6 +659,50 @@ def _why_unopenable(path: Path, error: Exception) -> list[tuple[str, dict[str, A
 DRIVER_REQUIREMENTS = Path(__file__).resolve().parent.parent / "requirements-postgres.txt"
 
 
+def _set_zone(raw_conn: Any) -> None:
+    """Sets the connection's time zone to the application's (TZ). Leaves the connection idle (committed): the pool
+    calls it for every new connection (configure) - pooled ones used to count days in the server's zone (A3-02)."""
+    # The connection's time zone has to be the one the application counts in.
+    #
+    # Without it, "local time" is counted in TWO places differently:
+    #   * in SQL (date(x, 'localtime')) by the zone of the database server,
+    #   * when printing times in Python by the zone of the application's server.
+    #
+    # When they differ - and they often do, PostgreSQL usually runs in UTC -
+    # a day in a chart does not end where the listing ends it. A click on
+    # the day then shows records too that belong elsewhere by the time shown.
+    #
+    # TZ is set by the service configurations in deploy/ (Europe/Prague).
+    zone = os.environ.get("TZ", "").strip()
+    if zone:
+        try:
+            with raw_conn.cursor() as cursor:
+                # The zone name cannot be passed as a parameter, so it is
+                # checked before it is inserted - only what looks like a
+                # zone name may go into SQL.
+                if re.fullmatch(r"[A-Za-z0-9_+\-/]{1,64}", zone):
+                    cursor.execute(f"SET TIME ZONE '{zone}'")
+            raw_conn.commit()
+        except Exception:  # noqa: BLE001 - a wrong zone must not bring the start down
+            log.warning("time zone %r could not be set", zone)
+            # A zone the server does not know fails the transaction: without the rollback the pool threw every new
+            # connection away, and a direct one failed every query after (the final review of 14 Dec 2026).
+            try:
+                raw_conn.rollback()
+            except Exception:  # noqa: BLE001 - a broken connection is the pool's to replace
+                pass
+
+
+def _unreachable(config: dialect.DatabaseConfig, error: Exception) -> "DatabaseUnavailable":
+    """The outage sentence for a PostgreSQL server that cannot be reached - where it tried, the driver's reason. Worth
+    trying again (retry): the server may come up a moment later."""
+    unreachable = DatabaseUnavailable([(
+        "PostgreSQL at {address} cannot be reached: {error}",
+        {"address": f"{config.user}@{config.host}:{config.port}/{config.database}", "error": str(error).strip()})])
+    unreachable.retry = True
+    return unreachable
+
+
 def _open_raw(config: dialect.DatabaseConfig) -> Any:
     if config.is_postgres:
         try:
@@ -643,41 +739,23 @@ def _open_raw(config: dialect.DatabaseConfig) -> Any:
                 "Then restart the application.",
                 {"python": sys.executable, "requirements": str(DRIVER_REQUIREMENTS)})]) from exc
 
-        raw_conn = psycopg.connect(
-            host=config.host,
-            port=config.port,
-            dbname=config.database,
-            user=config.user,
-            password=config.password,
-            row_factory=dict_row,
-            connect_timeout=10,
-            **KEEPALIVE,
-        )
+        try:
+            raw_conn = psycopg.connect(
+                host=config.host,
+                port=config.port,
+                dbname=config.database,
+                user=config.user,
+                password=config.password,
+                row_factory=dict_row,
+                connect_timeout=10,
+                **KEEPALIVE,
+            )
+        except psycopg.OperationalError as error:
+            # At the start the launcher answers this with the outage page; a bare driver error used to end it with
+            # a traceback (audit 14 Dec 2026, A9-04). The driver's message names no password.
+            raise _unreachable(config, error) from error
 
-        # The connection's time zone has to be the one the application counts in.
-        #
-        # Without it, "local time" is counted in TWO places differently:
-        #   * in SQL (date(x, 'localtime')) by the zone of the database server,
-        #   * when printing times in Python by the zone of the application's server.
-        #
-        # When they differ - and they often do, PostgreSQL usually runs in UTC -
-        # a day in a chart does not end where the listing ends it. A click on
-        # the day then shows records too that belong elsewhere by the time shown.
-        #
-        # TZ is set by the service configurations in deploy/ (Europe/Prague).
-        zone = os.environ.get("TZ", "").strip()
-        if zone:
-            try:
-                with raw_conn.cursor() as cursor:
-                    # The zone name cannot be passed as a parameter, so it is
-                    # checked before it is inserted - only what looks like a
-                    # zone name may go into SQL.
-                    if re.fullmatch(r"[A-Za-z0-9_+\-/]{1,64}", zone):
-                        cursor.execute(f"SET TIME ZONE '{zone}'")
-                raw_conn.commit()
-            except Exception:  # noqa: BLE001 - a wrong zone must not bring the start down
-                log.warning("time zone %r could not be set", zone)
-
+        _set_zone(raw_conn)
         return raw_conn
 
     path = Path(config.path)
@@ -1008,6 +1086,9 @@ MIGRATIONS: dict[str, dict[str, str]] = {
         # from /Users). NULL = no picture. The fingerprint also tells when it
         # changes - it is in the address the browser remembers. See web.my_image().
         "image_tag": "TEXT",
+        # The number of "Viewer N" with hidden names, given once (access.number_new_viewers, audit 14 Dec 2026,
+        # A1-06): the order of the random ids moved every viewer after a new one.
+        "nickname_order": "INTEGER",
     },
     "api_tokens": {
         # Whom the key belongs to. NULL = a root key (without an owner, keys
@@ -1432,6 +1513,17 @@ def forget_settings() -> None:
     _settings_cache = None
 
 
+def get_settings_together(*keys: str) -> tuple[str, ...]:
+    """Several settings from ONE snapshot of the table, "" for a missing one.
+
+    For values that belong together - an app's address and its key: two get_setting calls could fall on both
+    sides of a save, and a card or a poster fetched in a thread then sent the old key to the new address (audit
+    14 Dec 2026, A6-01). set_settings writes such values in one transaction.
+    """
+    stored = _stored_settings()
+    return tuple(str(stored.get(key) or "") for key in keys)
+
+
 def get_setting(key: str, default: str | None = None) -> str:
     stored = _stored_settings()
     if key in stored and stored[key] is not None:
@@ -1603,20 +1695,27 @@ def note_plays_rewritten() -> None:
     set_setting(PLAYS_REWRITTEN_KEY, str(time.time_ns()))
 
 
-def set_setting(key: str, value: str) -> None:
-    # The old value is read before the write - otherwise there is nothing to
+def set_settings(values: dict[str, str]) -> None:
+    """Writes several settings in one transaction - a reader sees all of them changed or none (get_settings_together)."""
+    # The old values are read before the write - otherwise there is nothing to
     # compare with, and the log would report a change even where nothing changed.
-    old = get_setting(key, "")
+    old = {key: get_setting(key, "") for key in values}
     with connect() as conn:
-        conn.execute(
-            """
-            INSERT INTO settings (key, value) VALUES (?, ?)
-            ON CONFLICT (key) DO UPDATE SET value = excluded.value
-            """,
-            (key, value),
-        )
+        for key, value in values.items():
+            conn.execute(
+                """
+                INSERT INTO settings (key, value) VALUES (?, ?)
+                ON CONFLICT (key) DO UPDATE SET value = excluded.value
+                """,
+                (key, value),
+            )
     forget_settings()
-    _log_change(key, str(old or ""), str(value or ""))
+    for key, value in values.items():
+        _log_change(key, str(old[key] or ""), str(value or ""))
+
+
+def set_setting(key: str, value: str) -> None:
+    set_settings({key: value})
 
 
 def seed_from_env() -> None:

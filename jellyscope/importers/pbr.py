@@ -3,6 +3,7 @@
 Part of the package importers (see jellyscope/importers/__init__.py)."""
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Any
 
@@ -15,6 +16,8 @@ from .base import (
     _insert,
     _language_from_source,
     _parse_time,
+    duration_seconds,
+    one_import_at_a_time,
     read_only,
 )
 from .linking import link_imported_history
@@ -90,6 +93,7 @@ async def playback_reporting_available() -> tuple[bool, str]:
     return True, i18n.translate_plural("The plugin was found, it holds {n} records.", count)
 
 
+@one_import_at_a_time
 async def import_playback_reporting(min_seconds: int = 60) -> dict[str, Any]:
     """Take over the history from the Playback Reporting plugin."""
     scan_id = scanner.start_task_log("import")
@@ -177,6 +181,7 @@ def _tsv_columns(first_row: list[str]) -> tuple[list[str], bool]:
     return PBR_TSV_COLUMNS, False
 
 
+@one_import_at_a_time
 async def import_playback_reporting_tsv(raw: bytes,
                                         min_seconds: int = 60) -> dict[str, Any]:
     """Take over the history from a backup of the Playback Reporting plugin (a TSV file).
@@ -228,6 +233,72 @@ async def import_playback_reporting_tsv(raw: bytes,
                               "Playback Reporting (TSV backup)")
 
 
+def _store_pbr(columns: list[str], results: list[Any], min_seconds: int) -> dict[str, int]:
+    """The rows' work on the database - in a thread (_process_pbr): the records and the writes used to stand on the
+    web's event loop (audit 14 Dec 2026, A4-01)."""
+    users = _known_users()
+    items = _known_items()
+    existing = _existing_keys("import:pbr:")
+    time_index = _playback_index()
+
+    rows: list[tuple[Any, ...]] = []
+    skipped_short = 0
+    skipped_duplicate = 0
+    skipped_known = 0
+
+    for record in results:
+        data = dict(zip(columns, record)) if columns else {}
+        started_at = _parse_time(data.get("datecreated"))
+        if not started_at:
+            continue
+
+        duration = duration_seconds(data.get("playduration"))
+        if duration < min_seconds:
+            skipped_short += 1
+            continue
+
+        # The record's key. `rowid` is the best, since the plugin does not change it - but when it refused it
+        # (see PBR_QUERY_WITHOUT_ROWID), we compose the key from what describes the record unambiguously.
+        # Without this fallback all rows of the same title would get the same key and only one of them would be
+        # imported.
+        label = data.get("rowid")
+        if label is None:
+            label = f"{data.get('datecreated')}:{data.get('userid')}"
+        key = f"import:pbr:{label}:{data.get('itemid')}"
+        if key in existing:
+            skipped_duplicate += 1
+            continue
+        existing.add(key)
+
+        # The same record may be in the database already from Jellystat or from the collector.
+        if _already_there(time_index, data.get("userid"), data.get("itemid"),
+                          started_at, duration):
+            skipped_known += 1
+            continue
+        _remember(time_index, data.get("userid"), data.get("itemid"),
+                  started_at, duration)
+
+        rows.append(_build_row(
+            key=key,
+            user_id=data.get("userid"),
+            item_id=data.get("itemid"),
+            started_at=started_at,
+            duration=duration,
+            item_type=data.get("itemtype"),
+            item_name=data.get("itemname"),
+            client=data.get("clientname"),
+            device=data.get("devicename"),
+            method=data.get("playbackmethod"),
+            audio_language=_language_from_source(data),
+            users=users,
+            items=items,
+        ))
+
+    imported = _insert(rows)
+    return {"imported": imported, "duplicate": skipped_duplicate, "known_elsewhere": skipped_known,
+            "too_short": skipped_short}
+
+
 async def _process_pbr(scan_id: int, columns: list[str], results: list[Any],
                        min_seconds: int, source: str) -> dict[str, Any]:
     """The shared processing of Playback Reporting's rows.
@@ -237,79 +308,18 @@ async def _process_pbr(scan_id: int, columns: list[str], results: list[Any],
     other way.
     """
     try:
-        users = _known_users()
-        items = _known_items()
-        existing = _existing_keys("import:pbr:")
-        time_index = _playback_index()
-
-        rows: list[tuple[Any, ...]] = []
-        skipped_short = 0
-        skipped_duplicate = 0
-        skipped_known = 0
-
-        for record in results:
-            data = dict(zip(columns, record)) if columns else {}
-            started_at = _parse_time(data.get("datecreated"))
-            if not started_at:
-                continue
-
-            try:
-                duration = int(float(data.get("playduration") or 0))
-            except (TypeError, ValueError):
-                duration = 0
-            if duration < min_seconds:
-                skipped_short += 1
-                continue
-
-            # The record's key. `rowid` is the best, since the plugin does not change it - but when it refused it
-            # (see PBR_QUERY_WITHOUT_ROWID), we compose the key from what describes the record unambiguously.
-            # Without this fallback all rows of the same title would get the same key and only one of them would be
-            # imported.
-            label = data.get("rowid")
-            if label is None:
-                label = f"{data.get('datecreated')}:{data.get('userid')}"
-            key = f"import:pbr:{label}:{data.get('itemid')}"
-            if key in existing:
-                skipped_duplicate += 1
-                continue
-            existing.add(key)
-
-            # The same record may be in the database already from Jellystat or from the collector.
-            if _already_there(time_index, data.get("userid"), data.get("itemid"),
-                              started_at, duration):
-                skipped_known += 1
-                continue
-            _remember(time_index, data.get("userid"), data.get("itemid"),
-                      started_at, duration)
-
-            rows.append(_build_row(
-                key=key,
-                user_id=data.get("userid"),
-                item_id=data.get("itemid"),
-                started_at=started_at,
-                duration=duration,
-                item_type=data.get("itemtype"),
-                item_name=data.get("itemname"),
-                client=data.get("clientname"),
-                device=data.get("devicename"),
-                method=data.get("playbackmethod"),
-                audio_language=_language_from_source(data),
-                users=users,
-                items=items,
-            ))
-
-        imported = _insert(rows)
+        counts = await asyncio.to_thread(_store_pbr, columns, results, min_seconds)
 
         # The import sends no tmdb ID - we look it up ourselves, so the imported history joins the real titles in
         # the library.
         linked = await link_imported_history()
 
-        scanner.finish_task_log(
-            scan_id, "done", total=len(results), ok=imported, failed=0,
+        await asyncio.to_thread(
+            scanner.finish_task_log, scan_id, "done", total=len(results), ok=counts["imported"], failed=0,
             message=i18n.Message(
                 "{source} - new: {imported}, already there: {duplicates}, from another source: {known}, too short: {short}",
-                source=i18n.Message(source), imported=imported, duplicates=skipped_duplicate, known=skipped_known,
-                short=skipped_short),
+                source=i18n.Message(source), imported=counts["imported"], duplicates=counts["duplicate"],
+                known=counts["known_elsewhere"], short=counts["too_short"]),
         )
     except Exception as exc:  # noqa: BLE001 - the run in the task log must not stay "running"
         scanner.finish_task_log(scan_id, "error", message=exc)
@@ -318,9 +328,6 @@ async def _process_pbr(scan_id: int, columns: list[str], results: list[Any],
         "status": "ok",
         "source": source,
         "found": len(results),
-        "imported": imported,
-        "duplicate": skipped_duplicate,
-        "known_elsewhere": skipped_known,
-        "too_short": skipped_short,
+        **counts,
         "linked": linked,
     }

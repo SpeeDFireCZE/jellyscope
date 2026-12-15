@@ -7,7 +7,7 @@ from typing import Any
 
 from .. import db
 from ..i18n import translate as _t
-from .viewers import VIEWER_NAME, VIEWER_ORDER, VIEWER_GROUP
+from .viewers import TITLE_KEY, VIEWER_NAME, VIEWER_ORDER, VIEWER_GROUP
 from .kinds import NOT_LIBRARY_TYPES, watching_only, by_titles, video_library_sql
 from .periods import _bounds
 from .playback import transcode_description
@@ -158,7 +158,7 @@ def series_detail(series_id: str) -> dict[str, Any]:
         LEFT JOIN libraries l ON l.id = i.library_id
         {_PLAYS}
         WHERE i.series_id = ?
-        ORDER BY i.parent_index_number, i.index_number, i.name
+        ORDER BY i.parent_index_number IS NULL, i.parent_index_number, i.index_number IS NULL, i.index_number, i.name, i.id
         """,
         (series_id,),
     )
@@ -432,14 +432,14 @@ def library_activity(library_id: str, days: Any, with_viewers: bool = True) -> d
         "totals": totals,
         "top_items": db.query_all(
             f"""
-            SELECT COALESCE(series_name, item_name) AS label,
+            SELECT MAX(COALESCE(series_name, item_name)) AS label, {TITLE_KEY} AS title_key,
                    SUM(watched_seconds) / 3600.0 AS hours,
                    COUNT(*) AS plays
             FROM playback
             WHERE library_id = ? AND started_at >= ? AND started_at < ?
               AND watched_seconds > 0
               {watching_only()}
-            GROUP BY label ORDER BY hours DESC LIMIT 10
+            GROUP BY title_key ORDER BY hours DESC LIMIT 10
             """,
             (library_id, *_bounds(days)),
         ),

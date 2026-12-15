@@ -174,6 +174,66 @@ check(code == 0 and len(kept) == 10 and "jellyscope-00.db" not in kept
       and "jellyscope-01.db" not in kept,
       f"it keeps the ten newest (code {code}, kept {len(kept)})")
 
+print("--- the SQLite backup: a database outside data/, a live WAL database ---")
+# The audit of 14 Dec 2026: only data/*.db was backed up (a DATABASE_PATH elsewhere got "no database to back up"),
+# and without the sqlite3 tool a plain cp of a WAL database left out what still waited in the -wal file.
+import sqlite3  # noqa: E402
+
+elsewhere = root / "elsewhere"
+elsewhere.mkdir()
+live = sqlite3.connect(elsewhere / "outside.db")
+live.execute("PRAGMA journal_mode = WAL")
+live.execute("PRAGMA wal_autocheckpoint = 0")          # the app is running: the rows stay in outside.db-wal
+live.execute("CREATE TABLE playback (id INTEGER PRIMARY KEY, name TEXT)")
+live.execute("INSERT INTO playback (name) VALUES ('only in the wal')")
+live.commit()
+(app / ".env").write_text(f'DATABASE_PATH="{elsewhere / "outside.db"}"\n', encoding="utf-8")
+(app / "data").mkdir(exist_ok=True)
+sqlite3.connect(app / "data" / "jellyscope.db").close()
+for old_backup in backups.iterdir():
+    old_backup.unlink()
+code, output = run_update()
+live.close()
+made = sorted(backups.iterdir())
+copy = next((f for f in made if f.name.startswith("outside-")), None)
+rows = sqlite3.connect(copy).execute("SELECT name FROM playback").fetchall() if copy else []
+check(code == 0 and copy is not None and any(f.name.startswith("jellyscope-") for f in made),
+      f"the database of DATABASE_PATH is backed up as well as data/*.db ({[f.name[:12] for f in made]})")
+check(rows == [("only in the wal",)], f"the copy has what was still in the -wal file ({rows})")
+check(copy is not None and copy.stat().st_mode & 0o077 == 0, "the copy is private (it holds keys and password hashes)")
+(app / ".env").unlink()
+
+print("--- a broken Python environment stops the update before anything ---")
+# The backup and database.json are read with the app's own Python since the audit: with a broken .venv the update
+# stopped on a bare "No such file", and a PostgreSQL installation was taken for SQLite (no backup) - the final review
+# of 14 Dec 2026. It is checked first and the way out is named.
+working_shim = shim.read_bytes()
+shim.write_bytes(b"#!/bin/sh\nexit 127\n")
+before = head()
+code, output = run_update()
+shim.write_bytes(working_shim)
+check(code != 0 and "Python environment" in output and "install.sh" in output and head() == before
+      and "Database backup" not in output, f"it stops first, names install.sh, pulls nothing (code {code})")
+
+print("--- one update at a time, with the app's Update button too ---")
+# The app's lock was per process: update.sh and the Update button could run git and pip at the same time (the final
+# review of 14 Dec 2026). Both take data/update.lock now.
+import fcntl  # noqa: E402
+
+if shutil.which("flock"):
+    lock_path = app / "data" / "update.lock"
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    before = head()
+    with open(lock_path, "a") as held:
+        fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)            # the button's update is running
+        code, output = run_update()
+    check(code != 0 and "An update is running already" in output and head() == before,
+          f"while the app updates, update.sh refuses and changes nothing (code {code})")
+    code, output = run_update()
+    check(code == 0, f"once the lock is free it runs (code {code})")
+else:
+    print("SKIPPED  the flock tool is missing")
+
 print("--- the PostgreSQL driver at its pinned version ---")
 # The driver is not in requirements.txt: a platform without its packages must not fail every update. It is pinned
 # in requirements-postgres.txt, and update.sh brings it to that version apart - only where it is installed, and a

@@ -3,12 +3,13 @@
 Part of the package importers (see jellyscope/importers/__init__.py)."""
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from typing import Any
 
 from .. import db, i18n, scanner
-from .base import _build_row, _existing_keys, _insert, _parse_time
+from .base import _build_row, _existing_keys, _insert, _parse_time, duration_seconds, one_import_at_a_time
 from .linking import link_imported_history
 from .matching import (
     _already_there,
@@ -124,11 +125,7 @@ def _read_record(record: Any, index: int) -> dict[str, Any] | None:
     if not started_at:
         return None
 
-    try:
-        duration = int(float(_pick(record, "PlaybackDuration", "playback_duration",
-                                   "PlayDuration", "duration") or 0))
-    except (TypeError, ValueError):
-        duration = 0
+    duration = duration_seconds(_pick(record, "PlaybackDuration", "playback_duration", "PlayDuration", "duration"))
 
     # For an episode Jellystat sends TWO different ids and it matters which is taken:
     #
@@ -154,11 +151,14 @@ def _read_record(record: Any, index: int) -> dict[str, Any] | None:
 
     # The key has the shape "import:jst:<the row's id in the backup>:<the item's id>". The first two parts
     # identify the SOURCE ROW, the third what it points at - and exactly that one changes with a repair.
-    base = f"import:jst:{_pick(record, 'Id', 'id') or index}"
+    source_id = _pick(record, "Id", "id")
+    base = f"import:jst:{source_id or index}"
     key = f"{base}:{item_id}"
+    # A key from the position in the file (a record without an Id) is not the same record in another backup: such a
+    # one is never "repaired" (audit 14 Dec 2026, A4-02).
     return {"started_at": started_at, "duration": duration, "episode_id": episode_id,
             "item_id": item_id, "user_id": user_id, "series_name": series_name,
-            "name": name, "base": base, "key": key}
+            "name": name, "base": base, "key": key, "stable": bool(source_id)}
 
 
 def _fix_redirected(entry: dict[str, Any], record: dict[str, Any],
@@ -173,10 +173,10 @@ def _fix_redirected(entry: dict[str, Any], record: dict[str, Any],
     # The same row of the backup is in the database already, it only points elsewhere - exactly the state
     # after an import that took the series' id instead of the episode's. We repair it in place; if we
     # inserted a new one, one would have every play twice.
-    old_key = by_source.get(base)
+    old_key = by_source.get(base) if entry.get("stable") else None
     if old_key:
         with db.connect() as conn:
-            conn.execute(
+            changed = conn.execute(
                 """UPDATE playback
                       SET session_key = ?, item_id = ?, item_name = ?,
                           series_name = COALESCE(?, series_name),
@@ -185,7 +185,10 @@ def _fix_redirected(entry: dict[str, Any], record: dict[str, Any],
                 (key, item_id, name or "?",
                  series_name if episode_id else None,
                  _jellystat_item_type(record), old_key),
-            )
+            ).rowcount
+        if not changed:
+            # Nothing in the database under it (only a record of this run had that key): inserted as its own play.
+            return False
         by_source[base] = key
         existing.discard(old_key)
         existing.add(key)
@@ -214,91 +217,104 @@ def _row_from_record(entry: dict[str, Any], record: dict[str, Any],
     )
 
 
+def _store_jellystat(raw: bytes, min_seconds: int, scan_id: int) -> dict[str, Any]:
+    """The import's work on the database - in a thread (import_jellystat_json): reading a file of up to 200 MB, the
+    records and the writes used to stand on the web's event loop (audit 14 Dec 2026, A4-01). An error answer
+    (status "error") is final; otherwise the counts."""
+    try:
+        payload = json.loads(raw.decode("utf-8", errors="replace"))
+    except ValueError as exc:
+        scanner.finish_task_log(scan_id, "error", message="The file is not valid JSON.")  # the key, translated
+        return {"status": "error",
+                "message": i18n.translate_with("The file is not valid JSON: {error}", None, error=exc)}
+
+    records = _find_jellystat_rows(payload)
+    if not records:
+        no_table = "There is no playback table (jf_playback_activity) in the file. Is it really a Jellystat backup?"
+        scanner.finish_task_log(scan_id, "error", message=no_table)
+        return {"status": "error", "message": no_table}
+
+    users = _known_users()
+    items = _known_items()
+    existing = _existing_keys("import:jst:")
+    by_source = _by_source(existing)
+    repaired = 0
+    time_index = _playback_index()
+
+    rows: list[tuple[Any, ...]] = []
+    skipped_short = 0
+    skipped_duplicate = 0
+    skipped_known = 0
+
+    for index, record in enumerate(records):
+        entry = _read_record(record, index)
+        if entry is None:
+            continue
+        if entry["duration"] < min_seconds:
+            skipped_short += 1
+            continue
+
+        key = entry["key"]
+        if key in existing:
+            skipped_duplicate += 1
+            continue
+
+        if _fix_redirected(entry, record, by_source, existing):
+            repaired += 1
+            continue
+
+        existing.add(key)
+        # by_source stays what the database held before this run: a second record of one source key in the same
+        # file is another play, not a repair of the first (A4-02).
+
+        # The same record may be in the database already from Playback Reporting or from the collector.
+        if _already_there(time_index, entry["user_id"], entry["item_id"],
+                          entry["started_at"], entry["duration"]):
+            skipped_known += 1
+            continue
+        _remember(time_index, entry["user_id"], entry["item_id"],
+                  entry["started_at"], entry["duration"])
+
+        rows.append(_row_from_record(entry, record, users, items))
+
+    imported = _insert(rows)
+    return {"status": "ok", "records": len(records), "imported": imported, "repaired": repaired,
+            "duplicate": skipped_duplicate, "known_elsewhere": skipped_known, "too_short": skipped_short}
+
+
+@one_import_at_a_time
 async def import_jellystat_json(raw: bytes, min_seconds: int = 60) -> dict[str, Any]:
     """Take over the history from a Jellystat JSON backup."""
-    scan_id = scanner.start_task_log("import")
+    scan_id = await asyncio.to_thread(scanner.start_task_log, "import")
     try:  # from the run's start: an odd file (a number among the records, JSON too deep) must not stay "running"
-        try:
-            payload = json.loads(raw.decode("utf-8", errors="replace"))
-        except ValueError as exc:
-            scanner.finish_task_log(scan_id, "error", message="The file is not valid JSON.")  # the key, translated
-            return {"status": "error",
-                    "message": i18n.translate_with("The file is not valid JSON: {error}", None, error=exc)}
-
-        records = _find_jellystat_rows(payload)
-        if not records:
-            no_table = "There is no playback table (jf_playback_activity) in the file. Is it really a Jellystat backup?"
-            scanner.finish_task_log(scan_id, "error", message=no_table)
-            return {"status": "error", "message": no_table}
-
-        users = _known_users()
-        items = _known_items()
-        existing = _existing_keys("import:jst:")
-        by_source = _by_source(existing)
-        repaired = 0
-        time_index = _playback_index()
-
-        rows: list[tuple[Any, ...]] = []
-        skipped_short = 0
-        skipped_duplicate = 0
-        skipped_known = 0
-
-        for index, record in enumerate(records):
-            entry = _read_record(record, index)
-            if entry is None:
-                continue
-            if entry["duration"] < min_seconds:
-                skipped_short += 1
-                continue
-
-            key = entry["key"]
-            if key in existing:
-                skipped_duplicate += 1
-                continue
-
-            if _fix_redirected(entry, record, by_source, existing):
-                repaired += 1
-                continue
-
-            existing.add(key)
-            by_source[entry["base"]] = key
-
-            # The same record may be in the database already from Playback Reporting or from the collector.
-            if _already_there(time_index, entry["user_id"], entry["item_id"],
-                              entry["started_at"], entry["duration"]):
-                skipped_known += 1
-                continue
-            _remember(time_index, entry["user_id"], entry["item_id"],
-                      entry["started_at"], entry["duration"])
-
-            rows.append(_row_from_record(entry, record, users, items))
-
-        imported = _insert(rows)
+        counts = await asyncio.to_thread(_store_jellystat, raw, min_seconds, scan_id)
+        if counts["status"] != "ok":
+            return counts
 
         # A Jellystat backup holds no tmdb ID - we look it up ourselves.
         linked = await link_imported_history()
 
-        scanner.finish_task_log(
-            scan_id, "done", total=len(records), ok=imported, failed=0,
+        await asyncio.to_thread(
+            scanner.finish_task_log, scan_id, "done", total=counts["records"], ok=counts["imported"], failed=0,
             message=i18n.Message(
                 "Jellystat - new: {imported}, repaired: {repaired}, already there: {duplicates}, from another source: "
-                "{known}, too short: {short}", imported=imported, repaired=repaired, duplicates=skipped_duplicate,
-                known=skipped_known, short=skipped_short),
+                "{known}, too short: {short}", imported=counts["imported"], repaired=counts["repaired"],
+                duplicates=counts["duplicate"], known=counts["known_elsewhere"], short=counts["too_short"]),
         )
     except Exception as exc:  # noqa: BLE001 - the run in the task log must not stay "running"
         scanner.finish_task_log(scan_id, "error", message=exc)
         raise
-    if repaired:
+    if counts["repaired"]:
         log.info("import: %s records moved from the series to a specific episode",
-                 repaired)
+                 counts["repaired"])
     return {
         "status": "ok",
         "source": "Jellystat",
-        "found": len(records),
-        "imported": imported,
-        "repaired": repaired,
-        "duplicate": skipped_duplicate,
-        "known_elsewhere": skipped_known,
-        "too_short": skipped_short,
+        "found": counts["records"],
+        "imported": counts["imported"],
+        "repaired": counts["repaired"],
+        "duplicate": counts["duplicate"],
+        "known_elsewhere": counts["known_elsewhere"],
+        "too_short": counts["too_short"],
         "linked": linked,
     }

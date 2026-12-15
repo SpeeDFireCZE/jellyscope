@@ -83,7 +83,9 @@ async def arr_poster(app: str, title_id: int, account: dict[str, Any] = Depends(
     When there is no poster, it is a 404 without details and without saving
     in the browser: the image is to show as soon as the app has it.
     """
-    shown = registry.APPS.get(app)
+    # An id beyond what the database holds (SQLite's 64 bits) is no title: the query raised OverflowError, a 500
+    # (audit 14 Dec 2026, A6-04).
+    shown = registry.APPS.get(app) if 0 < title_id < 2 ** 63 else None
     poster = await shown.provisional_poster(title_id) if shown is not None and shown.provisional_poster is not None else None
     if poster is None:
         return Response(status_code=404, headers={"Cache-Control": "no-store"})

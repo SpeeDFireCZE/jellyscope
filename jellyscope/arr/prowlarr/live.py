@@ -196,7 +196,7 @@ async def live_state(transport: httpx.AsyncBaseTransport | None = None) -> dict[
     The error is translated only here, on every read: the cache is shared by everyone and everyone is
     to read it in their own language.
     """
-    url, key = db.get_setting("arr_prowlarr_url", ""), db.get_setting("arr_prowlarr_api_key", "")
+    url, key = db.get_settings_together("arr_prowlarr_url", "arr_prowlarr_api_key")
     fingerprint = url + "|" + hashlib.sha256(key.encode()).hexdigest()
     cached = CACHE.get("prowlarr")
     if cached and cached[1] == fingerprint and time.monotonic() - cached[0] < TTL:
@@ -216,7 +216,7 @@ async def take_sample(transport: httpx.AsyncBaseTransport | None = None) -> None
     stays as it is (its cache is not touched). Prowlarr not answering is no error here: the sample is
     missing then, which is exactly "not measured". Nothing while the background loop measures.
     """
-    url, key = db.get_setting("arr_prowlarr_url", ""), db.get_setting("arr_prowlarr_api_key", "")
+    url, key = db.get_settings_together("arr_prowlarr_url", "arr_prowlarr_api_key")
     if not url or not key or watching():
         return
     _, _, sample = await _load(url, key, transport)
@@ -229,7 +229,7 @@ async def status_sample(transport: httpx.AsyncBaseTransport | None = None, *, no
     they are. None = no sample: Prowlarr did not answer (or not both), the stored address or key is not valid.
     `now` (UTC) is the sample's time for tests.
     """
-    url, key = db.get_setting("arr_prowlarr_url", ""), db.get_setting("arr_prowlarr_api_key", "")
+    url, key = db.get_settings_together("arr_prowlarr_url", "arr_prowlarr_api_key")
     try:
         client = ProwlarrClient(url, key, transport=transport, timeout=LIVE_TIMEOUT)
     except ProwlarrError:

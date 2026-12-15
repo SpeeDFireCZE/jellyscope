@@ -302,6 +302,7 @@ for address in [r["ip"] for r in accounts.list_blocks()]:
 # failure of the address: whoever had any account guessed the administrator's password seven times, signed in
 # as themselves, and again - for ever, without a block (audit SA-2).
 accounts._attempts.clear()
+accounts._name_brakes.clear()      # the names' brake too (accounts.take_name_try)
 guesser = TestClient(web.app)
 for attempt in range(accounts.ATTEMPTS_BEFORE_BLOCK - 2):
     guesser.post("/login", data={"username": "admin", "password": f"guess{attempt}"}, follow_redirects=False)
@@ -365,13 +366,21 @@ def level_of(address: str) -> tuple[int, bool] | None:
 
 
 original_verify_login, original_verify_password = jellyfin.JellyfinClient.verify_login, accounts.verify_password
+async def _never_at_the_edge(self: Any, name: str, pending: int = 0) -> str:
+    return "open"
+
+
+# Jellyfin's own lockout (lockout_state asks its /Users) is not what this part tests.
+jellyfin.JellyfinClient.lockout_state = _never_at_the_edge  # type: ignore[method-assign]
 jellyfin.JellyfinClient.verify_login = slow_jellyfin  # type: ignore[method-assign]
 try:
     # A name without a local account goes to Jellyfin (one Sign in button, 27. 11. 2026).
     statuses = asyncio.run(burst("198.51.100.7", "/login", {"username": "jf-guesser"}))
-    check(len(guessed) == accounts.ATTEMPTS_BEFORE_BLOCK and statuses.count(429) == 40 - len(guessed),
-          f"40 sign-ins at once through Jellyfin: {len(guessed)} reach Jellyfin as in a series, the rest wait "
-          f"({statuses.count(429)}x 429)")
+    # Two brakes: the address's lets ATTEMPTS_BEFORE_BLOCK through, the rest wait (429); of those the name's lets
+    # only JELLYFIN_WRONG_MAX reach Jellyfin, counted before it answers (the final review of 14 Dec 2026).
+    check(len(guessed) == accounts.JELLYFIN_WRONG_MAX and statuses.count(429) == 40 - accounts.ATTEMPTS_BEFORE_BLOCK,
+          f"40 sign-ins at once through Jellyfin: {len(guessed)} reach Jellyfin as in a series, "
+          f"{statuses.count(429)}x 429 from the address's brake")
     check(level_of("198.51.100.7") == (1, False),
           f"and one burst raises the level once ({level_of('198.51.100.7')})")
     guessed.clear()
@@ -404,6 +413,7 @@ async def jellyfin_without_passwords(self: Any, username: str, password: str) ->
 db.set_setting(access.LOGIN_KEY, "1")
 db.forget_settings()
 accounts._attempts.clear()
+accounts._name_brakes.clear()      # the names' brake too (accounts.take_name_try)
 jellyfin.JellyfinClient.verify_login = jellyfin_without_passwords  # type: ignore[method-assign]
 empty_door = TestClient(web.app)
 try:
@@ -424,6 +434,7 @@ check([error_of.findall(a.text) for a in empty_answers] == [error_of.findall(wro
       and len(error_of.findall(wrong_answer.text)) == 1, "with the answer of any wrong name or password")
 check(len(accounts._attempts.get("testclient", [])) == 3, "and each is counted by the brake like any failed attempt")
 accounts._attempts.clear()
+accounts._name_brakes.clear()      # the names' brake too (accounts.take_name_try)
 settings_admin = TestClient(web.app)
 settings_admin.post("/login", data={"username": "admin", "password": "longpassword"})
 jellyfin_settings = settings_admin.get("/settings?section=jellyfin").text
@@ -434,6 +445,7 @@ check("only with a code" not in jellyfin_settings, "no promise of a code as the 
 
 # In a series the rule stays: seven wrong passwords and the right one sign in, the eighth wrong one blocks.
 accounts._attempts.clear()
+accounts._name_brakes.clear()      # the names' brake too (accounts.take_name_try)
 for attempt in range(accounts.ATTEMPTS_BEFORE_BLOCK - 1):
     guesser.post("/login", data={"username": "admin", "password": f"series{attempt}"}, follow_redirects=False)
 right = guesser.post("/login", data={"username": "admin", "password": "longpassword"}, follow_redirects=False)
@@ -476,6 +488,7 @@ clock, real_time = Clock(), accounts.time
 accounts.time = clock  # type: ignore[assignment]
 try:
     accounts._attempts.clear()
+    accounts._name_brakes.clear()      # the names' brake too (accounts.take_name_try)
     tries, block = 0, None
     while block is None and tries < 7 * 60:
         clock.now += 60 / 7
@@ -495,6 +508,7 @@ try:
 finally:
     accounts.time = real_time  # type: ignore[assignment]
     accounts._attempts.clear()
+    accounts._name_brakes.clear()      # the names' brake too (accounts.take_name_try)
     for address in [r["ip"] for r in accounts.list_blocks()]:
         accounts.unblock(address)
 
@@ -514,6 +528,7 @@ check(failed_lines == ["sign-in failed from testclient (local)"],
       f"a failed sign-in is in the log with the address and the door ({failed_lines})")
 check(not any("logged-guess" in r.getMessage() for r in caught_records), "and the password is not")
 accounts._attempts.clear()
+accounts._name_brakes.clear()      # the names' brake too (accounts.take_name_try)
 # Whatever path counts a failure during a running block, the level does not climb with it.
 for _ in range(accounts.ATTEMPTS_BEFORE_BLOCK * 2):
     accounts.count_failure("198.51.100.7", "admin")
@@ -522,6 +537,7 @@ check(level_of("198.51.100.7") == (1, False),
 for address in [r["ip"] for r in accounts.list_blocks()]:
     accounts.unblock(address)
 accounts._attempts.clear()
+accounts._name_brakes.clear()      # the names' brake too (accounts.take_name_try)
 
 
 # IPv6: one host owns a whole /64 and takes a new address for every few guesses. The brake counts the network,
@@ -539,6 +555,7 @@ for _ in range(accounts.ATTEMPTS_BEFORE_BLOCK):
 check(accounts.block_remaining("192.0.2.60") > 0, "an IPv4-mapped address counts as the IPv4 one")
 accounts.unblock("192.0.2.60")
 accounts._attempts.clear()
+accounts._name_brakes.clear()      # the names' brake too (accounts.take_name_try)
 
 # The brake keeps no typed name: a name is as long as the form lets it be (a megabyte), and whoever is not signed in
 # filled the memory with them - a few addresses, a few attempts each, never a block (the review of the audit fixes).
@@ -546,6 +563,7 @@ accounts.begin_attempt("198.51.100.77", "x" * 1_000_000)
 kept = accounts._attempts["198.51.100.77"][-1][1]
 check(kept is not None and len(kept) <= 64, f"an attempt keeps a short mark of the name, not the name ({len(kept or '')} characters)")
 accounts._attempts.clear()
+accounts._name_brakes.clear()      # the names' brake too (accounts.take_name_try)
 # The mark holds the door too: a local account and a user of Jellyfin may share a name, and a success at one door
 # must not forget the guesses at the other.
 for attempt in range(3):
@@ -554,6 +572,7 @@ accounts.begin_attempt("198.51.100.78", "local:petr")
 accounts.forget_failures("198.51.100.78", "local:petr")
 check(len(accounts._attempts.get("198.51.100.78", [])) == 3, "a success at one door leaves the guesses at the other door counted")
 accounts._attempts.clear()
+accounts._name_brakes.clear()      # the names' brake too (accounts.take_name_try)
 door = (PROJECT / "jellyscope" / "web" / "login.py").read_text(encoding="utf-8")
 check(door.count("_brake_name(door, username)") == 2 and 'accounts.begin_attempt(address, username)' not in door,
       "the sign-in counts and forgets with the door in the name")
@@ -645,6 +664,7 @@ check(not accounts.unblock("10.0.0.9"), "the second time there is nothing to can
 # A block survives a restart of the app - otherwise it would be enough to wait for an update.
 accounts._block("10.0.0.10")
 accounts._attempts.clear()
+accounts._name_brakes.clear()      # the names' brake too (accounts.take_name_try)
 check(accounts.block_remaining("10.0.0.10") > 0,
       "the block is in the database, not only in the process's memory")
 accounts.unblock("10.0.0.10")

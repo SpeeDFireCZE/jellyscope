@@ -31,7 +31,7 @@ import tempfile
 from pathlib import Path
 
 from . import config, db
-from .jellyfin import JellyfinClient, JellyfinError, digits_only
+from .jellyfin import JellyfinClient, JellyfinError, digits_only, QUICK_TIMEOUT
 
 # The ceiling of a provisional poster. A poster a few hundred pixels wide has
 # tens of kilobytes; whatever is bigger is no poster (and the disk is no dump).
@@ -111,7 +111,9 @@ def title_file(kind: str, tmdb_id: str) -> Path:
 
     The id is a TMDB id for `movie`/`tv` and Lidarr's album id for `album`, Readarr's book id for `book`; both are digits.
     """
-    if kind not in TITLE_KINDS or not digits_only(str(tmdb_id)):
+    # At most 18 digits: a longer "id" is none, and as a file name it ended in ENAMETOOLONG - a 500 with a traceback
+    # (audit 14 Dec 2026, A5-02).
+    if kind not in TITLE_KINDS or not digits_only(str(tmdb_id)) or len(str(tmdb_id)) > 18:
         raise ValueError(f"a provisional poster is only for movie/tv/album/book and a numeric id: {kind!r}, {tmdb_id!r}")
     return folder() / f"{TITLE_PREFIX}{kind}-{tmdb_id}{SUFFIX}"
 
@@ -201,7 +203,8 @@ async def item_image(item_id: str, kind: str, width: int, tag: str = "") -> tupl
         if stored is not None:
             return stored
     try:
-        async with JellyfinClient(*db.jellyfin_connection()) as client:
+        # A page waits for it: the quick timeout, not the background sync's 180 s (audit 14 Dec 2026, A4-08).
+        async with JellyfinClient(*db.jellyfin_connection(), timeout=QUICK_TIMEOUT) as client:
             result = await client.image_bytes(item_id, kind, width)
             if result is None and kind != "Primary":
                 result = await client.image_bytes(item_id, "Primary", width)

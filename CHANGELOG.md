@@ -12,6 +12,46 @@ restart.
 
 ## Unreleased
 
+### ✨ Features
+
+- Sign out every other device from My account
+
+### 🐛 Fixes
+
+- Keep the demo away from a real installation: it never takes its database, refuses one with real data, and its public account does not sign in outside the demo
+- Restore an own PostgreSQL export with working ids and with the bin of forgotten viewers, and write it without holding whole tables in memory
+- In the demo, do not list or serve backups and do not block an address for ever
+- Send a saved PostgreSQL or SMTP password only to the server it was saved for, and an app's key never with another app's address
+- Leave the name and password out of the Jellyfin address printed at start
+- Show the outage page when data/database.json cannot be read or PostgreSQL cannot be reached at start, instead of starting an empty database or crashing
+- Count days in the application's time zone on pooled PostgreSQL connections too, and replace connections a restarted server closed
+- Record two devices of one account playing the same title as two playbacks
+- Run the notifications watchdog beside the task queue, so a long sync does not delay alarms
+- Keep the collector's and the scheduler's database work off the web's event loop
+- Copy the database from one moment, and restart on the new database right after switching, so nothing written meanwhile stays behind
+- Stop sending a name to Jellyfin after two wrong passwords in 15 minutes, so the sign-in page cannot get a Jellyfin user locked
+- Keep fresh API keys apart from Quick Connect codes in memory, and refuse a code instead of dropping a key when full
+- Open a Jellyfin viewer's own page before the users sync knows them, and keep a user enabled again in Jellyfin signed in
+- Keep the numbers of hidden viewers when a new viewer arrives
+- API: the calendar says the 7 days it really covers, a huge number is a 400, a disabled key cannot flood the API log, a sorted history keeps only the rows it returns
+- Imports: no rewriting of plays by a repeated source key, durations within reason, offsets in times applied, plays stored with dashed ids linked, and the work off the web's event loop
+- Map paths by folder, never archive titles while Jellyfin lists no library, ignore an item dated in the future, and give posters a quick timeout and a cacheable 404
+- Check the downloaded GeoIP database against the SHA-256 its release publishes, one download at a time, with the right licence note
+- Recognise [::1] and addresses with a user name as local in the unencrypted-connection warning
+- Update from the browser: one update at a time, the found release's tag rather than whatever main is now, and the new packages installed before the new code, so a failure leaves this version running
+- Answer a poster asked for with an absurdly long id with no poster, not an error
+- *Arr: read a long gap since the last sync page by page, never move the sync mark past a history that repeats a page, and answer a poster id beyond 64 bits with no poster
+- Keep the whole first day of History's custom period, and let self-refreshing cards leave the session and a waiting message alone
+- Wrong Jellyfin passwords for one name block it longer each time (15 min, 1 h, 6 h, 24 h); a right password or Quick Connect clears it, and Settings -> Blocked logins lists the names with an Unblock button
+- A local account's name is blocked too after 10 wrong passwords from any address, for at most 15 minutes; and the password that would make Jellyfin lock an account is never sent
+- A browser that signed in to a name before is not held back by that name's brake, so a stranger cannot keep its owner out; Settings lists only the names of real accounts and marks those at Jellyfin's lockout limit
+- Accessibility: every table column of buttons or badges has a name for screen readers
+- Accessibility: readable state badges, changes and bitrate in the light theme, the page's language on the sign-in and error pages, a main landmark and a level-one heading where they were missing
+
+### 🔧 Changes
+
+- Update FastAPI to 0.165.1, uvicorn to 0.55.0, idna to 3.21 and opentelemetry-api to 1.46.1
+
 ### 📚 Documentation
 
 - Run Jellyscope from the ready-made image on Docker Hub (`docker-compose.hub.yml`, amd64 and arm64), and name its update in the app
@@ -30,6 +70,10 @@ Switch the database with one Save button, see the PostgreSQL pool at work, and k
 - Answer 503 "busy" instead of an error page when every connection is taken
 - Notice a dead PostgreSQL connection within a minute (TCP keepalive)
 - Keep a disk's forecast after space was moved off it, and say why a forecast is missing
+- Give no false forecast to a disk that is cleaned regularly: only a single freeing of space is discounted
+- install.sh through sudo leaves nothing to root (the environment, .env, the database and its log belong to the app's account) and creates .env private from the start
+- update.sh backs up the database wherever it is configured (database.json, DATABASE_PATH), through SQLite's backup API, privately
+- Statistics: apps keep their names under hidden viewers, titles of one name are not merged, 'Flowing right now' no longer reads the whole history, unnumbered episodes sort alike on both databases, and a year-1 date from an app is no date
 - Light only My statistics in the menu on one's own page, not Users too
 
 ### 🔧 Changes

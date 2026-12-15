@@ -234,5 +234,12 @@
     "database setting %s: %s -> %s (by %s, holds now)": "nastaveni databaze %s: %s -> %s (zmenil %s, plati hned)",
     "database setting %s: %s -> %s (by %s, after a restart)": "nastaveni databaze %s: %s -> %s (zmenil %s, po restartu)",
     "no free connection to the database for %s %s: %s (%s more not logged)": "zadne volne spojeni do databaze pro %s %s: %s (%s dalsich nezapsano)",
-    "the database cannot be reached for %s %s: %s (%s more not logged)": "databaze neni dosazitelna pro %s %s: %s (%s dalsich nezapsano)"
+    "the database cannot be reached for %s %s: %s (%s more not logged)": "databaze neni dosazitelna pro %s %s: %s (%s dalsich nezapsano)",
+    "the public demo account was refused outside the demo mode": "veřejný účet dema byl mimo režim dema odmítnut",
+    "quick connect not started: too many codes in progress": "quick connect nespuštěn: příliš mnoho rozběhnutých kódů",
+    "sign-in refused here: too many wrong passwords for one local account": "přihlášení odmítnuto tady: příliš mnoho špatných hesel pro jeden lokální účet",
+    "sign-in through Jellyfin refused here: one more wrong password would lock the account %s": "přihlášení přes Jellyfin odmítnuto tady: další špatné heslo by zamklo účet %s",
+    "sign-in through Jellyfin refused here: too many wrong passwords for one name": "přihlášení přes Jellyfin odmítnuto tady: příliš mnoho špatných hesel pro jedno jméno",
+    "account %s signed out its other devices (%d sessions)": "účet %s odhlásil svá ostatní zařízení (%d relací)",
+    "the enabled state cannot be written": "stav povolení nejde zapsat"
 }

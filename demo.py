@@ -23,10 +23,9 @@ BASE_DIR = Path(__file__).resolve().parent
 os.environ["DATABASE_PATH"] = "data/demo.db"
 os.environ["JELLYFIN_URL"] = "http://127.0.0.1:1"   # broken on purpose
 os.environ["JELLYFIN_API_KEY"] = "ukazkovy-rezim-bez-serveru"
-# setdefault, not an assignment: the sign-in cookies are signed with this key
-# and "ukazkovy-rezim" stands in the public source. At home it does not
-# matter, a public demo server should set a key of its own.
-os.environ.setdefault("SECRET_KEY", "ukazkovy-rezim")
+# No SECRET_KEY of its own: like run.py, the sign-in cookies are signed with the key generated into
+# data/secret_key at the first start. A key written here would stand in the public source (audit 14 Dec 2026,
+# A9-12), and SECURITY.md promises there is none.
 # The demo mode: the collector does not start (there is nobody to ask)
 # and the made-up "now playing" thus stays visible on the Overview.
 os.environ["JELLYSCOPE_DEMO"] = "1"
@@ -51,7 +50,10 @@ def main() -> None:
 
     if demodata.already_seeded():
         print("The sample data is in the database already, only starting the server.")
-    counts = demodata.prepare()
+    try:
+        counts = demodata.prepare()
+    except demodata.NotADemoDatabase as refusal:
+        raise SystemExit(f"The demo does not start: {refusal}") from None
     if counts["items"]:
         print(f"  {counts['items']} titles, {counts['plays']} playbacks, "
               f"{counts['users']} users")

@@ -127,25 +127,34 @@ SECRET_NAME = re.compile(r"(?:password|token|webhook|api_key|secret)$")
 
 
 def named_setting_keys(sources: dict[Path, str]) -> set[str]:
-    """The settings keys the code names: a constant handed to get_setting/set_setting, a notification channel's
-    field (`notifications.setting_key("smtp", "password")`) and an *Arr app's f"{SETTINGS_PREFIX}_api_key"."""
+    """The settings keys the code names: a constant handed to get_setting/set_setting (or any of those handed to
+    get_settings_together - an address and its key are read in one go since the audit of 14 Dec 2026), a
+    notification channel's field (`notifications.setting_key("smtp", "password")`) and an *Arr app's
+    f"{SETTINGS_PREFIX}_api_key"."""
     trees = {path: ast.parse(text) for path, text in sources.items()}
     prefixes = {path.parent: node.value.value for path, tree in trees.items() for node in tree.body
                 if isinstance(node, ast.Assign) and isinstance(node.value, ast.Constant)
                 and any(getattr(target, "id", "") == "SETTINGS_PREFIX" for target in node.targets)}
+
+    def key_of(argument: ast.expr, path: Path) -> str | None:
+        if isinstance(argument, ast.Constant) and isinstance(argument.value, str):
+            return argument.value
+        if isinstance(argument, ast.JoinedStr):
+            parts = [prefixes.get(path.parent) if isinstance(v, ast.FormattedValue) and getattr(v.value, "id", "") == "SETTINGS_PREFIX"
+                     else v.value if isinstance(v, ast.Constant) else None for v in argument.values]
+            return "".join(parts) if None not in parts else None
+        return None
+
     keys: set[str] = set()
     for path, tree in trees.items():
         for node in ast.walk(tree):
             if not (isinstance(node, ast.Call) and node.args):
                 continue
-            name, first = getattr(node.func, "attr", None) or getattr(node.func, "id", ""), node.args[0]
-            if name in ("get_setting", "set_setting") and isinstance(first, ast.Constant) and isinstance(first.value, str):
-                keys.add(first.value)
-            elif name in ("get_setting", "set_setting") and isinstance(first, ast.JoinedStr):
-                parts = [prefixes.get(path.parent) if isinstance(v, ast.FormattedValue) and getattr(v.value, "id", "") == "SETTINGS_PREFIX"
-                         else v.value if isinstance(v, ast.Constant) else None for v in first.values]
-                keys |= {"".join(parts)} if None not in parts else set()
-            elif name == "setting_key" and len(node.args) == 2 and all(isinstance(a, ast.Constant) for a in node.args):
+            name = getattr(node.func, "attr", None) or getattr(node.func, "id", "")
+            named = node.args[:1] if name in ("get_setting", "set_setting") else \
+                node.args if name == "get_settings_together" else []
+            keys |= {key for key in (key_of(argument, path) for argument in named) if key}
+            if name == "setting_key" and len(node.args) == 2 and all(isinstance(a, ast.Constant) for a in node.args):
                 keys.add(f"notify_{node.args[0].value}_{node.args[1].value}")
     return keys
 

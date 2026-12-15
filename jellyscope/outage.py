@@ -20,7 +20,12 @@ the database. So the browser is the only one left to ask.
 """
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import html
+import os
+import sys
+from collections.abc import AsyncIterator, Callable
 
 from starlette.applications import Starlette
 from starlette.requests import Request
@@ -34,6 +39,9 @@ INTRO = ("The application is running, but it cannot reach its data. Until that i
          "sign in to: the accounts and the settings live in that database.")
 WHAT = "What happened"
 AFTER = "Once that is done, restart the application - in Docker, {command}."
+# Only when the cause may go away by itself (db.DatabaseUnavailable.retry): the page tries the database again.
+RETRYING = "Jellyscope tries the database again every half a minute and starts by itself once it answers."
+RECHECK_SECONDS = 30
 COMMAND = "<code>docker compose restart</code>"
 
 PAGE = """<!doctype html>
@@ -73,7 +81,7 @@ SECTION = """<section{css} lang="{language}">
   <p>{intro}</p>
   <h2>{what}</h2>
   <pre>{message}</pre>
-  <p>{after}</p>
+  <p>{after}</p>{retrying}
 </section>"""
 
 
@@ -98,20 +106,21 @@ def browser_language(header: str) -> str:
     return i18n.SOURCE_LANGUAGE
 
 
-def _section(error: BaseException | str, language: str, css: str = "") -> str:
+def _section(error: BaseException | str, language: str, css: str = "", retrying: bool = False) -> str:
     text = lambda key: html.escape(i18n.translate(key, language))  # noqa: E731
     message = error.translated(language) if isinstance(error, i18n.TranslatableError) else str(error)
     return SECTION.format(
         css=css, language=language, title=text(TITLE), intro=text(INTRO), what=text(WHAT),
         # The message carries paths from the system - it belongs in the page as text, not as a piece of HTML.
-        message=html.escape(message), after=text(AFTER).replace("{command}", COMMAND))
+        message=html.escape(message), after=text(AFTER).replace("{command}", COMMAND),
+        retrying=f"\n  <p>{text(RETRYING)}</p>" if retrying else "")
 
 
-def page(error: BaseException | str, language: str = i18n.SOURCE_LANGUAGE) -> str:
+def page(error: BaseException | str, language: str = i18n.SOURCE_LANGUAGE, retrying: bool = False) -> str:
     """The fallback page's HTML: the message (`db.DatabaseUnavailable`) in `language`, English below it."""
-    sections = [_section(error, language)]
+    sections = [_section(error, language, retrying=retrying)]
     if language != i18n.SOURCE_LANGUAGE:
-        sections.append(_section(error, i18n.SOURCE_LANGUAGE, ' class="source"'))
+        sections.append(_section(error, i18n.SOURCE_LANGUAGE, ' class="source"', retrying=retrying))
     return PAGE.format(language=language, title=html.escape(i18n.translate(TITLE, language)),
                        sections="\n".join(sections))
 
@@ -147,13 +156,57 @@ def busy_page(language: str = i18n.SOURCE_LANGUAGE, unreachable: bool = False) -
                        sections="\n".join(sections))
 
 
-def app(error: BaseException | str) -> Starlette:
-    """A server that answers anything with that one page, in the browser's language."""
+def database_answers() -> bool:
+    """Does the database answer now? The configuration is read again - it may have been fixed meanwhile."""
+    from . import db
+
+    try:
+        db.database_config(reload=True)
+        with db.connect() as conn:
+            conn.execute("SELECT 1")
+        return True
+    except Exception:  # noqa: BLE001 - any failure is "not yet"
+        return False
+    finally:
+        db.close_pool()
+
+
+async def _until_it_answers(recheck: Callable[[], bool], every: float) -> None:
+    """Tries the database every `every` seconds; once it answers, the process is replaced by itself - the regular
+    start then opens it. Before A9-04 the error ended the process and the service manager started it again until the
+    database answered; the outage page stayed for good instead (the final review of 14 Dec 2026)."""
+    while True:
+        await asyncio.sleep(every)
+        if await asyncio.to_thread(recheck):
+            print("The database answers again - starting the application.")
+            try:
+                os.execv(sys.executable, [sys.executable, *sys.argv])
+            except OSError:
+                # Should execv not go through, end with an error: the service manager (or the user) starts it again.
+                os._exit(1)
+            return
+
+
+def app(error: BaseException | str, recheck: Callable[[], bool] | None = None,
+        every: float = RECHECK_SECONDS) -> Starlette:
+    """A server that answers anything with that one page, in the browser's language. With `recheck` it tries the
+    database again by itself (db.DatabaseUnavailable.retry) and says so on the page."""
 
     async def anywhere(request: Request) -> HTMLResponse:
-        return HTMLResponse(page(error, browser_language(request.headers.get("accept-language", ""))),
-                            status_code=503)
+        return HTMLResponse(page(error, browser_language(request.headers.get("accept-language", "")),
+                                 retrying=recheck is not None), status_code=503)
+
+    @contextlib.asynccontextmanager
+    async def lifespan(_: Starlette) -> AsyncIterator[None]:
+        task = asyncio.create_task(_until_it_answers(recheck, every)) if recheck else None
+        try:
+            yield
+        finally:
+            if task:
+                task.cancel()
 
     # One path for everything including the root: whoever comes to /settings
     # or /login is to get the same answer - there is no other anyway.
-    return Starlette(routes=[Route("/{path:path}", anywhere)])
+    application = Starlette(routes=[Route("/{path:path}", anywhere)], lifespan=lifespan)
+    application.state.recheck = recheck
+    return application

@@ -191,6 +191,10 @@ LIVE_STEP_SECONDS = 300
 MAX_LIVE_POINTS = 600
 
 
+# The longest a play can have flowed: a session that runs longer is closed by the collector long before.
+LONGEST_FLOW_SECONDS = 2 * 24 * 3600
+
+
 def bandwidth_live(days: Any = None, points: int | None = None) -> list[dict[str, Any]]:
     """The flow over time for the live window - by the chosen period, at least 24 hours.
 
@@ -198,7 +202,7 @@ def bandwidth_live(days: Any = None, points: int | None = None) -> list[dict[str
     stream started the day before yesterday would not fall into the window at all, although it flows right now.
     Here plays that **overlap** the window are looked for.
 
-    `OR is_active = 1` in the condition is no extra safety. A running play flows even when the collector last
+    `is_active = 1` (the query's first half) is no extra safety. A running play flows even when the collector last
     reported a while ago - say because Jellyfin did not answer for a moment. Without it the curve would drop to
     zero, while the number beside it would show the full flow.
     """
@@ -227,17 +231,24 @@ def bandwidth_live(days: Any = None, points: int | None = None) -> list[dict[str
     if points is None:
         points = int(min(MAX_LIVE_POINTS, max(60, window // LIVE_STEP_SECONDS)))
 
+    # The plays flowing now, and the ended ones that reach into the window - two halves, each through an index: the
+    # end has none, so the whole history used to be read at every refresh (audit 14 Dec 2026, A8-04), and with an OR
+    # the start's bound still scanned the table on SQLite (the final review). A play lasts at most
+    # LONGEST_FLOW_SECONDS, so an ended one that reaches the window started at most that long before it.
+    columns = "started_at, ended_at, last_seen_at, watched_seconds, bitrate, is_paused, is_active"
+    measured = "bitrate IS NOT NULL AND bitrate > 0 AND watched_seconds > 0"
     rows = db.query_all(
-        """
-        SELECT started_at, ended_at, last_seen_at, watched_seconds, bitrate,
-               is_paused, is_active
-          FROM playback
-         WHERE bitrate IS NOT NULL AND bitrate > 0
-           AND watched_seconds > 0
-           AND (COALESCE(ended_at, last_seen_at) >= ? OR is_active = 1)
+        f"""
+        SELECT {columns} FROM playback
+         WHERE is_active = 1 AND {measured}
+        UNION ALL
+        SELECT {columns} FROM playback
+         WHERE started_at >= ? AND is_active <> 1 AND {measured}
+           AND COALESCE(ended_at, last_seen_at) >= ?
          ORDER BY started_at
         """,
-        (datetime.fromtimestamp(window_start, UTC).strftime(db.TIME_FORMAT),),
+        (datetime.fromtimestamp(window_start - LONGEST_FLOW_SECONDS, UTC).strftime(db.TIME_FORMAT),
+         datetime.fromtimestamp(window_start, UTC).strftime(db.TIME_FORMAT)),
     )
 
     events: list[tuple[float, int]] = []
@@ -407,10 +418,11 @@ def bandwidth_by(days: int, column: str, limit: int = 12) -> list[dict[str, Any]
     )
     # The chart gets gigabytes, not bytes: a column labelled "98 739 089 379 B" cannot be read, and precision to a
     # byte is of no use here.
+    # user_id only for people: a link to "Chrome" or "Shield TV" leads nowhere, and a row with the key is a viewer's
+    # row for the anonymising - every app was "Viewer ?" (audit 14 Dec 2026, A8-02).
     return [{"label": r["label"], "byte_count": int(r["byte_count"] or 0),
              "gb": round(float(r["byte_count"] or 0) / 1e9, 1),
              "peak_mbit": round(float(r["peak"] or 0) / 1e6, 2),
              "plays": int(r["plays"] or 0),
-             # Only for people - a link to "Chrome" or "Shield TV" leads nowhere, we have no such page.
-             "user_id": r["user_id"] if column == "user_name" else None}
+             **({"user_id": r["user_id"]} if column == "user_name" else {})}
             for r in rows]

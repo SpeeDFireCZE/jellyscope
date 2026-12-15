@@ -77,6 +77,14 @@ def copy_all(source: dialect.DatabaseConfig,
 
     try:
         with db.connect(source) as src, db.connect(target) as dst:
+            # The whole source from one moment, as the own export reads it (audit 14 Dec 2026, A3-08): table by
+            # table without a transaction, the collector or a task writing meanwhile gave a target whose marks and
+            # sums parted ways. PostgreSQL: the first statement of the transaction; SQLite: a read transaction
+            # holds one snapshot of the WAL until the end.
+            if src.is_postgres:
+                src.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+            else:
+                src._raw.execute("BEGIN")
             # The bin of forgotten viewers (db.PLAYBACK_BIN) is not in the schema - it
             # is created when it is needed. When the source has it, it is
             # moved too: otherwise a forgotten viewer could not be brought

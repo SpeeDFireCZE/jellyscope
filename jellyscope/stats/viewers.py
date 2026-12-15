@@ -84,17 +84,23 @@ def _user_table(days: int) -> list[dict[str, Any]]:
     )
 
 
+# What makes one title in a ranking of plays: a series by its name, anything else by its item (audit 14 Dec 2026,
+# A8-03 - by the name alone a film and a series called "Fargo", or two films of one name, were one row).
+TITLE_KEY = ("CASE WHEN series_name IS NOT NULL THEN 's:' || series_name "
+             "ELSE 'i:' || COALESCE(item_id, item_name) END")
+
+
 def _with_links(rows: list[dict[str, Any]],
                 representatives: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Adds to the merged rows the id of an item one can click through to.
 
-    `representatives` are sorted from the most watched, so the first find for a name is the right one.
+    `representatives` are sorted from the most watched, so the first find for a title (title_key) is the right one.
     """
     best: dict[str, str] = {}
     for row in representatives:
-        best.setdefault(str(row["label"]), str(row["item_id"]))
+        best.setdefault(str(row["title_key"]), str(row["item_id"]))
     for row in rows:
-        row["item_id"] = best.get(str(row["label"]))
+        row["item_id"] = best.get(str(row["title_key"]))
     return rows
 
 
@@ -153,10 +159,16 @@ def user_genres(user_id: str, days: int, limit: int = 8) -> list[dict[str, Any]]
     return result
 
 
-def user_detail(user_id: str, days: int) -> dict[str, Any]:
+def user_detail(user_id: str, days: int, name_if_new: str | None = None) -> dict[str, Any]:
+    """A viewer's page. {} = no such viewer - unless `name_if_new` is given: the account's own page before the users
+    sync knows them (a Jellyfin user signed in for the first time; audit 14 Dec 2026, A1-04) - their plays, if any,
+    under that name."""
     user = db.query_one("SELECT * FROM users WHERE id = ?", (user_id,))
     if user is None:
-        return {}
+        if name_if_new is None:
+            return {}
+        user = {"id": user_id, "name": name_if_new, "is_administrator": 0, "is_disabled": 0, "last_activity": None,
+                "synced_at": None, "image_tag": None}
 
     totals = db.query_one(
         f"""
@@ -178,14 +190,14 @@ def user_detail(user_id: str, days: int) -> dict[str, Any]:
         "top_items": _with_links(
             db.query_all(
                 f"""
-                SELECT COALESCE(series_name, item_name) AS label,
+                SELECT MAX(COALESCE(series_name, item_name)) AS label, {TITLE_KEY} AS title_key,
                        SUM(watched_seconds) / 3600.0 AS hours,
                        COUNT(*) AS plays
                 FROM playback
                 WHERE user_id = ? AND started_at >= ? AND started_at < ?
                   AND watched_seconds > 0
                   {watching_only()}
-                GROUP BY label
+                GROUP BY title_key
                 ORDER BY hours DESC
                 LIMIT 10
                 """,
@@ -193,13 +205,13 @@ def user_detail(user_id: str, days: int) -> dict[str, Any]:
             ),
             db.query_all(
                 f"""
-                SELECT COALESCE(series_name, item_name) AS label, item_id,
+                SELECT {TITLE_KEY} AS title_key, item_id,
                        SUM(watched_seconds) AS total
                 FROM playback
                 WHERE user_id = ? AND started_at >= ? AND started_at < ?
                   AND watched_seconds > 0 AND item_id IS NOT NULL
                   {watching_only()}
-                GROUP BY label, item_id
+                GROUP BY title_key, item_id
                 ORDER BY total DESC
                 """,
                 (user_id, *_bounds(days)),

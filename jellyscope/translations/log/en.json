@@ -234,5 +234,12 @@
     "database setting %s: %s -> %s (by %s, holds now)": "database setting %s: %s -> %s (by %s, holds now)",
     "database setting %s: %s -> %s (by %s, after a restart)": "database setting %s: %s -> %s (by %s, after a restart)",
     "no free connection to the database for %s %s: %s (%s more not logged)": "no free connection to the database for %s %s: %s (%s more not logged)",
-    "the database cannot be reached for %s %s: %s (%s more not logged)": "the database cannot be reached for %s %s: %s (%s more not logged)"
+    "the database cannot be reached for %s %s: %s (%s more not logged)": "the database cannot be reached for %s %s: %s (%s more not logged)",
+    "the public demo account was refused outside the demo mode": "the public demo account was refused outside the demo mode",
+    "quick connect not started: too many codes in progress": "quick connect not started: too many codes in progress",
+    "sign-in refused here: too many wrong passwords for one local account": "sign-in refused here: too many wrong passwords for one local account",
+    "sign-in through Jellyfin refused here: one more wrong password would lock the account %s": "sign-in through Jellyfin refused here: one more wrong password would lock the account %s",
+    "sign-in through Jellyfin refused here: too many wrong passwords for one name": "sign-in through Jellyfin refused here: too many wrong passwords for one name",
+    "account %s signed out its other devices (%d sessions)": "account %s signed out its other devices (%d sessions)",
+    "the enabled state cannot be written": "the enabled state cannot be written"
 }

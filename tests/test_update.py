@@ -555,6 +555,15 @@ BASE_REQUIREMENTS = "starlette==9.0.0\n"
 def fake_git(*arguments):
     async def run():
         CALLS.append(("git",) + arguments)
+        # What decides whether the merge can go through, asked before pip (the final review of 14 Dec 2026).
+        if arguments == ("diff", "--quiet", "HEAD"):
+            return {"code": 1 if GIT.get("dirty") else 0, "output": ""}
+        if arguments[:2] == ("merge-base", "--is-ancestor"):
+            return {"code": 1 if GIT.get("diverged") else 0, "output": ""}
+        if arguments[:2] == ("diff", "--name-only"):
+            return {"code": 0, "output": GIT.get("added", "")}
+        if arguments[:2] == ("ls-files", "--others"):
+            return {"code": 0, "output": GIT.get("untracked", "")}
         if arguments[:2] == ("diff", "--quiet") and "requirements.txt" in arguments:
             changed = set() if GIT["requirements_stejne"] else {"requirements.txt"}
             changed |= GIT.get("also_changed", set())
@@ -686,7 +695,7 @@ check(i_trial < i_pull, "the trial is BEFORE the download")
 # the moment, and there is one fetch only.
 check(any(v[:2] == ("git", "merge") and "--ff-only" in v and v[-1] == VERIFIED for v in CALLS)
       and not any(v[:2] == ("git", "pull") for v in CALLS)
-      and sum(1 for v in CALLS if v[:2] == ("git", "fetch")) == 1,
+      and sum(1 for v in CALLS if v[:2] == ("git", "fetch") and "--tags" not in v) == 1,
       "exactly the verified commit is downloaded, no second fetch or pull")
 check(any(v[:2] == ("git-obsah", "show") and v[-1] == f"{VERIFIED}:requirements.txt" for v in CALLS),
       "requirements.txt is taken from the verified commit")
@@ -748,67 +757,140 @@ check("3.99" in page and "python3.99-venv" in page
       "the page has the message with the needed and the running version and the command for it")
 
 print()
-print("--- the packages fail to install after the download ---")
-# The dry run passed, then the network dropped or a mirror failed. Left in place, the new code would start at
-# the next restart (for any reason) with the old packages and could fail at import: it goes back to the
-# version that runs, and the message says so.
+print("--- the packages fail to install: nothing is downloaded ---")
+# The dry run passed, then the network dropped or a mirror failed. The packages are installed BEFORE the code is
+# downloaded (audit 14 Dec 2026, A5-04 - the code used to be merged first, and for the whole pip run the old process
+# served the new templates), so a failure downloads nothing: this version keeps running, the message says what pip
+# said. There is no code to put back any more.
 PIP_TRIAL.update(code=0, output="Would install starlette-9.0.0")
 INSTALL.update(code=1, output="ERROR: Could not install packages due to an OSError: Connection reset by peer")
 CALLS.clear()
 result = asyncio.run(updates.update())
-i_merge = next((i for i, v in enumerate(CALLS) if v[:2] == ("git", "merge")), 10 ** 6)
-i_back = next((i for i, v in enumerate(CALLS) if v[:3] == ("git", "reset", "--keep") and v[-1] == RUNNING), -1)
-check(result["status"] == "error" and i_back > i_merge,
-      f"the code goes back to the commit that runs (git reset --keep {RUNNING[:7]}) after the download")
-check("put back" in result.get("message", "")
+check(result["status"] == "error" and not downloaded() and not any(v[:2] == ("git", "reset") for v in CALLS),
+      f"the code stays as it runs: no merge, nothing to put back ({result['status']})")
+check("nothing was downloaded" in result.get("message", "")
       and "Connection reset" in result.get("parameters", {}).get("output", ""),
       f"and the message says so, with what pip said ({result.get('message', '')[:80]})")
-GIT["reset_fails"] = True
+INSTALL.update(code=0, output="")
 CALLS.clear()
 result = asyncio.run(updates.update())
-check(result["status"] == "error" and result.get("parameters", {}).get("commit") == RUNNING
-      and "git reset --keep {commit}" in result.get("message", ""),
-      f"when that fails too, the message gives the command to do it by hand ({result.get('message', '')[:80]})")
-GIT["reset_fails"] = False
-INSTALL.update(code=0, output="")
-# What `git reset --keep` really does to the folder - the recorded call above says nothing about it. A repository of
-# its own: the commit that runs, the downloaded one on top (a changed file and a new one), a file of the
-# installation git does not track (.env); then _put_back with the real git.
-import shutil  # noqa: E402
-import subprocess  # noqa: E402
+i_install = next((i for i, v in enumerate(CALLS) if "pip" in v and "install" in v and "--dry-run" not in v), 10 ** 6)
+i_merge = next((i for i, v in enumerate(CALLS) if v[:2] == ("git", "merge")), -1)
+check(result["status"] == "ok" and i_install < i_merge,
+      "the packages are installed BEFORE the code is downloaded")
+real_install = next((v for v in CALLS if "pip" in v and "install" in v and "--dry-run" not in v), ())
+check(bool(real_install) and str(real_install[-1]).endswith("requirements.txt")
+      and not str(real_install[-1]).startswith(str(updates.ROOT)),
+      "from the new version's requirements.txt (the verified commit's), not the folder's old one")
 
-if not shutil.which("git"):
-    check(True, "(no git on this machine; the real way back is not tried)")
-else:
-    repository = Path(tempfile.mkdtemp())
+print("--- one update at a time ---")
 
-    def in_repository(*arguments: str) -> str:
-        return subprocess.run(["git", "-C", str(repository), *arguments], capture_output=True, text=True,
-                              check=True).stdout.strip()
 
-    in_repository("init", "-q")
-    in_repository("config", "user.email", "test@example.invalid")
-    in_repository("config", "user.name", "test")
-    (repository / "run.py").write_text("old\n", encoding="utf-8")
-    in_repository("add", "run.py")
-    in_repository("commit", "-qm", "the version that runs")
-    running_commit = in_repository("rev-parse", "HEAD")
-    (repository / "run.py").write_text("new\n", encoding="utf-8")
-    (repository / "added.py").write_text("new\n", encoding="utf-8")
-    in_repository("add", "run.py", "added.py")
-    in_repository("commit", "-qm", "the downloaded version")
-    (repository / ".env").write_text("SECRET_KEY=mine\n", encoding="utf-8")
-    real_root = updates.ROOT
-    updates._git, updates._run, updates.ROOT = original[0], original[2], repository
-    try:
-        put_back = asyncio.run(updates._put_back(running_commit, "ERROR: Connection reset by peer"))
-    finally:
-        updates._git, updates._run, updates.ROOT = fake_git, fake_run, real_root
-    check(put_back["status"] == "error" and "put back" in put_back["message"]
-          and in_repository("rev-parse", "HEAD") == running_commit
-          and (repository / "run.py").read_text(encoding="utf-8") == "old\n" and not (repository / "added.py").exists()
-          and (repository / ".env").read_text(encoding="utf-8") == "SECRET_KEY=mine\n",
-          f"with the real git the folder is the running version again, the installation's own file stays ({put_back['message'][:60]})")
+async def two_updates() -> list:
+    return await asyncio.gather(updates.update(), updates.update())
+
+slow_original = updates._git
+
+
+def slow_git(*arguments):
+    async def run():
+        await asyncio.sleep(0.05)
+        return await slow_original(*arguments)
+    return run()
+
+updates._git = slow_git
+try:
+    both = asyncio.run(two_updates())
+finally:
+    updates._git = slow_original
+check(sorted(r["status"] for r in both) == ["error", "ok"]
+      and any(r.get("message") == updates.ALREADY_UPDATING for r in both),
+      f"a second update while one runs is refused (A5-03, {[r['status'] for r in both]})")
+
+print("--- a newer release installs its tag, not main ---")
+TAGS: dict = {"99.0.0": "fedcba9876543210fedcba9876543210fedcba98"}
+
+
+def tag_git(*arguments):
+    async def run():
+        if arguments[:3] == ("rev-parse", "--verify", "--quiet"):
+            CALLS.append(("git",) + arguments)
+            name = arguments[3].removeprefix("refs/tags/").removesuffix("^{commit}")
+            commit = TAGS.get(name)
+            return {"code": 0 if commit else 1, "output": (commit or "") + "\n"}
+        return await fake_git(*arguments)
+    return run()
+
+updates._git = tag_git
+CALLS.clear()
+try:
+    result = asyncio.run(updates.update())
+finally:
+    updates._git = fake_git
+check(result["status"] == "ok" and any(v[:2] == ("git", "merge") and v[-1] == TAGS["99.0.0"] for v in CALLS)
+      and any(v[:3] == ("git", "fetch", "--tags") for v in CALLS),
+      "the found release's tag is downloaded, not whatever main is now (A5-05)")
+TAGS.clear()
+updates._git = tag_git
+CALLS.clear()
+try:
+    result = asyncio.run(updates.update())
+finally:
+    updates._git = fake_git
+check(result["status"] == "error" and not downloaded(), "a release whose tag is not there yet: nothing is downloaded")
+
+print("--- the merge is checked before the packages are installed ---")
+# The packages go first since A5-04, so a merge that fails afterwards left the old code with the new packages and no
+# way back: own commits in the folder (not a fast-forward), a staged change, or an untracked file the new version
+# adds (the final review of 14 Dec 2026). Each is refused before pip now.
+for label, state in (("own commits in the folder", {"diverged": True}),
+                     ("a staged change", {"dirty": True}),
+                     ("an untracked file the new version adds", {"added": "jellyscope/new.py\0",
+                                                                    "untracked": "jellyscope/new.py\0"})):
+    GIT.update(state)
+    CALLS.clear()
+    result = asyncio.run(updates.update())
+    for key in state:
+        GIT.pop(key, None)
+    check(result["status"] == "error" and "local changes" in result.get("message", "") and not installed()
+          and not downloaded(), f"{label}: refused before pip, nothing installed or downloaded ({result})")
+GIT.update({"added": "jellyscope/new.py\0", "untracked": ""})
+CALLS.clear()
+result = asyncio.run(updates.update())
+GIT.pop("added", None)
+GIT.pop("untracked", None)
+check(result["status"] == "ok" and downloaded(), f"a new file nobody has in the way: the update goes on ({result['status']})")
+
+print("--- a re-created release tag ---")
+# A maintainer re-creating an annotated tag (to fix its subject): a plain `fetch --tags` refuses to clobber the
+# local one, and every update answered "could not find out" (the final review of 14 Dec 2026).
+updates._git = tag_git
+TAGS["99.0.0"] = "fedcba9876543210fedcba9876543210fedcba98"
+CALLS.clear()
+try:
+    asyncio.run(updates.update())
+finally:
+    updates._git = fake_git
+fetches = [v for v in CALLS if v[:3] == ("git", "fetch", "--tags")]
+check(bool(fetches) and all("--force" in v for v in fetches), f"the tags are fetched with --force ({fetches})")
+TAGS.clear()
+
+print("--- update.sh and the button share one lock ---")
+# The lock was per process: update.sh and the Update button could run git and pip at the same time (the final
+# review of 14 Dec 2026). Both take data/update.lock now.
+import fcntl  # noqa: E402
+
+lock_file = updates.LOCK_FILE
+lock_file.parent.mkdir(parents=True, exist_ok=True)
+with open(lock_file, "a") as held:
+    fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)        # update.sh is running
+    CALLS.clear()
+    result = asyncio.run(updates.update())
+check(result.get("message") == updates.ALREADY_UPDATING and not CALLS,
+      f"while update.sh holds the lock the button refuses, nothing runs ({result})")
+CALLS.clear()
+result = asyncio.run(updates.update())
+check(result["status"] == "ok", f"once it is released the button updates ({result['status']})")
 
 print()
 print("--- the PostgreSQL driver at its pinned version ---")
@@ -840,9 +922,10 @@ try:
         CALLS.clear()
         result = asyncio.run(updates.update())
         pip_calls = [v for v in CALLS if "pip" in v and "--dry-run" not in v]
+        # The new version's files, materialised from the verified commit (A5-04), not the folder's.
         driver = [i for i, v in enumerate(pip_calls)
-                  if v[-2:] == ("-r", str(PROJECT / "requirements-postgres.txt"))]
-        packages = [i for i, v in enumerate(pip_calls) if v[-1] == str(PROJECT / "requirements.txt")]
+                  if v[-2] == "-r" and str(v[-1]).endswith("/requirements-postgres.txt")]
+        packages = [i for i, v in enumerate(pip_calls) if str(v[-1]).endswith("/requirements.txt")]
         ok = result["status"] == "ok" and bool(packages)
         if not present:
             ok = ok and not driver

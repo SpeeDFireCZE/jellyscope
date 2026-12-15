@@ -19,6 +19,7 @@ from .base import (
     _flash,
     require_admin,
     require_login,
+    session_untouched,
     templates,
 )
 from .periods import (
@@ -101,14 +102,10 @@ def cards_partial(request: Request, keys: str = "", in_dashboard: bool = False,
         raise HTTPException(status_code=400)
     known = [cards.BY_KEY[key] for key in dict.fromkeys(asked) if key in cards.BY_KEY]
     allowed = cards.allowed(known, account)
-    remembered = dict(request.session)
-    try:
+    with session_untouched(request):
         period = _days(request, days, since, until)
         data = cards.data_for(allowed, period, _card_choices(request), account)
         context = _context(request, account, days=period, in_dashboard=in_dashboard, asked_cards=allowed, **data)
-    finally:
-        request.session.clear()
-        request.session.update(remembered)
     return templates.TemplateResponse(request, "_cards_partial.html", context)
 
 
@@ -150,10 +147,8 @@ def network_live_partial(
     # would switch to it at its next refresh. Without the parameters the session's holds, as on every page.
     # The card asks by itself (every few seconds, on coming back to the tab), so its period must not become
     # "the last one chosen": what the session remembers is put back.
-    remembered = dict(request.session)
-    days = _days(request, days, since, until)
-    request.session.clear()
-    request.session.update(remembered)
+    with session_untouched(request):
+        days = _days(request, days, since, until)
     return templates.TemplateResponse(request, "_network_live.html", _context(
         request, account,
         days=days,

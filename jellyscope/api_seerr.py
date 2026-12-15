@@ -8,6 +8,7 @@ Seerr's own texts (its error) stay out - only a reason code when it does not ans
 """
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 from fastapi import Depends
@@ -61,8 +62,14 @@ async def pending(api, token: dict[str, Any]) -> dict[str, Any]:
     state = await seerr.pending()
     if not state.get("available"):
         return {"available": False, "reason": "app_not_answering", "requests": None}
+    # The rights, the hidden names and the rows read the database: in a thread, not on the event loop (audit
+    # 14 Dec 2026, A2-05) - with a full pool the whole server would wait.
+    return await asyncio.to_thread(_pending_rows, api, token, list(state.get("requests") or []))
+
+
+def _pending_rows(api, token: dict[str, Any], requests: list[dict[str, Any]]) -> dict[str, Any]:
     who = _sees_who(token)
-    rows = api._for_owner(token, list(state.get("requests") or []))
+    rows = api._for_owner(token, requests)
     return {"available": True, "reason": None,
             "requests": [{**_request(row, who, "waiting"), "waiting_seconds": int(row.get("waiting_seconds") or 0)}
                          for row in rows]}

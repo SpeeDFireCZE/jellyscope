@@ -70,6 +70,10 @@ def utc_time(text: Any) -> str | None:
         time = time.astimezone(UTC)
     except (ValueError, OverflowError):
         return None
+    # The default date of .NET (year 1) and anything before year 1000 is no date: '%Y' does not pad it, and
+    # '1-01-01 00:00:00' could not be read back by the statistics (audit 14 Dec 2026, A8-06).
+    if time.year < 1000:
+        return None
     return time.strftime(db.TIME_FORMAT)
 
 
@@ -126,7 +130,7 @@ def save_service_settings(prefix: str, enabled: bool, url: str, key: str,
     key = (key or "").strip()
     if key_error(key):
         return key_error(key)
-    refused = key_refused(url, key, db.get_setting(f"{prefix}_url", ""), db.get_setting(f"{prefix}_api_key", ""))
+    refused = key_refused(url, key, *db.get_settings_together(f"{prefix}_url", f"{prefix}_api_key"))
     if refused:
         return refused
     if enabled and not url:
@@ -135,10 +139,11 @@ def save_service_settings(prefix: str, enabled: bool, url: str, key: str,
         return "The app cannot be enabled without an API key."
     if before_write:
         before_write(url)
-    db.set_setting(f"{prefix}_enabled", "1" if enabled else "")
-    db.set_setting(f"{prefix}_url", url)
+    # One transaction: a reader (db.get_settings_together) never gets the new address with the old key (A6-01).
+    values = {f"{prefix}_enabled": "1" if enabled else "", f"{prefix}_url": url}
     if key:
-        db.set_setting(f"{prefix}_api_key", key)
+        values[f"{prefix}_api_key"] = key
+    db.set_settings(values)
     return ""
 
 
@@ -317,7 +322,7 @@ def draft_key(url: str, draft: Mapping[str, Any]) -> str:
 
 # A name without a password counts as a token only from this length (see _secrets_from_address).
 SHORTEST_TOKEN = 8
-_CREDENTIALS_IN_ADDRESS = re.compile(r"(?<=://)[^/@\s]*@")
+_CREDENTIALS_IN_ADDRESS = re.compile(r"(?<=://)[^/?#\s]*@")
 
 
 def _secrets_from_address(url: str) -> list[str]:
@@ -339,6 +344,11 @@ def _secrets_from_address(url: str) -> list[str]:
     except ValueError:
         return []
     return sorted({secret, unquote(secret)}) if secret else []
+
+
+def shown_address(url: str) -> str:
+    """The address without a name and password in it - for the log and the console (run.py prints it)."""
+    return _without_credentials(url)
 
 
 def _without_credentials(url: str) -> str:

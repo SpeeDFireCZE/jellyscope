@@ -3,6 +3,7 @@
 Part of the package importers (see jellyscope/importers/__init__.py)."""
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Any
 
@@ -20,6 +21,18 @@ from .orphans import (
 )
 
 log = logging.getLogger("jellyscope.importers")
+
+
+def _tidy_steps() -> dict[str, Any]:
+    """The tidy-up's steps on the database, in their order (see tidy_data)."""
+    return {"archive": scanner.merge_archive_into_live(),
+            "linked": relink_orphans(),
+            "episode_number": _link_by_episode_number(),
+            "returned": repair_episode_links(),
+            "duplicates": merge_duplicate_playback(),
+            "from_import": merge_import_duplicates(),
+            "lengths": cap_nonsense_durations(),
+            "unified_names": unify_names()}
 
 
 async def tidy_data() -> dict[str, Any]:
@@ -56,14 +69,8 @@ async def tidy_data() -> dict[str, Any]:
 
     # The archive first: when an episode returns to its live record, the further steps have one item less
     # they could link the history to.
-    result["archive"] = scanner.merge_archive_into_live()
-    result["linked"] = relink_orphans()
-    result["episode_number"] = _link_by_episode_number()
-    result["returned"] = repair_episode_links()
-    result["duplicates"] = merge_duplicate_playback()
-    result["from_import"] = merge_import_duplicates()
-    result["lengths"] = cap_nonsense_durations()
-    result["unified_names"] = unify_names()
+    # The steps work on the database only: in a thread, not on the web's event loop (audit 14 Dec 2026, A4-01).
+    result.update(await asyncio.to_thread(_tidy_steps))
 
     jf = result["jellyfin"]
     parts: list[tuple[str, dict[str, Any]]] = []

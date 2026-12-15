@@ -15,6 +15,7 @@ from ...config import BASE_DIR as PROJECT_DIR
 from ...jellyfin import JellyfinClient, JellyfinError, QUICK_TIMEOUT
 from ..base import _clamp, _flash, config as app_config, log, require_admin
 from .common import _draft_clear, _draft_read, _draft_save
+from .updates import _schedule_restart
 
 router = APIRouter()
 
@@ -151,19 +152,26 @@ def settings_database(
     # after testing the connection exactly what was tested is to be saved.
     draft = _draft_read(account, "database")
 
+    host, port = pg_host.strip() or "localhost", int(_clamp(pg_port, 1, 65535, 5432))
     candidate = dialect.DatabaseConfig(
         kind=kind if kind in (dialect.SQLITE, dialect.POSTGRES) else dialect.SQLITE,
         path=sqlite_path.strip() or "data/jellyscope.db",
-        host=pg_host.strip() or "localhost",
-        port=int(_clamp(pg_port, 1, 65535, 5432)),
+        host=host,
+        port=port,
         database=pg_database.strip() or "jellyscope",
         user=pg_user.strip() or "jellyscope",
-        password=pg_password or (draft.password if draft else "")
-                 or current.password,
+        password=pg_password or _known_password(host, port, draft, current),
         use_pool=bool(pg_use_pool),
         # What is saved, not what runs: while a restart is pending the two differ, and the saved one is the base.
         pool_max=saved.pool_max,
     )
+    # A saved password goes only to the server it belongs to (audit 14 Dec 2026, A3-03 - the rule of the keys,
+    # services.key_refused): an empty field with another host would have taken it there by a test or a copy.
+    if candidate.is_postgres and not pg_password and not candidate.password and (
+            (draft and draft.password) or (current.is_postgres and current.password)):
+        # The draft is kept as it was: it knows the password of the server it was typed for.
+        _flash(request, PASSWORD_FOR_ANOTHER_SERVER, "error")
+        return RedirectResponse("/settings?section=database", status_code=303)
     # The pool's ceiling (6. 12. 2026): read for PostgreSQL only, empty = the default 8; a wrong value is refused by
     # the field and nothing is saved, the rest of the form kept as a draft.
     if candidate.is_postgres:
@@ -228,12 +236,32 @@ def settings_database(
         # changed, so the next connection makes a new one (connections lent out close when they come back).
         db.database_config(reload=True)
         _flash(request, "Database settings saved.", "success")
-    elif copied is not None:
-        _flash(request, "Copied {n} rows and saved. Restart Jellyscope so it switches to the new database.",
-               "success", n=copied)
+        return RedirectResponse("/settings?section=database", status_code=303)
+    # Another database: the application restarts on it at once (audit 14 Dec 2026, A3-09) - until a manual
+    # restart the collector, the tasks and the sign-ins kept writing into the old one, and the new one never got
+    # those rows. `wait=restart`: the page waits by itself until the new process is up.
+    if copied is not None:
+        _flash(request, "Copied {n} rows and saved. Jellyscope is restarting on the new database; the page "
+               "refreshes itself once it is up.", "success", n=copied)
     else:
-        _flash(request, "Database settings saved. The change takes effect after a restart.", "success")
-    return RedirectResponse("/settings?section=database", status_code=303)
+        _flash(request, "Database settings saved. Jellyscope is restarting on the new database; the page refreshes "
+               "itself once it is up.", "success")
+    _schedule_restart()
+    return RedirectResponse("/settings?section=database&wait=restart", status_code=303)
+
+
+PASSWORD_FOR_ANOTHER_SERVER = ("The database server is another than the saved one. Fill in the password again: the "
+                               "saved password is sent only to the server it was saved for.")
+
+
+def _known_password(host: str, port: int, draft: Any, current: dialect.DatabaseConfig) -> str:
+    """The password already known for this server: the one a connection test left in the draft, or the running
+    one - only when the host and the port are the same (A3-03). "" = none for this server."""
+    if draft and draft.password and (draft.host, draft.port) == (host, port):
+        return draft.password
+    if current.is_postgres and (current.host, current.port) == (host, port):
+        return current.password
+    return ""
 
 
 def _copy_failed(request: Request, result: dict[str, Any]) -> bool:

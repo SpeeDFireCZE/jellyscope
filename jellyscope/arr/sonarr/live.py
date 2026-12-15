@@ -129,7 +129,7 @@ async def live_state(transport: httpx.AsyncBaseTransport | None = None) -> dict[
     to read it in their own language. The counts of missing and cutoff come from the last sync
     (`missing`, `missing_at`, `cutoff`, `cutoff_at`; None and "" = not counted yet).
     """
-    url, key = db.get_setting(f"{SETTINGS_PREFIX}_url", ""), db.get_setting(f"{SETTINGS_PREFIX}_api_key", "")
+    url, key = db.get_settings_together(f"{SETTINGS_PREFIX}_url", f"{SETTINGS_PREFIX}_api_key")
     fingerprint = settings_fingerprint(url, key)
     cached = CACHE.get("sonarr")
     if cached and cached[1] == fingerprint and time.monotonic() - cached[0] < TTL:

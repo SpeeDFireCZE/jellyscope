@@ -431,7 +431,7 @@ def sync_state() -> dict[str, Any]:
 
 
 async def _fetch(transport: httpx.AsyncBaseTransport | None) -> dict[str, int]:
-    url, key = db.get_setting("arr_prowlarr_url", ""), db.get_setting("arr_prowlarr_api_key", "")
+    url, key = db.get_settings_together("arr_prowlarr_url", "arr_prowlarr_api_key")
     if not url or not key:
         raise ProwlarrError("{name} has no address or API key filled in.", name=NAME)
     since = _mark()

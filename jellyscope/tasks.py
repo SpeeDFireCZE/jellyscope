@@ -87,7 +87,7 @@ from collections.abc import Awaitable, Callable, Iterator
 
 from . import applog, db, i18n, purge, scanner, web_sessions
 from .i18n import translate as _t
-from .config import BASE_DIR
+from .config import BASE_DIR, load_config
 
 log = logging.getLogger("jellyscope.tasks")
 
@@ -1159,6 +1159,27 @@ def _read_export(source: Path) -> str:
     return content
 
 
+def _table_rows(conn: Any, table: str) -> Iterator[dict[str, Any]]:
+    """The rows of a table one by one. On PostgreSQL through a server-side cursor in batches: the export used to
+    hold each table whole in memory - a big playback table twice (A3-10). Needs the open transaction of the export."""
+    if conn.is_postgres:
+        from psycopg.rows import dict_row
+
+        with conn._raw.cursor(name=f"jellyscope_backup_{table}", row_factory=dict_row) as cursor:
+            cursor.itersize = 2000
+            cursor.execute(f"SELECT * FROM {table}")
+            yield from cursor
+        return
+    for row in conn.execute(f"SELECT * FROM {table}"):
+        yield dict(row)
+
+
+def _sequence_id_tables() -> set[str]:
+    """The tables whose id comes from a sequence (BIGSERIAL in the PostgreSQL schema)."""
+    schema = db.SCHEMA_POSTGRES.read_text(encoding="utf-8")
+    return set(re.findall(r"CREATE TABLE IF NOT EXISTS (\w+) \(\s*id\s+BIGSERIAL\b", schema))
+
+
 def _dump_own(destination: Path) -> int:
     """A PostgreSQL backup by our own means, when pg_dump is not available.
 
@@ -1232,20 +1253,37 @@ def _dump_own(destination: Path) -> int:
                           f"{column} {kind};\n")
         out.write("\n")
 
-        for table in BACKED_UP_TABLES:
-            rows = conn.execute(f"SELECT * FROM {table}").fetchall()
-            if not rows:
-                continue
-            columns = list(rows[0].keys())
-            out.write(f"-- {table}: {len(rows)} rows\n")
-            for row in rows:
+        sequence_tables = _sequence_id_tables()
+        tables = list(BACKED_UP_TABLES)
+        # The bin of forgotten viewers is not in the schema (it comes about with the first forgetting), but the
+        # restore drops it - without it here a forgotten viewer could not be brought back after a restore (audit
+        # 14 Dec 2026, A3-10). Its shape as db._ensure_playback_bin makes it.
+        if _db.columns_of(conn, _db.PLAYBACK_BIN):
+            out.write(f"CREATE TABLE IF NOT EXISTS {_db.PLAYBACK_BIN} AS SELECT * FROM playback WHERE 1=0;\n"
+                      f"ALTER TABLE {_db.PLAYBACK_BIN} ADD COLUMN IF NOT EXISTS event_id INTEGER;\n\n")
+            tables.append(_db.PLAYBACK_BIN)
+        for table in tables:
+            count, columns = 0, None
+            for row in _table_rows(conn, table):
+                if columns is None:
+                    columns = list(row.keys())
+                    out.write(f"-- {table}\n")
                 values = ", ".join(_sql_value(row[s]) for s in columns)
                 out.write(
                     f"INSERT INTO {table} ({', '.join(columns)})"
                     f" VALUES ({values}) ON CONFLICT DO NOTHING;\n"
                 )
-            out.write("\n")
-            row_total += len(rows)
+                count += 1
+            if not count:
+                continue
+            out.write(f"-- {table}: {count} rows\n\n")
+            row_total += count
+            # The ids went in as they were, and that does not move the sequence behind them (audit 14 Dec 2026,
+            # A3-01): without this the first new row after a restore - a play, a task record, an account - got
+            # id 1 and ran into an existing one. Only a serial id has a sequence (users.id is Jellyfin's text).
+            if table in sequence_tables:
+                out.write(f"SELECT setval(pg_get_serial_sequence('{table}', 'id'),"
+                          f" (SELECT MAX(id) FROM {table}));\n\n")
 
         out.write("COMMIT;\n")
 
@@ -1380,9 +1418,9 @@ def _prune_backups(directory: Path) -> int:
 
 
 def list_backups() -> list[dict[str, Any]]:
-    """The backups lying in the folder now - so the UI shows that they work."""
+    """The backups lying in the folder now - so the UI shows that they work. None in the demo (backup_file)."""
     target = db.get_setting("backup_path", "").strip()
-    if not target:
+    if not target or load_config().demo_mode:
         return []
 
     directory = Path(target)
@@ -1417,10 +1455,12 @@ def backup_file(name: str) -> Path | None:
     The name comes from the browser, so it must not be treated as a path -
     `../../.env` is a "name" too. So only the bare name is taken, it must fit
     the shape backups have, and the result is checked once more against what
-    really lies in the folder. The same care as with the log viewer.
+    really lies in the folder. The same care as with the log viewer. None in the demo: its visitor is an
+    administrator, and a backup holds the visitors' addresses the demo hides everywhere else (audit 14 Dec 2026,
+    A9-05) - download, restore and delete all go through here.
     """
     target = db.get_setting("backup_path", "").strip()
-    if not target or not name:
+    if not target or not name or load_config().demo_mode:
         return None
     if name != Path(name).name:
         return None
@@ -1621,6 +1661,12 @@ def _restore_postgres(config: Any, source: Path) -> None:
             # parameters; it should run as it is.
             with conn._raw.cursor() as cursor:
                 cursor.execute(content)
+            # Exports written before 14 Dec 2026 do not move the id sequences (A3-01): the tables were dropped
+            # above, so every sequence would start at 1 again under rows that hold higher ids. Of either names: an
+            # export of 1.8.x brings zapomenuti, which the conversion renames with its counter as it is (the final
+            # review). A table not there is skipped.
+            from . import dbmigrate
+            dbmigrate._fix_sequences(conn, sorted(_jellyscope_tables()))
             conn.commit()
         db.close_pool()
         return
@@ -1998,48 +2044,64 @@ async def _finish_deferred_compaction() -> None:
     await asyncio.to_thread(purge.finish_deferred_compaction)
 
 
-async def _tick() -> None:
-    """One pass of the scheduler: the due tasks one after another (each runs to its end before the next), then the
-    deferred compaction. A task running right now is not started again (run_guarded)."""
-    for task in TASKS.values():
-        # A task we know nothing about yet (a fresh installation or a
-        # change just deployed) is **not caught up**. We only note "we
-        # count from now" and the first run comes at its time.
-        #
-        # Without this, after deploying at half past three in the
-        # afternoon the night synchronisation started at once: today's
-        # time had come and no record of a run existed, so it looked
-        # like a missed time. Only what we know should have run is
-        # caught up - not the first acquaintance.
-        if is_daily(task) and last_automatic_run(task) is None:
-            _record_automatic_run(task)
-            log.info("task %s: counting the schedule from now, "
-                     "first run at %s", task.key, daily_time(task))
-            continue
+# The tasks with a loop of their own, outside the queue (the owner, 14 Dec 2026): the notifications watchdog reports
+# a stopped collector or a filling disk, and a long sync with the ffprobe analysis held it up for tens of minutes
+# (audit A3-07). Every other task still runs one after another.
+OWN_LOOP = frozenset({"notifications"})
+START_DELAY_SECONDS = 25        # let the application start
 
-        if _is_due(task):
-            if is_running(task.key):
-                # Running right now (started by hand): not a second time. A daily one counts as handled - it
-                # runs at its time after all - so it does not start again right after the manual run ends.
-                if is_daily(task):
-                    _record_automatic_run(task)
-                log.info("task %s is running already, not started again", task.key)
-                continue
-            log.info("scheduled task: %s", i18n.UiName(task.name))
-            if is_daily(task):
-                _record_automatic_run(task)
-            try:
-                result = await run_guarded(task, task.runner)
-            except asyncio.CancelledError:
-                raise
-            except Exception:  # noqa: BLE001 - one failing task must not hold up the ones after it
-                log.exception("task %s failed", task.key)
-                continue
-            log.info("task %s finished: %s", task.key, result.get("status"))
+
+def _start_now(task: Task) -> bool:
+    """Is the task to be started now? Notes a daily one's run (and the first acquaintance) on the way.
+
+    A task we know nothing about yet (a fresh installation or a change just deployed) is **not caught up**. We
+    only note "we count from now" and the first run comes at its time. Without this, after deploying at half past
+    three in the afternoon the night synchronisation started at once: today's time had come and no record of a run
+    existed, so it looked like a missed time. Only what we know should have run is caught up - not the first
+    acquaintance.
+    """
+    if is_daily(task) and last_automatic_run(task) is None:
+        _record_automatic_run(task)
+        log.info("task %s: counting the schedule from now, first run at %s", task.key, daily_time(task))
+        return False
+    if not _is_due(task):
+        return False
+    # A daily one counts as handled also when it is running right now (started by hand) - it runs at its time after
+    # all - so it does not start again right after the manual run ends.
+    if is_daily(task):
+        _record_automatic_run(task)
+    if is_running(task.key):
+        # Running right now (started by hand): not a second time.
+        log.info("task %s is running already, not started again", task.key)
+        return False
+    return True
+
+
+async def _tick(own_loop: bool = False) -> None:
+    """One pass of the scheduler: the due tasks one after another (each runs to its end before the next), then the
+    deferred compaction. A task running right now is not started again (run_guarded). `own_loop`: only the tasks
+    of OWN_LOOP (their own loop), otherwise all the others."""
+    for task in TASKS.values():
+        if (task.key in OWN_LOOP) != own_loop:
+            continue
+        # Whether it is due reads the settings and the task log - in a thread, not on the web's event loop (audit
+        # 14 Dec 2026, A3-06): a locked database would make every page wait meanwhile.
+        if not await asyncio.to_thread(_start_now, task):
+            continue
+        log.info("scheduled task: %s", i18n.UiName(task.name))
+        try:
+            result = await run_guarded(task, task.runner)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - one failing task must not hold up the ones after it
+            log.exception("task %s failed", task.key)
+            continue
+        log.info("task %s finished: %s", task.key, result.get("status"))
 
     # It is not a task - it has no switching on nor a schedule, only a
     # debt after forgetting a viewer by hand that is paid off at night.
-    await _finish_deferred_compaction()
+    if not own_loop:
+        await _finish_deferred_compaction()
 
 
 async def run_scheduler() -> None:
@@ -2048,11 +2110,19 @@ async def run_scheduler() -> None:
     It must never fail - were it to die, the tasks would quietly stop running
     and nobody would notice. Hence the wide `except`.
     """
-    await asyncio.sleep(25)  # let the application start
+    await asyncio.sleep(START_DELAY_SECONDS)
+    watchdog = asyncio.create_task(_loop(own_loop=True), name="scheduler-watchdog")
+    try:
+        await _loop(own_loop=False)
+    finally:
+        watchdog.cancel()
 
+
+async def _loop(own_loop: bool) -> None:
+    """One loop of the scheduler: the queue of the tasks, or the tasks of OWN_LOOP beside it."""
     while True:
         try:
-            await _tick()
+            await _tick(own_loop)
         except asyncio.CancelledError:
             raise
         except Exception:  # noqa: BLE001

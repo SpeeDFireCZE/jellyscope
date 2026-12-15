@@ -81,6 +81,7 @@ COUNTS_ALL = {
     # The start of "the whole history" is the first record of anything; the Music page has its own start.
     "stats/periods.py:first_record": "since when there is any history - the start of \"the whole history\"",
     "stats/seerr.py": "watching a requested title from the library",
+    "tasks.py:_dump_own": "the own PostgreSQL backup moves every table's id sequence past its rows (audit 14 Dec 2026)",
 }
 
 

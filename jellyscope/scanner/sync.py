@@ -9,7 +9,7 @@ import logging
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from .. import db, i18n
+from .. import access, db, i18n
 from ..jellyfin import (
     JellyfinClient,
     JellyfinError,
@@ -207,6 +207,8 @@ async def _sync_users(client: JellyfinClient) -> int:
                     user.get("PrimaryImageTag") or None,
                 ),
             )
+        # A new viewer gets the next "Viewer N", the others keep theirs (A1-06).
+        access.number_new_viewers(conn)
 
     # Rows in `users` are not deleted - the history of a removed person still has someone to belong to. What is
     # deleted is their LOGIN account to Jellyscope: whom the admin removed in Jellyfin is not to have a door here.

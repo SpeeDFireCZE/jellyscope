@@ -122,6 +122,22 @@ for theme, blocks in THEMES.items():
               f"{worst[0]:.2f} : 1 on {worst[1]}")
 
 print()
+print("--- text in a state's or the application's colour: at least 4.5 : 1 ---")
+# A badge's word, a change against the previous period, the bitrate (audit 14 Dec 2026): the bare --good, --warning,
+# --serious and --accent gave 2.4-4.4 : 1 as text in the light theme. Each has its --*-text.
+for theme, blocks in THEMES.items():
+    p = compose(blocks)
+    for text in ("--good-text", "--warning-text", "--serious-text", "--accent-text"):
+        worst = min((contrast(value_of(p, text), value_of(p, background)), background)
+                    for background in ("--page", "--surface-1", "--surface-2"))
+        check(worst[0] >= 4.5, f"{theme}: {text}", f"{worst[0]:.2f} : 1 on {worst[1]}")
+for rule, token in ((".delta.up", "--good-text"), (".session-tags .badge.good {", "--good-text"),
+                    (".session-tags .badge.warning {", "--warning-text"), (".session-tags .badge.serious {", "--serious-text"),
+                    (".session-bitrate {", "--accent-text")):
+    body = CSS[CSS.index(rule):CSS.index("}", CSS.index(rule))]
+    check(f"color: var({token})" in body, f"{rule.rstrip(' {')} takes its text from {token}")
+
+print()
 print("--- text on a coloured background: at least 4.5 : 1 ---")
 # The split bar's parts carry percentages, the red button carries "Smazat".
 # Every colour that can be a background of text has its own --ink-*.

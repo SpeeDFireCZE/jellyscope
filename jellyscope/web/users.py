@@ -38,13 +38,16 @@ def user_detail(
     days = _days(request, days, since, until)
     # With hidden names the link leads to a placeholder id (skryto-2) and the real
     # id of somebody else finds nothing - see access.viewer_from_address.
-    detail = stats.user_detail(access.viewer_from_address(user_id, account), days)
+    viewer = access.viewer_from_address(user_id, account)
+    own = access.own_viewer(account)
+    # One's own page exists before the users sync knows the person (a Jellyfin user's first sign-in, A1-04).
+    is_own = bool(own) and accounts.bare_id(own) == accounts.bare_id(str(viewer or ""))
+    detail = stats.user_detail(viewer, days, name_if_new=account["username"] if is_own else None)
     if not detail:
         raise HTTPException(status_code=404, detail="User not found.")
     # Listening to music does not count as watching - it has a row of its own. Somebody else's
     # listening is "...including who listened" (the Listeners card's area); the own one needs
     # only the Music page (the artist comes from it).
-    own = access.own_viewer(account)
     own_page = bool(own) and accounts.bare_id(own) == accounts.bare_id(str(detail["user"]["id"]))
     music_listening = (stats.music_viewer(detail["user"]["id"], days)
                        if access.account_sees(account, "music" if own_page else "music_who") else None)

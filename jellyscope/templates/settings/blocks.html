@@ -35,7 +35,7 @@
                 <th class="num">{{ _("Blocks in a row") }}</th>
                 <th class="num">{{ _("Attempts") }}</th>
                 <th>{{ _("Last seen") }}</th>
-                <th></th>
+                <th><span class="visually-hidden">{{ _("Actions") }}</span></th>
             </tr>
             </thead>
             <tbody>
@@ -85,6 +85,89 @@
     <p class="card-note" style="margin-top:14px">
         {{ _("The address comes from the connection. If a reverse proxy sits in front of Jellyscope, fill in FORWARDED_ALLOW_IPS in .env. Otherwise this will always be the proxy's address and a block would apply to everyone at once.") }}
     </p>
+</div>
+
+
+{# ================================================================== #}
+{# Names blocked after wrong passwords - at the Jellyfin door or a local account's (accounts.take_name_try), only in
+   memory. The form sends the name's key: only a fingerprint of the name is kept. #}
+<div class="card" id="blocked-names">
+    <div class="card-head">
+        <h2>{{ _("Blocked names") }}</h2>
+        <p class="card-note">{{ _("wrong passwords for one name, from any address") }}</p>
+    </div>
+
+    <p class="card-note" style="margin-bottom:14px">
+        {{ _("After {n} wrong passwords for one name, signing in with it through Jellyfin closes for a while, and after each block one more wrong password closes it for longer:").format(n=name_wrong_max) }}
+        {% for step in name_block_steps %}{% if step < 3600 %}{{ _("{n} min").format(n=(step / 60) | round | int) }}{% else %}{{ _("{n} h").format(n=(step / 3600) | round | int) }}{% endif %}{{ ", " if not loop.last else "." }}{% endfor %}
+        {{ _("The password that would lock the account in Jellyfin itself is never sent.") }}
+        {{ _("A local account closes after {n} wrong passwords, never for long - it is the way in when Jellyfin is down:").format(n=local_wrong_max) }}
+        {% for step in local_block_steps %}{{ _("{n} min").format(n=(step / 60) | round | int) }}{{ ", " if not loop.last else "." }}{% endfor %}
+        {{ _("A right password or a sign-in through Quick Connect starts the name afresh.") }}
+        {{ _("A browser that signed in to the name before is not held back by this - a stranger cannot keep its owner out.") }}
+    </p>
+
+    {% if not blocked_names and not unknown_names %}
+    <p class="chart-empty">{{ _("Nobody so far. That is a good sign.") }}</p>
+    {% else %}
+    <div class="table-wrap">
+        <table>
+            <thead>
+            <tr>
+                <th>{{ _("Name") }}</th>
+                <th>{{ _("Account") }}</th>
+                <th>{{ _("State") }}</th>
+                <th class="num">{{ _("Blocks in a row") }}</th>
+                <th>{{ _("Last seen") }}</th>
+                <th><span class="visually-hidden">{{ _("Actions") }}</span></th>
+            </tr>
+            </thead>
+            <tbody>
+            {% for line in blocked_names %}
+            <tr>
+                <td class="strong nowrap">{{ line.name }}</td>
+                <td class="nowrap">{{ _("from Jellyfin") if line.door == "jellyfin" else _("local") }}</td>
+                <td class="nowrap">
+                    {% if line.seconds_left > 0 %}
+                        <span class="badge warning"><span class="dot"></span>
+                            {{ _("still") }}
+                            {% if line.seconds_left >= 60 %}
+                                {{ _("{n} min").format(n=(line.seconds_left / 60) | round | int) }}
+                            {% else %}
+                                {{ _("{n} s").format(n=line.seconds_left) }}
+                            {% endif %}
+                        </span>
+                    {% elif not line.at_limit %}
+                        <span class="badge neutral"><span class="dot"></span>{{ _("expired") }}</span>
+                    {% endif %}
+                    {% if line.at_limit %}
+                        <span class="badge serious"><span class="dot"></span>{{ _("at Jellyfin's limit") }}</span>
+                    {% endif %}
+                </td>
+                <td class="num">{{ line.blocks }}</td>
+                <td class="nowrap muted">{{ line.last_failure | relative }}</td>
+                <td class="num nowrap">
+                    <form method="post" action="/settings/blocks/unblock-name">
+                        <input type="hidden" name="key" value="{{ line.key }}">
+                        <button data-keep-scroll class="btn" type="submit">{{ _("Unblock") }}</button>
+                    </form>
+                </td>
+            </tr>
+            {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% endif %}
+    {% if blocked_names | selectattr("at_limit") | list %}
+    <p class="card-note" style="margin-top:14px">
+        {{ _("At Jellyfin's limit: one more wrong password would lock the account in Jellyfin itself, so Jellyscope sends none. Signing in once in Jellyfin itself clears it.") }}
+    </p>
+    {% endif %}
+    {% if unknown_names %}
+    <p class="card-note" style="margin-top:14px">
+        {{ _n("{n} more blocked names belong to no account. They are not shown: they may be anything somebody typed.", unknown_names) }}
+    </p>
+    {% endif %}
 </div>
 
 

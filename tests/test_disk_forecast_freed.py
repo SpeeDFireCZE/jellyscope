@@ -130,6 +130,20 @@ for ago in range(30, -1, -1):
 row = card()
 check(row["days_left"] is not None and abs(row["daily"] - 2 * GB) < GB / 4, f"a one-day blip changes nothing ({row['daily'] / GB:.2f} GB)")
 
+# A disk that only cycles (a download or backup disk cleaned every week) and whose period ends right after a clean-up:
+# its net use is zero or less, and the freed space must not be thrown away then - the writes alone forecast a disk
+# that never fills (the audit of 14 Dec 2026, A8-01). Only ONE freeing in the period is a move to discount.
+clear()
+free = 2 * TB
+for ago in range(30, -1, -1):
+    free -= 30 * GB                                    # written since yesterday
+    if ago % 7 == 0:
+        free += 210 * GB                               # every week the 210 GB written are cleaned away
+    snapshot(ago, free)                                # the last one right after a clean-up
+row = card()
+check(row["days_left"] is None and row.get("forecast_note") == "not_filling",
+      f"a balanced sawtooth ending after a clean-up: no forecast, not filling ({row.get('daily')}, {row.get('days_left')}, {row.get('forecast_note')})")
+
 print("--- C) why there is no forecast ---")
 clear()
 for ago in range(10, 0, -1):

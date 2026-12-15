@@ -9,7 +9,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, Form, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
-from .. import access, accounts, api, api_query, db, i18n
+from .. import access, accounts, api, api_query, db, i18n, web_sessions
 from ..jellyfin import JellyfinClient, JellyfinError, QUICK_TIMEOUT
 from .base import (
     _context,
@@ -21,6 +21,7 @@ from .base import (
     account_image_tag,
     log,
     require_login,
+    start_session,
     templates,
 )
 from .login import _block_message, _client_address
@@ -166,6 +167,20 @@ def my_account_key_revoke(request: Request, token_id: str = Form(""),
     else:
         _flash(request, "There is no such key here.", "info")
     return RedirectResponse("/account#keys", status_code=303)
+
+
+@router.post("/account/sign-out-others")
+def my_account_sign_out_others(request: Request, account: dict[str, Any] = Depends(require_login)):
+    """Ends every other sign-in of the account; this browser gets a new one (audit 14 Dec 2026, A1-03).
+
+    A Jellyfin account could not do this at all: its sign-in does not depend on a password kept here, so changing
+    it in Jellyfin left every other browser signed in.
+    """
+    ended = web_sessions.end_all(account["id"])
+    start_session(request, account)
+    log.info("account %s signed out its other devices (%d sessions)", account["username"], max(ended - 1, 0))
+    _flash(request, "Every other device is signed out.", "success")
+    return RedirectResponse("/account#devices", status_code=303)
 
 
 @router.post("/account/password")

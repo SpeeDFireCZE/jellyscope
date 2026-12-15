@@ -3,11 +3,12 @@
 Part of the package importers (see jellyscope/importers/__init__.py)."""
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Any
 
 from .. import db, scanner
-from ..jellyfin import JellyfinClient, JellyfinError
+from ..jellyfin import JellyfinClient, JellyfinError, id_forms
 from .base import NOT_LISTENING_OR_READING, _normalize_id, split_episode_title
 from .creation import create_from_jellyfin
 
@@ -182,10 +183,12 @@ def _orphan_item_ids(limit: int = 2000) -> list[str]:
 
 
 def _relink(old_id: str, new_id: str) -> int:
-    """Rewrite history from an old ItemId to an item that is in the library."""
+    """Rewrite history from an old ItemId to an item that is in the library - stored with dashes or without (an
+    import keeps the source's shape, Jellyfin answers without; audit 14 Dec 2026, A4-04)."""
+    forms = list(dict.fromkeys([old_id, *id_forms(old_id)]))     # the id itself always, its other GUID forms
     with db.connect() as conn:
         cursor = conn.execute(
-            "UPDATE playback SET item_id = ? WHERE item_id = ?", (new_id, old_id)
+            f"UPDATE playback SET item_id = ? WHERE item_id IN ({', '.join('?' * len(forms))})", (new_id, *forms)
         )
         return cursor.rowcount or 0
 
@@ -295,24 +298,25 @@ async def link_imported_history() -> dict[str, Any]:
     """
     # Before we look anything up, we straighten the identifiers' shape - otherwise the whole imported history
     # would pose as "unknown item".
-    _unify_ids()
+    # The database work in threads, only the question to Jellyfin on the event loop (audit 14 Dec 2026, A4-01).
+    await asyncio.to_thread(_unify_ids)
 
-    orphans = _orphan_item_ids()
+    orphans = await asyncio.to_thread(_orphan_item_ids)
     if not orphans:
         # Nothing to look up - but filling in names and types always makes sense. (Say after the first library
         # synchronization, when the identifiers fit and only the users' names are missing.)
-        refresh_playback_metadata()
+        await asyncio.to_thread(refresh_playback_metadata)
         return {"orphans": 0, "by_tmdb": 0, "by_name": 0, "rows": 0}
 
     tmdb_items = tmdb_rows = 0
     try:
         async with JellyfinClient(*db.jellyfin_connection()) as client:
             found = await client.items_by_ids(orphans)
-        tmdb_items, tmdb_rows = _link_by_tmdb(found)
+        tmdb_items, tmdb_rows = await asyncio.to_thread(_link_by_tmdb, found)
         # What did not pair with an item stored already but Jellyfin knows, we create right away. Without that
         # the history stayed orphaned, although we knew everything about the title - we only wrote it down
         # nowhere.
-        from_jellyfin = create_from_jellyfin(found)
+        from_jellyfin = await asyncio.to_thread(create_from_jellyfin, found)
         tmdb_items += from_jellyfin["linked"] + from_jellyfin["created_count"]
         tmdb_rows += from_jellyfin["row_count"]
     except (JellyfinError, Exception) as exc:  # noqa: BLE001
@@ -322,12 +326,12 @@ async def link_imported_history() -> dict[str, Any]:
 
     # By the episode's number first - it is unambiguous. Jellystat and Playback Reporting both put "Serial -
     # s02e07 - Nazev" into the name, so this puts most of the imported series history in its place.
-    number_items, number_rows = _link_by_episode_number()
-    name_items, name_rows = _link_by_name()
+    number_items, number_rows = await asyncio.to_thread(_link_by_episode_number)
+    name_items, name_rows = await asyncio.to_thread(_link_by_name)
 
     # Only now, when the history points at the right items, does it make sense to take the type, the library
     # and the series' name from them.
-    refresh_playback_metadata()
+    await asyncio.to_thread(refresh_playback_metadata)
 
     result = {
         "orphans": len(orphans),

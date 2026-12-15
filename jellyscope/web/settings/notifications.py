@@ -36,6 +36,14 @@ def settings_notifications(
     """The settings of the channels notifications go through."""
     from ... import notifications
 
+    # The saved password goes only to the server it was saved for, and only encrypted and checked if it was so (audit
+    # 14 Dec 2026, A5-01 - the rule of the keys, services.key_refused): an empty field with another host, or with
+    # encryption or the certificate check switched off, would have sent it there at the next test or alarm. Nothing
+    # is saved then.
+    if _smtp_password_refused(smtp_host, smtp_port, smtp_password, smtp_tls, smtp_verify):
+        _flash(request, SMTP_PASSWORD_FOR_ANOTHER_SERVER, "error")
+        return RedirectResponse("/settings?section=notifications", status_code=303)
+
     db.set_setting(notifications.setting_key("smtp", "enabled"), "1" if smtp_enabled else "0")
     db.set_setting(notifications.setting_key("smtp", "host"), smtp_host.strip())
     # A cleared or missing number keeps the saved one (FastAPI gives it the parameter's default).
@@ -173,6 +181,26 @@ async def settings_notification_texts(
     _flash(request, "Message wording saved. An empty field means the default wording.",
            "success")
     return RedirectResponse("/settings?section=notifications#texts", status_code=303)
+
+
+SMTP_PASSWORD_FOR_ANOTHER_SERVER = ("The e-mail server or its encryption changed. Fill in the password again: the saved "
+                                    "password is sent only to the server it was saved for, encrypted as it was.")
+
+
+def _smtp_password_refused(host: str, port: str, typed: str, tls: str, verify: str) -> bool:
+    """Would an empty password field send the saved SMTP password to another server, unencrypted, or to any server
+    that answers TLS (the certificate check switched off)? (A5-01) Spaces are an empty field: saving strips them and
+    keeps the saved password (the final review of 14 Dec 2026)."""
+    key = notifications.setting_key
+    if (typed or "").strip() or not db.get_setting(key("smtp", "password"), ""):
+        return False
+    saved_host = db.get_setting(key("smtp", "host"), "").strip().lower()
+    saved_port = db.get_int_setting(key("smtp", "port"), 1, 65535, 587)
+    new_port = int(_clamp(port, 1, 65535, saved_port))
+    other_server = (host.strip().lower(), new_port) != (saved_host, saved_port)
+    encryption_off = db.get_setting(key("smtp", "tls"), "") == "1" and not tls
+    check_off = db.get_setting(key("smtp", "verify"), "1") != "0" and not verify
+    return other_server or encryption_off or check_off
 
 
 @router.post("/settings/notifications/test")

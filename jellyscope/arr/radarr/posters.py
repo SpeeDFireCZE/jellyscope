@@ -43,7 +43,7 @@ MAX_REMEMBERED = 5000
 
 def _connection() -> tuple[str, str]:
     """Radarr's address and key from the settings."""
-    return db.get_setting(f"{SETTINGS_PREFIX}_url", ""), db.get_setting(f"{SETTINGS_PREFIX}_api_key", "")
+    return db.get_settings_together(f"{SETTINGS_PREFIX}_url", f"{SETTINGS_PREFIX}_api_key")
 
 
 def _tmdb_id(movie_id: int) -> str:

@@ -10,6 +10,7 @@ import json
 import os
 import secrets
 import sys
+import anyio.from_thread
 from fastapi import APIRouter, Depends, Form, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
 from html import escape
@@ -187,7 +188,17 @@ def _schedule_restart() -> None:
     A function of its own, because several places need a restart - the button by
     hand and restoring a backup. Two copies of this logic would drift in time and one
     of them would forget to close the connections.
+
+    Called from a plain `def` route (saving another database), it runs in a worker thread without an event loop:
+    the restart is then handed to the server's loop - asyncio.create_task raised RuntimeError there, a 500 with the
+    new database.json written and the process left on the old database (the final review of 14 Dec 2026).
     """
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        anyio.from_thread.run_sync(_schedule_restart)
+        return
+
     async def _restart_soon() -> None:
         # A moment for sending the response - otherwise the browser would get
         # a broken connection instead of the redirect.

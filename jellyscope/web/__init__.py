@@ -177,7 +177,7 @@ async def demo_mode_middleware(request: Request, call_next):
 
 # What a viewer from Jellyfin may send (POST). Otherwise they only read. An API
 # key of their own they make only with permission - the route itself guards that.
-VIEWER_MAY_POST = frozenset({"/logout", "/account/language", "/account/password",
+VIEWER_MAY_POST = frozenset({"/logout", "/account/language", "/account/password", "/account/sign-out-others",
                              "/account/key", "/account/key/revoke",
                              # Without motion in the seasonal decoration - only for themselves.
                              "/account/event-motion",

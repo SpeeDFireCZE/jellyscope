@@ -9,11 +9,26 @@ from typing import Any
 
 from .. import db, scanner
 from ..jellyfin import extract_streams as jellyfin_streams
+from ..jellyfin import id_forms
 from ..jellyfin import extract_tech_from_item as jellyfin_tech
 from ..stats.kinds import video_library_sql
 from .base import split_episode_title
 
 log = logging.getLogger("jellyscope.importers")
+
+
+def _plays_waiting_for(item_id: str) -> int:
+    """How many plays still hang on the item - brought to Jellyfin's form first: an import keeps the source's shape
+    (with dashes) and they never matched Jellyfin's id exactly (audit 14 Dec 2026, A4-04)."""
+    forms = id_forms(item_id)
+    # Only a GUID has another form; any other id is taken as it is.
+    other_forms = [form for form in forms if form != item_id] if len(forms) == 2 else []
+    if other_forms:
+        with db.connect() as conn:
+            conn.execute(f"UPDATE playback SET item_id = ? WHERE item_id IN ({', '.join('?' * len(other_forms))})",
+                         (item_id, *other_forms))
+            conn.commit()
+    return int(db.query_value("SELECT COUNT(*) FROM playback WHERE item_id = ?", (item_id,), default=0) or 0)
 
 
 def create_from_jellyfin(found: list[dict[str, Any]]) -> dict[str, int]:
@@ -57,9 +72,7 @@ def create_from_jellyfin(found: list[dict[str, Any]]) -> dict[str, int]:
         # How many records still hang on that id. When none, there is nothing to deal with - Jellyfin may
         # also return an item someone else linked meanwhile, and creating it for nothing would be worse than
         # doing nothing.
-        waiting = int(db.query_value(
-            "SELECT COUNT(*) FROM playback WHERE item_id = ?", (item_id,),
-            default=0) or 0)
+        waiting = _plays_waiting_for(item_id)
         if not waiting:
             continue
         if db.query_one("SELECT id FROM items WHERE id = ?", (item_id,)):

@@ -786,9 +786,24 @@ DEVICE_KEYS = ("device_name", "device")
 
 
 def _order() -> dict[str, int]:
-    rows = db.query_all("SELECT id FROM users ORDER BY id")
+    """The viewers' numbers for "Viewer N": the one given once (nickname_order), then by id for those the sync has
+    not numbered yet - that is the order they get, so the numbers do not move when it does."""
+    rows = db.query_all("SELECT id FROM users ORDER BY nickname_order IS NULL, nickname_order, id")
     return {str(dict(r)["id"]): number
             for number, r in enumerate(rows, start=1)}
+
+
+def number_new_viewers(conn: Any) -> None:
+    """Gives every viewer without a number the next one, in the order of their ids - once (audit 14 Dec 2026, A1-06).
+
+    The numbers used to come from the order of the users' random ids, so a new user whose id sorted first moved the
+    number of everybody after them: "Viewer 3" was another person tomorrow. Called by the users sync; an existing
+    database gets the numbers it showed until now (all are numbered by id the first time).
+    """
+    top = conn.execute("SELECT COALESCE(MAX(nickname_order), 0) AS top FROM users").fetchone()["top"]
+    new = conn.execute("SELECT id FROM users WHERE nickname_order IS NULL ORDER BY id").fetchall()
+    for number, row in enumerate(new, start=int(top) + 1):
+        conn.execute("UPDATE users SET nickname_order = ? WHERE id = ?", (number, row["id"]))
 
 
 def nickname(user_id: str, order: dict[str, int] | None = None) -> str:

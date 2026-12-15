@@ -49,6 +49,7 @@ import json
 import logging
 import secrets
 import threading
+import time
 from datetime import date, datetime, timedelta, UTC
 from typing import Any
 
@@ -435,7 +436,9 @@ def verify_token(request: Request) -> dict[str, Any]:
     # - exactly that one is interesting when a leak is suspected.
     request.state.api_key_in_log = {
         "id": row["id"], "name": row["name"],
-        "owner": (account or {}).get("username") or ""}
+        "owner": (account or {}).get("username") or "",
+        # A disabled key's refusals are logged once a minute with a count (record_use, A2-03).
+        "disabled": row["status"] != ACTIVE}
     if row["status"] != ACTIVE:
         raise ApiError(403, "key_disabled", "The key is disabled.")
 
@@ -617,6 +620,26 @@ def _for_owner(token: dict[str, Any], data: Any) -> Any:
     return access.anonymise_for(data, token.get("account"))
 
 
+# The refused requests of a DISABLED key are logged once a minute with the count left out (audit 14 Dec 2026, A2-03):
+# one line each let whoever holds a leaked key rotate the record of its earlier use out of the size-rotated log. An
+# active key's refusals (an address outside its areas) are logged as they come - they say what it tried.
+REFUSED_LOG_SECONDS = 60
+_REFUSED_SEEN: dict[Any, tuple[float, int]] = {}     # key id -> (when its last refused line was written, left out since)
+_refused_lock = threading.Lock()
+
+
+def refused_line_due(key_id: Any) -> tuple[bool, int]:
+    """(write a line for this refused request now, how many were left out before it)."""
+    now = time.monotonic()
+    with _refused_lock:
+        last, left_out = _REFUSED_SEEN.get(key_id, (None, 0))
+        if last is not None and now - last < REFUSED_LOG_SECONDS:
+            _REFUSED_SEEN[key_id] = (last, left_out + 1)
+            return False, left_out + 1
+        _REFUSED_SEEN[key_id] = (now, 0)
+        return True, left_out
+
+
 def record_use(key: dict[str, Any], path: str, ip: str, status: int) -> None:
     """Writes one request into the API log (applog.write_api).
 
@@ -625,6 +648,12 @@ def record_use(key: dict[str, Any], path: str, ip: str, status: int) -> None:
     the id, the name and the owner (empty = a root key). How long the record
     is kept is governed by the Log rotation task.
     """
+    if key.get("disabled"):
+        due, left_out = refused_line_due(key["id"])
+        if not due:
+            return
+        if left_out:
+            path = f"{path} (+{left_out} refused before, not logged)"
     applog.write_api(key["id"], key.get("name") or "", key.get("owner") or "",
                      path, ip, status)
 
@@ -993,7 +1022,12 @@ def history(token: dict[str, Any] = Depends(may_open_path),
                                            conditions=_history_prefilter(filters), hidden_kinds=hidden):
             plays += api_query.apply([_plays(r) for r in _for_owner(token, batch)],
                                      filters, [], None)
-            if not sorts and len(plays) >= limit:
+            if sorts:
+                # Only the best `limit` so far are kept (audit 14 Dec 2026, A2-04): the whole period used to sit in
+                # memory before the sort. The kept ones come first, so a stable sort gives the same order as over
+                # the whole list.
+                plays = api_query.apply(plays, [], sorts, limit)
+            elif len(plays) >= limit:
                 break
         plays = api_query.apply(plays, [], sorts, limit)
     return {"days": days, "count": len(plays), "playbacks": plays}

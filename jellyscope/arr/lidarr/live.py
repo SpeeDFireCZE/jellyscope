@@ -131,7 +131,7 @@ async def live_state(transport: httpx.AsyncBaseTransport | None = None) -> dict[
     The error is translated only here, on every read: the cache is shared by everyone and everyone is
     to read it in their own language.
     """
-    url, key = db.get_setting(f"{SETTINGS_PREFIX}_url", ""), db.get_setting(f"{SETTINGS_PREFIX}_api_key", "")
+    url, key = db.get_settings_together(f"{SETTINGS_PREFIX}_url", f"{SETTINGS_PREFIX}_api_key")
     fingerprint = settings_fingerprint(url, key)
     cached = CACHE.get("lidarr")
     if cached and cached[1] == fingerprint and time.monotonic() - cached[0] < TTL:

@@ -1,11 +1,11 @@
 {%- from "_macros.html" import head -%}
 <!doctype html>
-<html lang="{{ ui_language | default('cs') }}">
+<html lang="{{ ui_language | default(current_language()) }}">
 <head>
     {{ head(_("Create an administrator account")) }}
 </head>
 <body>
-<div class="login-page">
+<main class="login-page">
     <form class="login-box" method="post" action="/setup" style="max-width:400px">
         <div class="brand" style="margin-bottom:8px; padding:0">
             <img class="brand-mark" src="/static/logo.svg?v={{ asset_version }}" alt="" width="28" height="28">
@@ -59,6 +59,6 @@
             {{ _("Create account and continue") }}
         </button>
     </form>
-</div>
+</main>
 </body>
 </html>

@@ -66,6 +66,9 @@ def _last_added() -> str | None:
         when = datetime.strptime(text, db.TIME_FORMAT)
     except ValueError:
         return None
+    # Never past now: one item with a DateCreated in the future made every quick sync look only past it - nothing
+    # newer was found any more (audit 14 Dec 2026, A4-07).
+    when = min(when, datetime.strptime(db.utcnow(), db.TIME_FORMAT))
     return (when - timedelta(minutes=RECENT_OVERLAP_MINUTES)).strftime(db.TIME_FORMAT)
 
 
@@ -276,8 +279,10 @@ async def sync_recent(max_items: int = 2000) -> dict[str, Any]:
                         items, library["id"], use_jellyfin_tech, client))
 
                 # What we stored during that day and Jellyfin did not send now is checked by id - otherwise an episode
-                # from the time Jellyfin had not filed it under its series would hang there.
-                if since:
+                # from the time Jellyfin had not filed it under its series would hang there. Not when Jellyfin listed
+                # no library: a starting one finds nothing, and every title of the last day was archived (audit
+                # 14 Dec 2026, A4-05 - the rule of the full sync).
+                if since and libraries:
                     review = await _review_recent(client, since, sent,
                                                   use_jellyfin_tech)
 

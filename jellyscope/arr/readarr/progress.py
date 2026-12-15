@@ -239,7 +239,7 @@ async def download_state(transport: httpx.AsyncBaseTransport | None = None) -> d
     down: `available: False` and the error (without the key, translated on every read - the cache is
     shared by every language).
     """
-    url, key = db.get_setting(f"{SETTINGS_PREFIX}_url", ""), db.get_setting(f"{SETTINGS_PREFIX}_api_key", "")
+    url, key = db.get_settings_together(f"{SETTINGS_PREFIX}_url", f"{SETTINGS_PREFIX}_api_key")
     fingerprint = url + "|" + hashlib.sha256(key.encode()).hexdigest()
     cached = _memory
     # A success holds TTL seconds. An error CALM_REFRESH: the card asks an unavailable app only once a

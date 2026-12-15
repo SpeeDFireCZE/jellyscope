@@ -74,6 +74,31 @@ say "Jellyscope - update"
 echo "  folder: $APP_DIR"
 echo "  user:   $APP_USER"
 
+# One update at a time, also against the app's Update button: both take
+# data/update.lock (the final review of 14 Dec 2026). Run again by its own
+# new version (the end of step 2), the script reopens the file and takes the
+# lock anew. flock comes with util-linux; without it there is no lock.
+mkdir -p "$APP_DIR/data"
+if command -v flock >/dev/null; then
+    exec 9>>"$APP_DIR/data/update.lock"
+    flock -n 9 || die "An update is running already (the app's Update button
+     or another update.sh). Try again once it is done."
+fi
+
+# The app's own Python reads data/database.json and makes the SQLite backup.
+# Broken (the system Python upgraded or removed under it), the update stopped
+# on a bare "No such file" - and a PostgreSQL installation was even taken for
+# SQLite, with no backup (the final review of 14 Dec 2026).
+"$VENV/bin/python" -c 'import json, sqlite3' >/dev/null 2>&1 || die "The app's Python environment ($VENV) does not run.
+
+     Nothing has been changed. Let install.sh rebuild it - it notices a
+     broken .venv and builds a new one. Your database and .env stay where
+     they are:
+
+         bash deploy/install.sh
+
+     and run this update again."
+
 # --- 1. backup -------------------------------------------------------------
 
 # Set for both branches below: the way back at the end names this folder
@@ -108,6 +133,22 @@ except Exception:
 PY
 }
 
+# One key of .env the way the app reads it (config._load_dotenv): the first
+# "key=value" line, quotes around the value dropped.
+env_field() {
+    "$VENV/bin/python" - "$1" <<'PY' 2>/dev/null || true
+import pathlib, sys
+try:
+    for line in pathlib.Path(".env").read_text(encoding="utf-8").splitlines():
+        key, sep, value = line.strip().partition("=")
+        if sep and not key.startswith("#") and key.strip() == sys.argv[1]:
+            print(value.strip().strip('"').strip("'"))
+            break
+except Exception:
+    pass
+PY
+}
+
 cd "$APP_DIR"
 DB_KIND="$(db_field kind)"
 [[ -n "$DB_KIND" ]] || DB_KIND="sqlite"   # no file = the default SQLite
@@ -138,22 +179,53 @@ case "$DB_KIND" in
         ;;
 
     *)
+        # Every SQLite database the app can be using: the path in
+        # data/database.json, DATABASE_PATH from the environment or .env
+        # (relative to the app's folder unless absolute) and whatever lies in
+        # data/. Only data/*.db used to be backed up - a database elsewhere got
+        # "no database to back up" and the update went on without a backup
+        # (audit 14 Dec 2026).
         shopt -s nullglob
-        DB_FILES=("$APP_DIR"/data/*.db)
+        DB_CANDIDATES=("$APP_DIR"/data/*.db)
         shopt -u nullglob
+        DB_CANDIDATES+=("$(db_field path)" "${DATABASE_PATH:-}" "$(env_field DATABASE_PATH)")
+        declare -A DB_SEEN=()
+        DB_FILES=()
+        for db in "${DB_CANDIDATES[@]}"; do
+            [[ -n "$db" ]] || continue
+            [[ "$db" == /* ]] || db="$APP_DIR/$db"
+            [[ -f "$db" ]] || continue
+            db="$(realpath "$db")"
+            [[ -z "${DB_SEEN[$db]:-}" ]] || continue
+            DB_SEEN[$db]=1
+            DB_FILES+=("$db")
+        done
 
         if [[ ${#DB_FILES[@]} -eq 0 ]]; then
             ok "no database to back up (first run?)"
         else
             for db in "${DB_FILES[@]}"; do
-                # sqlite3 .backup makes a consistent snapshot even while
-                # the app runs; a plain copy can catch a half-written
-                # transaction.
-                if command -v sqlite3 >/dev/null; then
-                    sqlite3 "$db" ".backup '$BACKUP_DIR/$(basename "$db" .db)-$STAMP.db'"
-                else
-                    cp "$db" "$BACKUP_DIR/$(basename "$db" .db)-$STAMP.db"
-                fi
+                STEM="$BACKUP_DIR/$(basename "$db" .db)-$STAMP"
+                DEST="$STEM.db"
+                n=1
+                while [[ -e "$DEST" ]]; do
+                    DEST="$STEM-$n.db"
+                    n=$((n + 1))
+                done
+                # The backup API of SQLite makes a consistent snapshot even
+                # while the app writes. A plain copy of a WAL database misses
+                # what still waits in the -wal file and can catch a checkpoint
+                # half-way. The sqlite3 tool is not installed everywhere - the
+                # app's own Python is. The copy is private like the database:
+                # it holds the keys and the password hashes.
+                "$VENV/bin/python" - "$db" "$DEST" <<'PY'
+import os, sqlite3, sys
+os.umask(0o077)
+source, target = sqlite3.connect(sys.argv[1]), sqlite3.connect(sys.argv[2])
+source.backup(target)
+source.close()
+target.close()
+PY
             done
             ok "SQLite backed up to $BACKUP_DIR"
         fi
@@ -305,6 +377,10 @@ ok "up to date"
 # have both systemd and supervisord, and restarting the wrong half would
 # do nothing.
 say "Restart"
+
+# The update itself is done. The lock goes before the restart: nothing the
+# service manager starts may inherit it.
+exec 9>&-
 
 # The user service comes first: it runs as us, so we can restart it
 # without root. Only when there is none do we look at the system service

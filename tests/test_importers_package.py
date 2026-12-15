@@ -66,19 +66,20 @@ WITH_EXAMPLES = {Path(__file__).name, "test_importers_package.py", "test_stats_p
 
 # Which top-level name lives in which submodule. A new name of the package adds itself here.
 SUBMODULES: dict[str, list[str]] = {
-    "base": ["NOT_LISTENING_OR_READING", "ImportError_", "_parse_time", "_existing_keys", "FORBIDDEN_WORDS", "read_only", "_normalize_id",
-             "_insert", "LANGUAGE_COLUMNS", "_language_from_source", "_build_row", "_EPISODE_TITLE", "split_episode_title"],
+    "base": ["ALREADY_IMPORTING", "_importing", "one_import_at_a_time", "NOT_LISTENING_OR_READING", "ImportError_", "_parse_time", "_existing_keys", "FORBIDDEN_WORDS", "read_only", "_normalize_id",
+             "_insert", "LANGUAGE_COLUMNS", "_language_from_source", "_build_row", "_EPISODE_TITLE", "split_episode_title",
+             "MAX_IMPORTED_SECONDS", "duration_seconds"],
     "matching": ["_epoch_slow", "_epoch", "_playback_index", "_already_there", "_remember", "_known_users", "_known_items"],
-    "creation": ["create_from_jellyfin", "_episodes_under_series", "_libraries_by_path", "_library_for",
+    "creation": ["create_from_jellyfin", "_plays_waiting_for", "_episodes_under_series", "_libraries_by_path", "_library_for",
                  "_episode_in_library"],
     "linking": ["_unify_ids", "refresh_playback_metadata", "_orphan_item_ids", "_relink",
                 "_link_by_tmdb", "_orphan_records", "_link_by_name", "_link_by_episode_number",
                 "link_imported_history"],
     "pbr": ["PBR_QUERY", "PBR_QUERY_WITHOUT_ROWID", "_body_without_key", "playback_reporting_available",
             "import_playback_reporting", "PBR_TSV_COLUMNS", "_tsv_columns", "import_playback_reporting_tsv",
-            "_process_pbr"],
+            "_process_pbr", "_store_pbr"],
     "jellystat": ["_jellystat_item_type", "JELLYSTAT_TABLES", "_find_jellystat_rows", "_pick", "_by_source",
-                  "_read_record", "_fix_redirected", "_row_from_record", "import_jellystat_json"],
+                  "_read_record", "_fix_redirected", "_row_from_record", "_store_jellystat", "import_jellystat_json"],
     "cleanup": ["CAP_MULTIPLE", "cap_nonsense_durations", "duplicate_playback_groups", "merge_duplicate_playback",
                 "duplicate_playback_count"],
     "duplicates": ["LENGTH_TOLERANCE_S", "MAX_GAP_S", "_title_for_comparison", "_import_exists",
@@ -89,7 +90,7 @@ SUBMODULES: dict[str, list[str]] = {
                 "REASON_SERIES_EXISTS", "REASON_NO_SERIES", "REASON_KNOWS_SERIES", "REASON_NOTHING", "REASON_LABELS",
                 "ANALYSIS_LIMIT", "analyse_orphans", "candidates_for_orphan", "assign_manually", "relink_orphans",
                 "repair_episode_links"],
-    "tidy": ["tidy_data", "import_summary"],
+    "tidy": ["_tidy_steps", "tidy_data", "import_summary"],
 }
 FILES = list(SUBMODULES)
 # The dependency graph: who may reach whom.

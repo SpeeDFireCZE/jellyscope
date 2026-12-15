@@ -18,13 +18,15 @@ import secrets
 import threading
 import time
 from collections.abc import Callable, Coroutine
+from contextlib import contextmanager
 from datetime import date, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 from urllib.parse import urlencode
 
 from fastapi import HTTPException, Request, Response
 from fastapi.templating import Jinja2Templates
+from starlette.middleware.sessions import Session
 
 from .. import (access, accounts, cards, cards_base, collector, conversion, db, detailed_map, formatting, i18n,
                 navigation, scanner, seasonal, seerr, stats, updates, web_sessions)
@@ -156,24 +158,36 @@ def end_session(request: Request) -> None:
 # Such a value waits in the memory of the app's one process under a random handle with a time limit; only the handle
 # goes into the session. Nothing of it is written to the database, a file or the log, and a restart forgets it all:
 # a code sign-in in progress has to be started again, a fresh key not shown yet is not shown (its row says to make a
-# new one). The memory has a ceiling: past HELD_SECRETS_MAX the oldest values go first. A Quick Connect code costs an
-# attempt of the sign-in brake and a key needs an account, so a thousand is far more than people ever have going.
+# new one). The memory has a ceiling for each kind (audit 14 Dec 2026, A1-02): the two shared one, the oldest dropped
+# first, and anonymous Quick Connect starts pushed out an administrator's fresh key. A full Quick Connect store
+# refuses a new start (HeldSecretsFull: "try again in a moment"); keys - each needs a signed-in account - drop
+# their own oldest.
 HELD_SECRETS_MAX = 1000
-# handle -> (the value, the time.monotonic() it expires at); the oldest first (the order of insertion).
-_held_secrets: dict[str, tuple[str, float]] = {}
+# handle -> (the value, the time.monotonic() it expires at, the kind); the oldest first (the order of insertion).
+_held_secrets: dict[str, tuple[str, float, str]] = {}
 _held_lock = threading.Lock()            # the routes run on the event loop and in the thread pool alike
 
 
-def hold_secret(value: str, lifetime: float) -> str:
-    """Keeps the value for `lifetime` seconds. Returns the handle that goes into the session in its place."""
+class HeldSecretsFull(RuntimeError):
+    """The store has no room for another Quick Connect secret - the start is refused, nothing else is dropped."""
+
+
+def hold_secret(value: str, lifetime: float, kind: str = "key") -> str:
+    """Keeps the value for `lifetime` seconds. Returns the handle that goes into the session in its place.
+
+    `kind`: "quick" (a Quick Connect secret - refused when its kind is full) or "key" (a fresh API key)."""
     handle = secrets.token_urlsafe(32)
     now = time.monotonic()
     with _held_lock:
-        for expired in [h for h, (_, until) in _held_secrets.items() if until <= now]:
+        for expired in [h for h, (_, until, _kind) in _held_secrets.items() if until <= now]:
             del _held_secrets[expired]
-        while len(_held_secrets) >= HELD_SECRETS_MAX:
-            del _held_secrets[next(iter(_held_secrets))]
-        _held_secrets[handle] = (value, now + lifetime)
+        same = [h for h, (_, _until, other) in _held_secrets.items() if other == kind]
+        if len(same) >= HELD_SECRETS_MAX:
+            if kind == "quick":
+                raise HeldSecretsFull()
+            for oldest in same[:len(same) - HELD_SECRETS_MAX + 1]:
+                del _held_secrets[oldest]
+        _held_secrets[handle] = (value, now + lifetime, kind)
     return handle
 
 
@@ -748,6 +762,22 @@ def account_image_url(account: dict[str, Any] | None) -> str:
     return f"/account/image?v={tag}" if tag else ""
 
 
+@contextmanager
+def session_untouched(request: Request) -> Iterator[None]:
+    """For a request the page sends by itself again and again: what the code reads or writes in the session goes to a
+    copy, and the browser's cookie is not sent back (audit 14 Dec 2026, A7-01).
+
+    The session lives in the signed cookie and the browser keeps the one that came last: a self-refreshing card
+    answered with the session as it was when its request started, and so undid what another tab changed meanwhile.
+    """
+    real = request.scope["session"]
+    request.scope["session"] = Session(dict(real))
+    try:
+        yield
+    finally:
+        request.scope["session"] = real
+
+
 def _context(request: Request, account: dict[str, Any] | None = None,
              **extra: Any) -> dict[str, Any]:
     """The data shared by every page (the collector's state, flash messages, who is signed in)."""
@@ -767,7 +797,9 @@ def _context(request: Request, account: dict[str, Any] | None = None,
         # Jellyfin's API, a piece of a proxy's error page. The others see only that the collector failed.
         "collector_error": collector.error_text() if account and account.get("is_admin") else "",
         "last_poll": db.get_setting(collector.LAST_POLL_KEY, ""),
-        "flash": request.session.pop("flash", None),
+        # A request the page sends by itself (a partial, X-Requested-With) leaves a waiting message for the page it
+        # was meant for - it used to use it up (audit 14 Dec 2026, A7-01).
+        "flash": None if "x-requested-with" in request.headers else request.session.pop("flash", None),
         # The number of running plays in the left panel - it says who watches what right
         # now, so only with the right "Now playing" (0 = the row is not written).
         "active_count": stats.active_session_count() if sees("now_playing") else 0,

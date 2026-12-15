@@ -60,7 +60,7 @@ async def _load(url: str, key: str, transport: httpx.AsyncBaseTransport | None) 
 
 async def _cached(transport: httpx.AsyncBaseTransport | None) -> dict[str, Part]:
     """Both live cards' states through the one-minute cache `live.CACHE[live.CACHE_NAME]`."""
-    url, key = db.get_setting("seerr_url", ""), db.get_setting("seerr_api_key", "")
+    url, key = db.get_settings_together("seerr_url", "seerr_api_key")
     fingerprint = url + "|" + hashlib.sha256(key.encode()).hexdigest()
     cached = live.CACHE.get(live.CACHE_NAME)
     if cached and cached[1] == fingerprint and time.monotonic() - cached[0] < live.TTL:

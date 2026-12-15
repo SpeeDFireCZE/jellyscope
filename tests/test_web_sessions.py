@@ -184,6 +184,12 @@ db.set_setting("jellyfin_api_key", "sessions-test-key")
 db.set_setting(access.LOGIN_KEY, "1")
 db.forget_settings()
 original_verify_login = jellyfin.JellyfinClient.verify_login
+async def _never_at_the_edge(self: Any, name: str, pending: int = 0) -> str:
+    return "open"
+
+
+# Jellyfin's own lockout (lockout_state asks its /Users) is not what this part tests.
+jellyfin.JellyfinClient.lockout_state = _never_at_the_edge  # type: ignore[method-assign]
 jellyfin.JellyfinClient.verify_login = jellyfin_answer  # type: ignore[method-assign]
 try:
     def viewer_sign_in() -> TestClient:

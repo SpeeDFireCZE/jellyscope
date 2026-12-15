@@ -119,6 +119,20 @@
     {% endif %}
 </div>
 
+{# Ends every other sign-in of the account (audit 14 Dec 2026, A1-03): a browser left signed in elsewhere or a copied
+   cookie. A Jellyfin account had no way to do it - its password does not live here. #}
+<div class="card" id="devices" style="max-width:640px">
+    <div class="card-head">
+        <h2>{{ _("Signed-in devices") }}</h2>
+    </div>
+    <p class="card-note">{{ _("Signed in somewhere you no longer use, or on a device you lost? Sign out everywhere else; this device stays signed in.") }}</p>
+    <form method="post" action="/account/sign-out-others">
+        <div class="btn-row">
+            <button data-keep-scroll class="btn" type="submit">{{ _("Sign out other devices") }}</button>
+        </div>
+    </form>
+</div>
+
 {# My dashboard - a page of one's own from chosen statistics. No permission needed, for
    everybody; the cards follow the account's permissions. An empty one is built from here,
    one with cards opens from here (and is in the menu too). #}
@@ -171,7 +185,7 @@
                 <th>{{ _("State") }}</th>
                 <th>{{ _("Made") }}</th>
                 <th>{{ _("Last used") }}</th>
-                <th></th>
+                <th><span class="visually-hidden">{{ _("Actions") }}</span></th>
             </tr></thead>
             <tbody>
             {% for key_name in api_keys %}

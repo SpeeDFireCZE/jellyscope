@@ -41,11 +41,14 @@ import ipaddress
 import logging
 import os
 import re
+import threading
 import time
+from dataclasses import dataclass
 from datetime import datetime, timedelta, UTC
 from typing import Any
 
 from . import db
+from .config import load_config
 from .i18n import TranslatableError
 from .jellyfin import id_without_dashes
 
@@ -241,6 +244,10 @@ def _block(ip: str) -> dict[str, Any]:
             level = 0
 
     level += 1
+    # In the demo nothing can be saved, so nobody could lift a permanent block there: it stays at the last
+    # timed step (audit 14 Dec 2026, A9-10).
+    if load_config().demo_mode:
+        level = min(level, len(BLOCK_STEPS))
     permanent = level > len(BLOCK_STEPS)
     seconds = 0 if permanent else BLOCK_STEPS[level - 1]
     until = None if permanent else _in_seconds(seconds)
@@ -283,6 +290,179 @@ def forget_failures(ip: str, name: str | None = None) -> None:
     left = [a for a in _attempts.pop(ip, []) if a[1] != target]
     if left:
         _attempts[ip] = left
+
+
+# A name's brake, beside the address's (login_blocks), per door (the owner's decisions of 14 Dec 2026):
+#
+# * the Jellyfin door (audit 14 Dec 2026, A1-01): Jellyfin counts every wrong password against its user and, when
+#   its lockout is on, disables the account after a few - forgetting them only after a right password. The address's
+#   brake let a few tries from anywhere disable any Jellyfin user from this page, which may be public while Jellyfin
+#   is not. JELLYFIN_WRONG_MAX tries, then each further one blocks the name longer (JELLYFIN_BLOCK_STEPS - a fixed
+#   15 minutes let a patient stranger try two every quarter of an hour). The try that would lock the account in
+#   Jellyfin is never sent at all (web.login, JellyfinClient.lockout_state).
+# * a local account: against guessing from many addresses, which the address's brake does not see. Short blocks of
+#   at most 15 minutes (LOCAL_BLOCK_STEPS).
+#
+# A browser that signed in to the name before is not held back by it (web.login, the device cookie): a stranger
+# chaining the blocks - one wrong password after each - would keep a local administrator out for good, the way in
+# when Jellyfin is down. A right password (or Quick Connect) starts the name afresh, the administrator unblocks it
+# at once (Settings -> Blocked logins). Every try counts before the password is checked: checked first and noted
+# after the answer, requests at the same moment all passed. Only in memory, by a fingerprint of the name compared
+# like Jellyfin compares names (casefold; the form lets a name be a megabyte long). The names of real accounts
+# (`known`: a local account, a Jellyfin user) are never pushed out; the ceiling holds the rest - a flood of other
+# names pushed real ones out and forgot their blocks (the review of the brakes, 14 Dec 2026).
+JELLYFIN_WRONG_MAX = 2
+JELLYFIN_BLOCK_STEPS = (15 * 60, 60 * 60, 6 * 3600, 24 * 3600)
+LOCAL_WRONG_MAX = 10                    # above the address's 8: one address meets its own brake first
+LOCAL_BLOCK_STEPS = (60, 5 * 60, 15 * 60)
+NAME_DOORS = {"jellyfin": (JELLYFIN_WRONG_MAX, JELLYFIN_BLOCK_STEPS), "local": (LOCAL_WRONG_MAX, LOCAL_BLOCK_STEPS)}
+NAME_FORGET_SECONDS = 7 * 24 * 3600     # a name quiet for a week (and not blocked) starts afresh
+NAMES_COUNTED = 5000                    # names of no account kept at most
+NAME_SHOWN = 64                         # characters of a real account's name kept for the list in Settings
+
+
+@dataclass
+class _NameBrake:
+    door: str
+    name: str                   # the start of the name as typed the last time - shown only when `known`
+    known: bool = True          # the name of a real account (never pushed out, listed by name)
+    tries: int = 0              # tries in this round, counted before the password is checked
+    blocks: int = 0             # blocks in a row
+    blocked_until: float = 0.0  # _name_clock()
+    last: float = 0.0           # _name_clock() of the last try
+    last_at: str = ""           # UTC of the last try, for the list
+    at_limit: bool = False      # Jellyfin's lockout edge: one more wrong password would lock it there
+
+
+_name_brakes: dict[str, _NameBrake] = {}
+_name_brakes_lock = threading.Lock()
+_name_clock = time.monotonic
+
+
+def name_key(door: str, name: str) -> str:
+    """The name's fingerprint at the door - compared like Jellyfin compares names (casefold, so ß is ss)."""
+    folded = (name or "").strip().casefold().encode("utf-8", "surrogatepass")
+    return f"{door}:{hashlib.sha256(folded).hexdigest()[:32]}"
+
+
+def _quiet(brake: _NameBrake, now: float) -> bool:
+    return now - brake.last > NAME_FORGET_SECONDS and now >= brake.blocked_until
+
+
+def _tries_in_round(door: str, blocks: int) -> int:
+    """A round's tries at the door: the door's first ones before any block, then one after each block."""
+    return NAME_DOORS[door][0] if blocks == 0 else 1
+
+
+def synced_jellyfin_user(name: str) -> bool:
+    """Is the name a Jellyfin user's, as the last synchronisation of users found it? For the brake when Jellyfin gives
+    no list of its users."""
+    return bool(db.query_value("SELECT 1 FROM users WHERE LOWER(name) = LOWER(?) LIMIT 1", ((name or "").strip(),)))
+
+
+def name_blocked(door: str, name: str) -> bool:
+    """Is the name blocked at the door right now? Only looks - nothing is counted."""
+    with _name_brakes_lock:
+        brake = _name_brakes.get(name_key(door, name))
+        return brake is not None and _name_clock() < brake.blocked_until
+
+
+def take_name_try(door: str, name: str, known: bool = True) -> bool:
+    """Takes one of the name's tries at the door ("jellyfin" or "local"), counted as wrong before the password is
+    checked. False = the name is blocked. The try that uses up the round starts the next block."""
+    _, steps = NAME_DOORS[door]
+    key, shown, now = name_key(door, name), name.strip()[:NAME_SHOWN], _name_clock()
+    with _name_brakes_lock:
+        brake = _name_brakes.get(key)
+        if brake is None or _quiet(brake, now):
+            brake = _name_brakes[key] = _NameBrake(door, shown, known)
+        if now < brake.blocked_until:
+            return False
+        brake.name, brake.known, brake.last, brake.last_at = shown, brake.known or known, now, db.utcnow()
+        brake.tries += 1
+        if brake.tries >= _tries_in_round(door, brake.blocks):
+            brake.blocked_until = now + steps[min(brake.blocks, len(steps) - 1)]
+            brake.blocks += 1
+            brake.tries = 0
+        _name_brakes[key] = _name_brakes.pop(key)          # the latest try last: the quietest go first
+        _drop_unknown_names(now, key)
+        return True
+
+
+def give_back_name_try(door: str, name: str) -> None:
+    """The try was never checked (Jellyfin did not answer): it is not a wrong password. When it started a block, the
+    block goes too - a person whose Jellyfin was down climbed to hours of blocks with the right password."""
+    now = _name_clock()
+    with _name_brakes_lock:
+        brake = _name_brakes.get(name_key(door, name))
+        if brake is None:
+            return
+        if brake.tries:
+            brake.tries -= 1
+        elif brake.blocks and now < brake.blocked_until:
+            brake.blocks -= 1
+            brake.blocked_until = 0.0
+            brake.tries = _tries_in_round(door, brake.blocks) - 1
+
+
+def note_jellyfin_limit(name: str) -> None:
+    """The name is at Jellyfin's lockout edge: marked on the list in Settings (a real Jellyfin user)."""
+    key, now = name_key("jellyfin", name), _name_clock()
+    with _name_brakes_lock:
+        brake = _name_brakes.get(key)
+        if brake is None or _quiet(brake, now):
+            brake = _name_brakes[key] = _NameBrake("jellyfin", name.strip()[:NAME_SHOWN])
+        brake.known, brake.at_limit, brake.last, brake.last_at = True, True, now, db.utcnow()
+
+
+def _drop_unknown_names(now: float, kept: str) -> None:
+    """Over NAMES_COUNTED names of no account: the quietest go first, a blocked one only when every such name is.
+    The names of real accounts are never pushed out. Called under _name_brakes_lock."""
+    unknown = [key for key, brake in _name_brakes.items() if not brake.known and key != kept]
+    kept_unknown = kept in _name_brakes and not _name_brakes[kept].known
+    excess = len(unknown) + kept_unknown - NAMES_COUNTED
+    if excess <= 0:
+        return
+    # A stable sort: the ones not blocked first, each part in its order - the quietest first.
+    for key in sorted(unknown, key=lambda key: now < _name_brakes[key].blocked_until)[:excess]:
+        del _name_brakes[key]
+
+
+def forget_name_tries(door: str, name: str) -> None:
+    """A right password (or Quick Connect at the Jellyfin door): the name starts afresh - Jellyfin forgets its count
+    then too."""
+    with _name_brakes_lock:
+        _name_brakes.pop(name_key(door, name), None)
+
+
+def unblock_name(key: str) -> bool:
+    """The administrator lets a blocked name sign in again (Settings -> Blocked logins; `key` from blocked_names).
+    False = not listed."""
+    with _name_brakes_lock:
+        return _name_brakes.pop(key, None) is not None
+
+
+def blocked_names() -> list[dict[str, Any]]:
+    """The names of real accounts blocked at either door or at Jellyfin's lockout edge, the latest first: key (for
+    unblocking), door, the start of the name, blocks in a row, seconds left (0 = the block is over, the next wrong
+    password blocks it longer), the last try (UTC), at_limit. Names quiet for NAME_FORGET_SECONDS are forgotten.
+    A name of no account is never shown - it may be a password typed into the name field (unknown_blocked_count)."""
+    now = _name_clock()
+    with _name_brakes_lock:
+        for key in [key for key, brake in _name_brakes.items() if _quiet(brake, now)]:
+            del _name_brakes[key]
+        rows = [(key, brake) for key, brake in _name_brakes.items() if brake.known and (brake.blocks or brake.at_limit)]
+        rows.sort(key=lambda row: row[1].last, reverse=True)
+        return [{"key": key, "door": brake.door, "name": brake.name, "blocks": brake.blocks, "at_limit": brake.at_limit,
+                 "seconds_left": max(0, int(brake.blocked_until - now)), "last_failure": brake.last_at}
+                for key, brake in rows]
+
+
+def unknown_blocked_count() -> int:
+    """How many names of no account are blocked right now - counted, never shown."""
+    now = _name_clock()
+    with _name_brakes_lock:
+        return sum(1 for brake in _name_brakes.values() if not brake.known and now < brake.blocked_until)
 
 
 def list_blocks() -> list[dict[str, Any]]:
@@ -527,6 +707,12 @@ def create(username: str, password: str, again: str | None = None, is_admin: boo
     return account_id
 
 
+def _is_public_demo_account(username: str, password: str) -> bool:
+    """The demo's account with its public password (demodata.DEMO_USERNAME / DEMO_PASSWORD)."""
+    from .demodata import DEMO_PASSWORD, DEMO_USERNAME
+    return username == DEMO_USERNAME and hmac.compare_digest(password or "", DEMO_PASSWORD)
+
+
 def authenticate(username: str, password: str) -> dict[str, Any] | None:
     """Returns the account when both the name and the password fit. None otherwise."""
     account = get_by_name(username or "")
@@ -539,6 +725,12 @@ def authenticate(username: str, password: str) -> dict[str, Any] | None:
         return None
 
     if not verify_password(password or "", account["password_hash"]):
+        return None
+    if _is_public_demo_account(account["username"], password) and not load_config().demo_mode:
+        # demo/demodemo stands on the demo's sign-in page and in the README: outside the demo mode such an
+        # account (left by a demo, or a public demo started without the flag) would open an administrator to
+        # anyone (audit 14 Dec 2026, A9-01/A9-02).
+        log.warning("the public demo account was refused outside the demo mode")
         return None
 
     with db.connect() as conn:
@@ -592,6 +784,7 @@ def from_jellyfin(details: dict[str, Any]) -> dict[str, Any]:
     now = db.utcnow()
     if "image" in details:
         refresh_image(jellyfin_id, details["image"])
+        _note_enabled(jellyfin_id)
 
     if account is None:
         # The name may belong to a local account already. We must not
@@ -625,6 +818,24 @@ def from_jellyfin(details: dict[str, Any]) -> dict[str, Any]:
                  "admin" if details["is_admin"] else "viewer")
     return db.query_one("SELECT * FROM accounts WHERE id = ?",
                         (account["id"],)) or {}
+
+
+def _note_enabled(jellyfin_id: str) -> None:
+    """Jellyfin let the user in, so they are enabled now - written to `users` at once (audit 14 Dec 2026, A1-05).
+
+    The table changes only with the sync: a user enabled again in Jellyfin signed in and was signed out at the
+    very next request (disabled_in_jellyfin reads the table). Best-effort like refresh_image.
+    """
+    bare = bare_id(str(jellyfin_id or ""))
+    if not bare:
+        return
+    try:
+        with db.connect() as conn:
+            conn.execute("UPDATE users SET is_disabled = 0 WHERE REPLACE(LOWER(id), '-', '') = ? AND is_disabled <> 0",
+                         (bare,))
+            conn.commit()
+    except Exception:  # noqa: BLE001 - signing in does not fail because of it; the sync writes it later
+        log.warning("the enabled state cannot be written", exc_info=True)
 
 
 def refresh_image(jellyfin_id: str, tag: str) -> bool:

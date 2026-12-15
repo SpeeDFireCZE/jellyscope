@@ -173,6 +173,34 @@ def already_seeded() -> bool:
     return int(db.query_value("SELECT COUNT(*) FROM items")) > 0
 
 
+class NotADemoDatabase(RuntimeError):
+    """The database holds data the demo did not make - a real installation, which the demo would wipe."""
+
+
+def is_demo_database() -> bool:
+    """Was this database made by the demo (its marks), or is it empty enough to become one?
+
+    Empty = no title, no play and no account but the demo's: a fresh folder. JELLYSCOPE_DEMO=1 on a real
+    installation (the docs call it read-only) used to wipe its history, replace its connections and leave the
+    administrator demo/demodemo (audit 14 Dec 2026, A9-02).
+    """
+    if db.get_setting(SEED_KEY, "").strip() or db.get_setting(CONTENT_KEY, "").strip():
+        return True
+    if already_seeded() or int(db.query_value("SELECT COUNT(*) FROM playback")):
+        return False
+    return not int(db.query_value("SELECT COUNT(*) FROM accounts WHERE username <> ?", (DEMO_USERNAME,)))
+
+
+def _refuse_unless_demo() -> None:
+    """NotADemoDatabase unless is_demo_database(). In prepare() and in everything that deletes by itself - refresh(),
+    wipe(): those were safe only because prepare() refused first (the final review of 14 Dec 2026), and the made-up
+    apps' wipe would take a real installation's *Arr history too."""
+    if not is_demo_database():
+        raise NotADemoDatabase(
+            "This database holds a real installation's data. The demo would replace it with made-up data, so it "
+            "does not start: run the demo in its own empty data folder (or without JELLYSCOPE_DEMO=1).")
+
+
 def ensure_demo_account() -> None:
     """Creates the demo/demodemo account, so the demo can be signed in to.
 
@@ -261,7 +289,8 @@ def content_changed() -> bool:
 
 
 def wipe() -> None:
-    """Deletes the made-up data - only those, accounts and settings stay."""
+    """Deletes the made-up data - only those, accounts and settings stay. Never on a real installation."""
+    _refuse_unless_demo()
     with db.connect() as conn:
         for table in MADE_UP_TABLES:
             # The bin comes about only with the first forgetting, so it need not
@@ -282,6 +311,7 @@ def refresh() -> dict[str, int]:
     """
     from . import demo_apps
 
+    _refuse_unless_demo()
     demo_world.REFRESHING.set()
     try:
         demo_apps.wipe_apps()
@@ -369,8 +399,10 @@ def prepare(quiet: bool = False) -> dict[str, int]:
     Docker would come up empty and locked: nothing is stored in the demo mode,
     so not even the admin could create it.
 
-    `quiet` only shuts it up - run.py prints its own.
+    `quiet` only shuts it up - run.py prints its own. A database with real data (not made by the demo) is refused
+    with NotADemoDatabase before anything changes.
     """
+    _refuse_unless_demo()
     done = already_seeded()
     if not done:
         if not quiet:

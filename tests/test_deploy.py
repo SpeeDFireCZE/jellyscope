@@ -263,18 +263,20 @@ def runnable_code(text: str) -> str:
     Without that the test would report an error where there is only help - and exactly
     that is the difference between "the script does it" and "the script advises it".
     """
-    # 1. heredocs away (cat <<EOF ... EOF)
+    # 1. heredocs away (cat <<EOF ... EOF, python - <<'PY' ... PY): any delimiter - a Python snippet's quotes would
+    #    otherwise throw the stripping of double quotes off for the rest of the script. Not <<< (a here-string).
     lines = text.split("\n")
     without_heredocs: list[str] = []
-    in_heredoc = False
+    in_heredoc = ""
     for line in lines:
         if in_heredoc:
             without_heredocs.append("")
-            if line.strip() == "EOF":
-                in_heredoc = False
+            if line.strip() == in_heredoc:
+                in_heredoc = ""
             continue
-        if re.search(r"<<-?'?EOF'?", line):
-            in_heredoc = True
+        opener = re.search(r"(?<!<)<<-?\s*['\"]?(\w+)['\"]?", line)
+        if opener:
+            in_heredoc = opener.group(1)
             without_heredocs.append("")
             continue
         without_heredocs.append(line)
@@ -575,6 +577,28 @@ for number, line in enumerate(update_code.splitlines(), 1):
         outside_helper.append(f"{number}: {bare}")
 check(not outside_helper,
       f"update.sh calls git only through git_() {outside_helper}")
+
+print("--- the audit of 14 Dec 2026: install.sh through sudo, update.sh's backup ---")
+# A9-11: .env holds SECRET_KEY - created private from the first moment, not 644 and chmod-ed after.
+env_step = install[install.index('cat > "$APP_DIR/.env" <<EOF') - 200:install.index('cat > "$APP_DIR/.env" <<EOF') + 30]
+check("umask 077" in env_step, ".env is born private (umask 077), not narrowed afterwards")
+# A9-03: through sudo everything after the Folders step was made by root - the venv, .env, the database and the log
+# of the smoke test; the service then could not read its own files.
+smoke = install[install.index("# --- 5. smoke test"):install.index("# --- 6. autostart")]
+before_smoke = install[:install.index("# --- 5. smoke test")]
+# ${a[@]+"${a[@]}"}: an empty array under `set -u` is an "unbound variable" on bash 4.3 and older (the final review
+# of 14 Dec 2026) - the run without sudo, where the array is empty.
+check('${AS_APP_USER[@]+"${AS_APP_USER[@]}"} "$VENV/bin/python" "$APP_DIR/run.py"' in smoke,
+      "the smoke test runs as the account the app belongs to, not as root (an empty array safe on old bash)")
+check('AS_APP_USER=(runuser -u "$APP_USER" --)' in install, "the switch to that account is runuser (no second password)")
+check('chown -R "$APP_USER:$APP_GROUP" "$APP_DIR"' in before_smoke[before_smoke.index('cat > "$APP_DIR/.env"'):],
+      "what root made before the smoke test (.venv, .env) goes back to the account")
+# A9-06: update.sh backed up only data/*.db, and without the sqlite3 tool it copied a live WAL database with cp.
+backup = update[update.index("    postgres)"):update.index("# We keep the last ten backups")]
+backup = backup[backup.index("    *)"):]
+check("db_field path" in backup and "DATABASE_PATH" in backup, "the backup takes the configured database too, not only data/*.db")
+check(".backup(" in backup and '"$VENV/bin/python"' in backup, "SQLite is backed up through its backup API (the venv's Python)")
+check('cp "$db"' not in backup, "never a plain copy of a live WAL database")
 
 print("--- every dependency at one tested version ---")
 # requirements.txt pins what the app uses. The packages those pull in had only lower bounds ("h11>=0.8"): a new

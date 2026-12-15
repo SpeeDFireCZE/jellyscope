@@ -1007,7 +1007,7 @@ curl -H "Authorization: Bearer js_your_key" http://localhost:8097/api/v1/summary
 | `GET /api/v1/disks?days=30` | Every disk: capacity, free space, what the library takes, daily growth and when it fills up. |
 | `GET /api/v1/arr` | The *Arr apps: which are connected, warnings, the last sync. |
 | `GET /api/v1/arr/<app>/queue` | Live: what Sonarr, Radarr, Lidarr or Readarr is downloading, and the downloads that failed. |
-| `GET /api/v1/arr/<app>/calendar?days=14` | Live: what comes out in the next days (Sonarr, Radarr, Lidarr, Readarr). |
+| `GET /api/v1/arr/<app>/calendar?days=7` | Live: what comes out in the next days (Sonarr, Radarr, Lidarr, Readarr), at most the 7 days the live state holds; `days` in the answer says the window. |
 | `GET /api/v1/arr/<app>/health` | Live: the app's health warnings. |
 | `GET /api/v1/arr/<app>/stats?days=30` | The app over the period: downloads, how soon after release, upgrades, failures, missing, and each indexer's reliability; Bazarr's subtitles and providers; Prowlarr's queries. |
 | `GET /api/v1/arr/prowlarr/indexers?days=30` | Every indexer's availability, outages and state right now. |
@@ -1320,8 +1320,10 @@ python3 -m venv .venv
 
 Open <http://127.0.0.1:8098> and sign in as `demo` / `demodemo`. It writes
 into `data/demo.db`, so your real database (if you already have one) stays
-untouched. It needs no `.env` and no API key, because `demo.py` sets
-everything itself.
+untouched - in `data/jellyscope.db` or in PostgreSQL alike: the demo ignores
+a saved database choice, and it refuses to start on a database with real
+data. It needs no `.env` and no API key, because `demo.py` sets everything
+itself.
 
 ---
 
@@ -1446,8 +1448,8 @@ one file, there is nothing to install, and it is plenty for a household.
 To switch, fill in the connection and press **Save**. Jellyscope tests the
 connection and asks in a window whether to copy the data of the current
 database into the new one: **Copy the data and save**, or **Save without
-copying** for a database that already holds the data. Then **Restart
-Jellyscope**.
+copying** for a database that already holds the data. Jellyscope then
+restarts on the new database by itself.
 
 Two safeguards: the settings are **not saved** until the connection works,
 so you cannot lock yourself out, and the copy empties the target first, so
@@ -1615,6 +1617,18 @@ What the app does on its own:
 - repeated failed logins block that address, each block longer than the
   last (1, 2, 5, 15 minutes, then permanent); administrators can lift a
   block in **Settings → Blocked logins**
+- wrong passwords for one name block that name too, from any address: a
+  Jellyfin name after 2 (15 minutes, 1 hour, 6 hours, 24 hours), a local
+  account after 10 (blocks of 1, 5, at most 15 minutes). A browser that
+  signed in to the name before is not held back by it, so a stranger cannot
+  keep the owner out (a signed device cookie; five wrong passwords from it
+  end its trust). A right password or a sign-in through Quick Connect clears
+  it, administrators lift it in **Settings → Blocked logins**, where only the
+  names of real accounts are listed; it lives in memory only, so a restart
+  clears it as well
+- the password that would make Jellyfin lock an account (its own limit and
+  the failures so far, when its lockout is on) is never sent to Jellyfin -
+  not even by two sign-ins at the same moment
 - when `SECRET_KEY` is not set, a random one is generated and stored,
   never a fixed value from the source code
 - permissions are enforced on the server, not by hiding buttons
