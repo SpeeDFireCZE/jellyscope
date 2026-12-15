@@ -1726,8 +1726,6 @@
     "Only keys made on the My account page. Root keys made here are not limited.": "Nur Schlüssel, die auf der Seite Mein Konto erstellt wurden. Hier erstellte Root-Schlüssel sind nicht begrenzt.",
     "Most active keys per account": "Höchstzahl aktiver Schlüssel pro Konto",
     "Disabled keys do not count. Keys made before the limit keep working.": "Deaktivierte Schlüssel zählen nicht. Schlüssel, die vor der Begrenzung erstellt wurden, funktionieren weiter.",
-    "The packages of the new version could not be installed, so the previous version was put back and keeps running. What pip says: {output}": "Die Pakete der neuen Version konnten nicht installiert werden, daher wurde die vorherige Version wiederhergestellt und läuft weiter. Ausgabe von pip: {output}",
-    "The packages of the new version could not be installed, and the previous version could not be put back. Before the next restart run in the app folder: git reset --keep {commit} - What pip says: {output}": "Die Pakete der neuen Version konnten nicht installiert werden, und die vorherige Version konnte nicht wiederhergestellt werden. Führe vor dem nächsten Neustart im App-Ordner aus: git reset --keep {commit} - Ausgabe von pip: {output}",
     "The ticked areas open nothing in the API. Add an area that has an API address (for example the Library or Users), or the playback history.": "Die ausgewählten Bereiche öffnen nichts in der API. Füge einen Bereich mit einer API-Adresse hinzu (zum Beispiel Bibliothek oder Benutzer) oder den Wiedergabeverlauf.",
     "Refreshing cards": "Karten aktualisieren",
     "By themselves": "Automatisch",
@@ -2485,7 +2483,6 @@
     "Series not found.": "Serie nicht gefunden.",
     "Item not found.": "Element nicht gefunden.",
     "Invalid id.": "Ungültige ID.",
-    "The picture is not available.": "Das Bild ist nicht verfügbar.",
     "There is no such backup here.": "Diese Sicherung gibt es hier nicht.",
     "User not found.": "Benutzer nicht gefunden.",
     "Page not found.": "Seite nicht gefunden.",
@@ -2817,6 +2814,5 @@
     "Connecting to a database that already holds data (after reinstalling the app, say)? Then do NOT run the transfer: choose Save without copying. The app connects to it and the data stays where it is.": "Verbindest du dich mit einer Datenbank, die bereits Daten enthält (z. B. nach einer Neuinstallation der App)? Dann führe die Übertragung NICHT aus: Wähle „Ohne Kopieren speichern“. Die App verbindet sich damit, und die Daten bleiben, wo sie sind.",
     "Copy the data and save": "Daten kopieren und speichern",
     "Save without copying": "Ohne Kopieren speichern",
-    "Copied {n} rows and saved. Restart Jellyscope so it switches to the new database.": "{n} Zeilen kopiert und gespeichert. Starte Jellyscope neu, damit es zur neuen Datenbank wechselt.",
     "In a container the update is a new image: docker compose pull && docker compose up -d (the image from Docker Hub), or git pull && docker compose up -d --build (built from the source).": "In einem Container ist das Update ein neues Image: docker compose pull && docker compose up -d (das Image von Docker Hub) oder git pull && docker compose up -d --build (aus dem Quellcode gebaut)."
 }
