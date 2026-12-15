@@ -456,8 +456,13 @@ check(after["sampled"] and after["measured_since"] == minutes_ago(480)
       f"the most troublesome first: 2.5 h out of 4 measured = 37,5 %, the other indexers of the samples 100,0 %, those with only"
       f" old queries and in no sample “–” ({[(r['name'], r['availability']) for r in after['rows']]})")
 strip = dead["strip"]
+# The app's zone above follows the hour the test runs, and the recorded history keeps its own times: by the hour, its
+# first event (not always a failed query) falls on the day of the first failures or the day before - "unmeasured"
+# then. Run at 19:50 UTC the strip began with one unmeasured day and the test failed (15 Dec 2026, the CI of 1.9.5).
+states = [p["state"] for p in strip]
 check(sum(p["days"] for p in strip) == stats.whole_history_period(first=stats.prowlarr_first()).days and strip[-1]["state"] in ("fine", "outage")
-      and {"outage", "unmeasured"} <= {p["state"] for p in strip} and strip[0]["state"] == "failed"
+      and {"outage", "unmeasured", "failed"} <= set(states) and states[0] in ("failed", "unmeasured")
+      and states[states.index("failed") - 1:states.index("failed")] in ([], ["unmeasured"])
       and all(a["state"] != b["state"] for a, b in zip(strip, strip[1:])) and all(p["title"] for p in strip),
       f"the strip: one piece per run of days in the same state - the recorded failed queries, the days before the samples not measured,"
       f" the outage ({[(p['state'], p['days']) for p in strip]})")

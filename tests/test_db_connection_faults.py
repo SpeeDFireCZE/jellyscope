@@ -74,7 +74,9 @@ if not running_postgres:
     check(outcome == "ok" and SQLITE_FILE.exists(), "no database.json: SQLite as before")
 
     print("--- A9-04: PostgreSQL unreachable at the start ---")
-    for use_pool in (False, True):
+    # Without the PostgreSQL driver (the CI installs only requirements.txt) the outage says to install it - there is
+    # no server to name; that case has its own test (test_postgres_driver_advice).
+    for use_pool in ((False, True) if db.psycopg_available() else ()):
         started = time.monotonic()
         outcome, said = start_with(json.dumps({"kind": "postgres", "host": "127.0.0.1", "port": 1, "database": "x",
                                                "user": "u", "password": "never-shown-password", "use_pool": use_pool}))
@@ -106,6 +108,10 @@ if not running_postgres:
         caught: Exception | None = None
     except db.DatabaseUnavailable as error:
         caught = error
+    if not db.psycopg_available():
+        # No driver here (the CI): the error of an unreachable server is built the way the driver's failure builds it.
+        print("(no psycopg here: the unreachable server's error is made directly)")
+        caught = db._unreachable(db.database_config(), OSError("connection refused"))
     check(caught is not None and getattr(caught, "retry", False), "an unreachable server is worth trying again")
     check(outage.database_answers() is False, "the probe: the unreachable server does not answer")
     CONFIG.write_text("{kind: postgres", encoding="utf-8")
@@ -148,8 +154,6 @@ if not running_postgres:
           f"the page says it tries again, and once the database answers the process is replaced ({replaced})")
 else:
     print("--- A3-02, A3-11: the pool's connections (PostgreSQL) ---")
-    from psycopg_pool import ConnectionPool
-
     os.environ["TZ"] = "Pacific/Chatham"          # a zone no server runs in by default
     db.close_pool()
     import dataclasses

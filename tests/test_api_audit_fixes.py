@@ -18,6 +18,7 @@ import asyncio
 import inspect
 import os
 import sys
+import time
 import tempfile
 from pathlib import Path
 
@@ -78,7 +79,8 @@ if hasattr(api, "refused_line_due"):
     first = api.refused_line_due(7)
     rest = [api.refused_line_due(7) for _ in range(100)]
     check(first == (True, 0) and not any(due for due, _ in rest), f"one line, the rest only counted ({first}, {rest[-1]})")
-    api._REFUSED_SEEN[7] = (0.0, 100)
+    # A minute and a second ago - not 0.0: on a freshly started machine (the CI) the monotonic clock itself is below a minute.
+    api._REFUSED_SEEN[7] = (time.monotonic() - api.REFUSED_LOG_SECONDS - 1, 100)
     check(api.refused_line_due(7) == (True, 100), "the next line a minute later says how many were left out")
 
 print("--- A2-04 a sorted history keeps only what it returns ---")
