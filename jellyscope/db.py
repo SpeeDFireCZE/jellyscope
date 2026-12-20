@@ -1080,6 +1080,9 @@ MIGRATIONS: dict[str, dict[str, str]] = {
         # May the seasonal decoration move? "0" = the account switched the
         # animations off on the My account page, NULL = they move. See seasonal.motion().
         "events_motion": "TEXT",
+        # The year whose Year in review the account was offered in the window after signing in (or opened by
+        # itself), "2026"; NULL = not yet - the window comes once a year. See web.base.year_greeting().
+        "year_greeted": "TEXT",
     },
     "users": {
         # A fingerprint of the profile picture from Jellyfin (PrimaryImageTag
@@ -1406,7 +1409,7 @@ TABLES = ("libraries", "users", "items", "item_versions", "item_streams",
           "forgettings", "playback", "detailed_map_tile", "sonarr_event", "sonarr_title", "radarr_event", "radarr_title",
           "lidarr_event", "lidarr_title", "readarr_event", "readarr_title", "seerr_request", "bazarr_event",
           "prowlarr_hour", "prowlarr_grab", "prowlarr_indexer", "prowlarr_sample",
-          "music_artist", "music_album", "music_track", "book")
+          "music_artist", "music_album", "music_track", "book", "webhooks")
 
 
 # The bin of forgotten viewers. On forgetting, rows are **moved** here, so
@@ -1628,6 +1631,8 @@ UNLOGGED_SETTINGS = ("_", "jellyfin_version", "notify_state_", "db_compaction_pe
                      "arr_sonarr_counts", "arr_radarr_counts", "arr_lidarr_counts", "arr_readarr_counts",
                      "arr_bazarr_missing_languages",
                      "seerr_state",
+                     # The webhooks' watcher: the last state seen per source, the day of the summary (webhooks/watch.py).
+                     "webhook_state_", "webhook_summary_sent",
                      # What Jellyscope finds out about Seerr by itself with every sync.
                      "seerr_images", "seerr_web", "seerr_posters_retry",
                      # The state of the music sync (every hour).

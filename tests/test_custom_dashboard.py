@@ -526,8 +526,8 @@ check(all(getattr(cards.BY_KEY.get(k), "area", None) == o for k, o in MORE_AREAS
       "8 more cards are in the registry with the right area")
 # 42 page cards (+ Disks 7. 11. 2026), 2 × 24 *Arr cards (Sonarr, Radarr) and 10 Seerr cards (13. 11. 2026), 20 music cards,
 # 17 books cards (15. 11. 2026), 14 Bazarr and 14 Prowlarr cards (Indexer availability 25. 11. 2026), 23 Lidarr and
-# 23 Readarr cards; Indexer reliability in Sonarr, Radarr, Lidarr and Readarr (25. 11. 2026). Together 211.
-check(len(cards.ALL_CARDS) == 211, f"the builder has 211 cards ({len(cards.ALL_CARDS)})")
+# 23 Readarr cards; Indexer reliability in Sonarr, Radarr, Lidarr and Readarr (25. 11. 2026). The genres of movies and series and of the library (19. 12. 2026). Together 213.
+check(len(cards.ALL_CARDS) == 213, f"the builder has 213 cards ({len(cards.ALL_CARDS)})")
 with TestClient(app) as client:
     client.post("/login", data={"username": "admin", "password": "longpassword"},
                 follow_redirects=False)

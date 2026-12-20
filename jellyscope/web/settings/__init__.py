@@ -28,6 +28,7 @@ uses stays in its file (both ways guarded by tests/test_settings_package.py, che
 * `history` - importing history, tidying data, orphans, forgetting a viewer.
 * `arr` - the *Arr apps (Sonarr, Radarr…): saving, the connection test, synchronisation, deleting data.
 * `seerr` - Seerr (requests): saving, the connection test, synchronisation, deleting data.
+* `webhooks` - webhooks: saving, deleting, the test message.
 
 Tests that substitute a name and expect the effect inside the subpackage use
 substitute() of tests/_package.py (tests/test_settings_package.py, check e).
@@ -49,7 +50,8 @@ from .updates import (
     _schedule_restart,
     _update_page,
 )
-from . import (accounts, arr, connection, history, interface, notifications, page, seerr, tasks, updates)
+from . import (accounts, arr, connection, history, interface, notifications, page, seerr, tasks, updates,
+               webhooks)
 
 # One router for the whole Settings - web/__init__.py attaches it. The order does
 # not matter (no two routes have the same address with the same method).
@@ -64,6 +66,7 @@ router.include_router(updates.router)
 router.include_router(history.router)
 router.include_router(arr.router)
 router.include_router(seerr.router)
+router.include_router(webhooks.router)
 
 __all__ = [
     "JellyfinClient",

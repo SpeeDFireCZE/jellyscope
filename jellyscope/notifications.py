@@ -459,7 +459,7 @@ def _time(text: str) -> datetime | None:
         return None
 
 
-def _collector_state() -> dict[str, Any]:
+def collector_state() -> dict[str, Any]:
     """Does the collector not collect? {"bad", "reason", "values": {minutes, threshold, error}}.
 
     It is a failure when the collector brought nothing for longer than the set
@@ -504,12 +504,12 @@ def _collector_state() -> dict[str, Any]:
 
 
 def _collector_stalled() -> tuple[bool, str]:
-    """Does the collector run, but has brought nothing for long? Returns (failing, reason). See _collector_state()."""
-    state = _collector_state()
+    """Does the collector run, but has brought nothing for long? Returns (failing, reason). See collector_state()."""
+    state = collector_state()
     return state["bad"], state["reason"]
 
 
-def _space_state() -> dict[str, Any]:
+def space_state() -> dict[str, Any]:
     """What the space watch knows: the forecast of the library's growth and the values of the message's variables.
 
     Returns {"growth": stats.space_forecast(90), "threshold": days from the settings,
@@ -534,9 +534,9 @@ def _space_state() -> dict[str, Any]:
     }}
 
 
-def _space_running_out(state: dict[str, Any] | None = None) -> tuple[bool, str]:
+def space_running_out(state: dict[str, Any] | None = None) -> tuple[bool, str]:
     """Is the disk getting full? Only where the application sees the files."""
-    state = state or _space_state()
+    state = state or space_state()
     growth = state["growth"]
     remaining = growth.get("days_left")
     if remaining is None:
@@ -554,9 +554,10 @@ def _space_running_out(state: dict[str, Any] | None = None) -> tuple[bool, str]:
     return True, _ts("at the current rate the space runs out in {days} days").format(days=int(remaining))
 
 
-def _weekly_summary() -> str:
-    """The text of the weekly overview."""
-    from . import formatting, stats
+def summary_values() -> dict[str, Any]:
+    """The numbers of the weekly overview: hours watched, plays, viewers, the three most watched titles and the three
+    most active users. The notification writes them as text (_weekly_summary), a webhook sends them as they are."""
+    from . import stats
 
     # The week since the previous summary - 7 x 24 hours back from now, not the statistics' "last 7 days" (whole
     # calendar days, stats.period_of_days): sent on Monday at nine it would leave out last Monday from nine to
@@ -564,26 +565,30 @@ def _weekly_summary() -> str:
     week = stats.Period(since=(datetime.now(UTC) - timedelta(days=7)).strftime(db.TIME_FORMAT),
                         until=stats.END_OF_TIME, days=7)
     overview_data = stats.overview(week)
-    hours = float(overview_data.get("watched_seconds") or 0) / 3600.0
-    lines = [
-        f"{_ts('Watched')}: {formatting.hours_human(hours)}",
-        f"{_ts('Plays#starts')}: {formatting.number(overview_data.get('plays') or 0)}",
-        f"{_ts('Viewers')}: {formatting.number(overview_data.get('users') or 0)}",
-    ]
+    return {"watched_hours": float(overview_data.get("watched_seconds") or 0) / 3600.0,
+            "plays": int(overview_data.get("plays") or 0), "viewers": int(overview_data.get("users") or 0),
+            "top_titles": [{"title": t["label"], "hours": t["hours"]} for t in stats.top_items(week, limit=3)],
+            "top_users": [{"user": u["label"], "hours": u["hours"]} for u in stats.top_users(week, limit=3)]}
 
-    titles = stats.top_items(week, limit=3)
-    if titles:
+
+def _weekly_summary() -> str:
+    """The text of the weekly overview."""
+    from . import formatting
+
+    values = summary_values()
+    lines = [
+        f"{_ts('Watched')}: {formatting.hours_human(values['watched_hours'])}",
+        f"{_ts('Plays#starts')}: {formatting.number(values['plays'])}",
+        f"{_ts('Viewers')}: {formatting.number(values['viewers'])}",
+    ]
+    if values["top_titles"]:
         lines.append("")
         lines.append(_ts("Most watched titles") + ":")
-        lines += [f"  {t['label']} - {formatting.hours_human(t['hours'])}"
-                  for t in titles]
-
-    people = stats.top_users(week, limit=3)
-    if people:
+        lines += [f"  {t['title']} - {formatting.hours_human(t['hours'])}" for t in values["top_titles"]]
+    if values["top_users"]:
         lines.append("")
         lines.append(_ts("Most active users") + ":")
-        lines += [f"  {u['label']} - {formatting.hours_human(u['hours'])}"
-                  for u in people]
+        lines += [f"  {u['user']} - {formatting.hours_human(u['hours'])}" for u in values["top_users"]]
     return "\n".join(lines)
 
 
@@ -626,8 +631,9 @@ CHANGE_MESSAGES = {"collector": {True: "collector_down", False: "collector_back"
                    "space": {True: "space_low", False: "space_ok"}}
 
 
-def _summary_due(now: datetime) -> bool:
-    """Is it the right day and hour - and was it not sent yet this week?"""
+def summary_due(now: datetime, sent_key: str = "notify_summary_sent") -> bool:
+    """Is it the right day and hour - and was it not sent yet this week? `sent_key` remembers the day it went: the
+    notifications' own, the webhooks theirs (webhooks/watch.py)."""
     weekday = db.get_int_setting("notify_summary_day", 0, 6, 0)     # 0 = Monday
     time_text = db.get_setting("notify_summary_time", "09:00").strip() or "09:00"
     try:
@@ -641,7 +647,7 @@ def _summary_due(now: datetime) -> bool:
         return False
 
     # Once a week, not on every run of the task for the rest of the day.
-    last = db.get_setting("notify_summary_sent", "").strip()
+    last = db.get_setting(sent_key, "").strip()
     return last != now.date().isoformat()
 
 
@@ -654,20 +660,20 @@ async def check(now: datetime | None = None) -> dict[str, Any]:
     outcomes: dict[str, list[str]] = {"sent": [], "failed": []}
 
     if event_enabled("collector"):
-        collector_state = _collector_state()
-        outcome = await _report_change("collector", collector_state["bad"], collector_state["reason"],
-                                       **collector_state["values"])
+        collector_now = collector_state()
+        outcome = await _report_change("collector", collector_now["bad"], collector_now["reason"],
+                                       **collector_now["values"])
         if outcome:
             outcomes[outcome].append("collector")
 
     if event_enabled("space"):
-        space_state = _space_state()
-        failing, reason = _space_running_out(space_state)
-        outcome = await _report_change("space", failing, reason, **space_state["values"])
+        space_now = space_state()
+        failing, reason = space_running_out(space_now)
+        outcome = await _report_change("space", failing, reason, **space_now["values"])
         if outcome:
             outcomes[outcome].append("space")
 
-    if event_enabled("summary") and _summary_due(now):
+    if event_enabled("summary") and summary_due(now):
         subject, _text = message_text("summary")
         # Marked as sent only once a channel took it - otherwise a later run that day tries again.
         if _delivered(await send(subject, _weekly_summary())):

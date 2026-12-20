@@ -303,10 +303,17 @@ async def _fetch(full: bool | None) -> dict[str, Any]:
         now = datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S.%f")
         # The keys of the result are shown in Settings > Tasks and stored with the task log.
         result: dict[str, Any] = {"library_count": len(libraries), "full": full, "item_count": 0, "new_count": 0}
+        known = {r["id"] for r in await asyncio.to_thread(db.query_all, "SELECT id FROM book")}
         for library in libraries:
             read, new = await _walk(client, _text(library.get("ItemId")), full, now)
             result["item_count"] += read
             result["new_count"] += new
+        # The webhooks: the books added to a library we knew (the first sync of an empty one is no news).
+        if known and result["new_count"]:
+            from ..webhooks import sources as webhook_sources     # here: the package loads nothing else
+
+            seen = await asyncio.to_thread(db.query_all, "SELECT id FROM book WHERE synced_at = ?", (now,))
+            await asyncio.to_thread(webhook_sources.books_added, [r["id"] for r in seen if r["id"] not in known])
     # Work over whole tables (and the whole history) in a thread: the task runs in the server's main
     # loop and the web and the collector would stand still meanwhile.
     result["missing"] = gone

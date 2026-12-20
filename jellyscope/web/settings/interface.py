@@ -17,6 +17,7 @@ from ..base import (
     SELF_REFRESH_KEY,
     SKINS,
     TABLE_LIMITS,
+    YEAR_REVIEW_KEY,
     ZOOM_MODES,
     _clamp,
     _flash,
@@ -51,6 +52,7 @@ def settings_interface(request: Request,
                        ui_dashboard: str = Form("0"),
                        dashboard_name: str = Form(""),
                        ui_events: str = Form("1"),
+                       ui_year_review: str = Form("1"),
                        ui_self_refresh: str = Form("1"),
                        ui_default_page: str = Form(""),
                        account: dict[str, Any] = Depends(require_admin)):
@@ -102,6 +104,8 @@ def settings_interface(request: Request,
     # Seasonal decoration: only an explicit "0" switches it off. A form without the field
     # (another card, an older page) leaves it on - the default is on.
     db.set_setting("ui_events", "0" if ui_events == "0" else "1")
+    # The Year in review: the same - only an explicit "0" switches it off, the default is on.
+    db.set_setting(YEAR_REVIEW_KEY, "0" if ui_year_review == "0" else "1")
     # Cards that refresh by themselves: the same - only an explicit "0" switches them off.
     db.set_setting(SELF_REFRESH_KEY, "0" if ui_self_refresh == "0" else "1")
     # The dashboard for everyone has a name that goes into the menu. It is checked whenever

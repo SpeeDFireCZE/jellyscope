@@ -228,6 +228,10 @@ def finish_task_log(
             """,
             (db.utcnow(), status, total, ok, failed, template[:500], values, scan_id),
         )
+    if status == "error":
+        from ..webhooks import sources as webhook_sources
+
+        webhook_sources.task_failed(scan_id, i18n.stored_text(template, values, "en"))
 
 
 # How many records of one kind of task we keep.

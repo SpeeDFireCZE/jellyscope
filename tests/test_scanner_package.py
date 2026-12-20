@@ -68,6 +68,7 @@ WITH_EXAMPLES = {Path(__file__).name, "test_scanner_package.py", "test_importers
 # Which top-level name lives in which submodule. A new name of the package adds itself here.
 SUBMODULES: dict[str, list[str]] = {
     "item_types": ["MANAGED_TYPES", "WRAPPER_TYPES", "NOT_YET_CLASSIFIED", "WRITTEN_TYPES", "is_wrapper"],
+    "series_genres": ["BATCH", "_genres", "library_series_genres", "_stored_genres", "fill_series_genres"],
     "task_state": ["_scan_lock", "is_scan_running", "task_lock", "_stop_requested", "request_stop",
                    "stop_requested", "_progress", "progress", "_start_progress", "_add_progress", "_clear_progress",
                    "_clear_stop", "start_task_log", "versions", "library_version", "tasks_version",
@@ -108,7 +109,7 @@ FILES = list(SUBMODULES)
 # State that is rewritten (a bool): the door would hold only a copy from the time of the import.
 NOT_IN_DOOR = {"_stop_requested"}
 # The leaves of the graph: these submodules reach nothing else in the package.
-LEAVES = {"item_types", "task_state", "free_space", "merging", "stream_languages", "copies"}
+LEAVES = {"item_types", "task_state", "free_space", "merging", "stream_languages", "copies", "series_genres"}
 
 
 def defined(tree: ast.Module) -> set[str]:

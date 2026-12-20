@@ -12,9 +12,18 @@ restart.
 
 ## Unreleased
 
+### ✨ Features
+
+- Add webhooks: send events to automations such as Flowyard, with a Bearer token and a signed body
+- Show the quality, languages and indexer of each download in the *Arr Downloading card
+- Add the Year in review, a story of each viewer's year from 15 to 31 December
+- Add genre cards for movies and series; episodes take their series' genres
+- Install Jellyscope as an app on a phone (web manifest)
+
 ### 🔧 Changes
 
 - Update FastAPI to 0.168.0, uvicorn to 0.56.0, psycopg to 3.3.10 and four more
+- Name a hidden viewer hidden-N instead of skryto-N in the API and links; old ids still work for now
 
 ### 🌍 Translations
 

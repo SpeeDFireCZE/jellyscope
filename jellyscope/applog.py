@@ -260,6 +260,8 @@ ERROR_VALUES: dict[str, tuple[int, ...]] = {
     'backup %s could not be deleted: %s': (1,),
     'backup %s skipped by the pruning, its time cannot be read: %s': (1,),
     'books sync failed: %s': (0,),
+    'the genres of %s series could not be read: %s': (1,),
+    'the genres of the series in library %s could not be read: %s': (1,),
     'collector: %s': (0,),
     'demo: the downloaded data of %s could not be deleted: %s': (1,),
     'could not download poster %s from Seerr: %s': (1,),
@@ -712,6 +714,10 @@ def _secrets() -> list[str]:
         # notifications.without_secrets()) and the keys of the *Arr apps and of Seerr. The one list
         # of db, not one of its own here: a new app's key would otherwise show in the listing whole.
         values += [db.get_setting(key, "") for key in db.SECRET_SETTINGS]
+        # The tokens of the webhooks (a table, not settings).
+        from .webhooks import store as webhook_store
+
+        values += webhook_store.tokens()
     except Exception:  # noqa: BLE001
         # An unreachable database must not prevent showing the log - exactly
         # that is where it will most likely say why it cannot be reached.

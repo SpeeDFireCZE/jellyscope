@@ -212,9 +212,9 @@ with db.connect() as conn:
 db.forget_settings()
 s = sign_in("reader").get("/seerr?days=365").text
 check("Kdo žádá" in s and not any(j in s for j in NAMES), "the card is there, anonymising hid the names")
-# A review finding: a requester who is not a Jellyscope viewer got the link /users/skryto-? with anonymising
+# A review finding: a requester who is not a Jellyscope viewer got the link /users/hidden-? with anonymising
 # (anonymising took the request's id for a viewer's id). A link that leads nowhere is worse than none.
-check('href="/users/skryto-?' not in s, "anonymising does not make a dead link to a viewer who is not there")
+check('href="/users/hidden-?' not in s, "anonymising does not make a dead link to a viewer who is not there")
 
 print()
 print("--- E) the cache ---")

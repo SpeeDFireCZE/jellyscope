@@ -283,6 +283,23 @@ full_sync(VIDEO_FOLDERS)
 check(live("lib-films-b") == 4, "back in Jellyfin: its films are back too")
 
 print()
+print("--- webhooks: titles the full sync adds (review M11) ---")
+from jellyscope.webhooks import delivery as webhook_delivery  # noqa: E402
+
+added_events: list[dict] = []
+webhook_delivery.emit = lambda event, data: added_events.append(data) if event == "library.added" else None
+FILMS["lib-films-a"].append("film-a-new")
+full_sync(VIDEO_FOLDERS)
+check(len(added_events) == 1 and added_events[0]["count"] == 1 and added_events[0]["items"][0]["name"] == "film-a-new",
+      f"a title new to a known library: library.added from the full sync ({added_events})")
+added_events.clear()
+FILMS["lib-films-c"] = ["film-c-0", "film-c-1"]
+full_sync(VIDEO_FOLDERS + [{**VIDEO_FOLDERS[0], "ItemId": "lib-films-c", "Name": "Films C"}])
+check(added_events == [], f"the first sync of a new library is no news ({added_events})")
+full_sync(VIDEO_FOLDERS + [{**VIDEO_FOLDERS[0], "ItemId": "lib-films-c", "Name": "Films C"}])
+check(added_events == [], "the same titles again: nothing")
+
+print()
 print("--- demo data ---")
 check(any(kind == "music" for _id, _name, kind in demodata.LIBRARIES), "the demo has a music library")
 

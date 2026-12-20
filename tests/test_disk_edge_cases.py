@@ -112,7 +112,7 @@ first = stats.runs_out_first(90)
 check(first is None or first["days_left"] is None, f"no forecast \"runs out in 0 days\" ({first})")
 db.set_setting("notify_misto_dnu", "100")
 db.forget_settings()
-check(not notifications._space_running_out()[0], f"and no alarm ({notifications._space_running_out()})")
+check(not notifications.space_running_out()[0], f"and no alarm ({notifications.space_running_out()})")
 check(not scanner.disk_state()["suspicions"], "unknown numbers are no suspicion of the same disk")
 check(scanner.set_capacity("dev-a", "manual", TB) == "" and rows()["dev-a"]["free"] == TB - 30 * GB,
       "a manual capacity holds even when Jellyfin does not know the space")

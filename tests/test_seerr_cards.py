@@ -127,7 +127,7 @@ check({k.key for k in cards_seerr.CARDS if k.area == "seerr_who"} == {"seerr_who
       and all(k.area in ("seerr", "seerr_who") and k.group == "Seerr" for k in cards_seerr.CARDS),
       "the Seerr area, Kdo žádá under an area of its own; the Seerr group")
 check({k.key for k in cards_seerr.CARDS if not k.uses_period} == {"seerr_pending"}, "only the live card without a period")
-check(all(k in cards.ALL_CARDS for k in cards_seerr.CARDS) and len(cards.ALL_CARDS) == 211, f"they are in the registry; there are 211 cards ({len(cards.ALL_CARDS)})")
+check(all(k in cards.ALL_CARDS for k in cards_seerr.CARDS) and len(cards.ALL_CARDS) == 213, f"they are in the registry; there are 213 cards ({len(cards.ALL_CARDS)})")
 WIDTHS = {"pending": "full", "latest": "full", "numbers": "full", "by_day": "full", "when": "half", "states": "half",
           "who": "half", "speed": "half", "watching": "full", "nobody": "full"}
 CARD_NAMES = {"pending": "Čeká na vyřízení", "latest": "Poslední žádosti", "numbers": "Čísla žádostí",
@@ -260,7 +260,7 @@ check("Janička Testová" in card_html(admin.get("/dashboard?days=365").text, "s
 reader_rights([*DEFAULTS, "seerr_who", "users"], anonymise=True)
 s_anonymous = reader.get("/seerr?days=365").text
 check("<!-- card: seerr_who -->" in s_anonymous and not any(j in s_anonymous for j in ("Janička Testová", "Petr Žadatel", ">eva<"))
-      and 'href="/users/skryto-?' not in s_anonymous, "with the right and anonymising: the card is there, the names hidden, no dead link")
+      and 'href="/users/hidden-?' not in s_anonymous, "with the right and anonymising: the card is there, the names hidden, no dead link")
 reader_rights(None)
 
 print()

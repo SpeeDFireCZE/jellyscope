@@ -2019,6 +2019,9 @@ details.paths pre {
 .field { margin-bottom: 16px; max-width: 560px; }
 .field label { display: block; font-weight: 600; font-size: 13.5px; margin-bottom: 4px; }
 .field .hint { color: var(--text-muted); font-size: 12.5px; margin: 4px 0 0; }
+/* Settings -> Webhooks: the events of one area. Without it the browser draws its own grooved frame. */
+.webhook-events { border: 1px solid var(--border); border-radius: var(--radius); padding: 8px 14px 4px; margin: 0 0 12px; max-width: 560px; }
+.webhook-events legend { padding: 0 6px; font-weight: 600; font-size: 13.5px; }
 
 input[type="text"], input[type="number"], input[type="password"], input[type="search"],
 select, textarea {
@@ -4304,4 +4307,595 @@ table.forget-table form { display: inline; }
     clip: rect(0, 0, 0, 0);
     white-space: nowrap;
     border: 0;
+}
+
+/* ------------------------------------------------------------------ */
+/* Year in review (templates/year.html, static/js/year.js): your year */
+/* as a film. Each slide is one colour field (.year-theme-*), enters  */
+/* its own way (.year-in-*) and carries one prop that belongs to what */
+/* it says. Without JavaScript the slides are colour cards one under  */
+/* another; .year-story-on (the script) makes them a full-screen      */
+/* story. Reduced motion stops every movement at the end.             */
+/* ------------------------------------------------------------------ */
+.year-page,
+.year-greeting {
+    /* A narrow, heavy face like a film poster's - from the system: Roboto Condensed on Android, Avenir Next
+       Condensed on Apple, Bahnschrift on Windows, the narrow Arial or Liberation elsewhere. */
+    --y-display: "Roboto Condensed", "sans-serif-condensed", "Avenir Next Condensed", "Bahnschrift Condensed",
+                 "Arial Narrow", "Liberation Sans Narrow", "Helvetica Neue", sans-serif;
+    --y-serif: "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, "DejaVu Serif", serif;
+    --y-pop: cubic-bezier(0.2, 1.5, 0.4, 1);
+    --y-out: cubic-bezier(0.16, 1, 0.3, 1);
+}
+.year-page { margin: 0; min-height: 100vh; background: #1b0b2e; color: #ffffff; }
+
+/* The window inviting to the Year in review (templates/_year_greeting.html) on the app's pages: the Year's Start
+   ticket - the cream part with the invitation, the gold stub with the year, notched on both sides, a little askew. */
+.year-greeting {
+    width: min(460px, calc(100vw - 32px)); padding: 0; border: 0; background: none; overflow: visible;
+    color: #2b1a00;
+}
+.year-greeting::backdrop { background: rgb(20 6 40 / 72%); }
+.year-greeting[open] { animation: year-greeting-in 0.55s var(--y-pop) both; }
+@keyframes year-greeting-in { from { opacity: 0; transform: translateY(48px) scale(0.92); } }
+.year-greeting-ticket {
+    display: flex; align-items: stretch; transform: rotate(-2deg);
+    filter: drop-shadow(0 18px 30px rgb(0 0 0 / 45%));
+}
+.year-greeting-main {
+    flex: 1; display: grid; gap: 10px; padding: 22px 20px 20px 32px; border-radius: 12px 0 0 12px;
+    background: #fff3e0;
+    -webkit-mask: radial-gradient(circle at 0 50%, transparent 14px, #000 15px);
+    mask: radial-gradient(circle at 0 50%, transparent 14px, #000 15px);
+}
+.year-greeting-main h2 {
+    margin: 0; font: 800 clamp(1.55rem, 6vw, 2.05rem)/1.02 var(--y-display); font-stretch: condensed;
+    overflow-wrap: anywhere;
+}
+.year-greeting-main p { margin: 0; color: #5c4318; font: 500 0.95rem/1.35 system-ui, sans-serif; }
+.year-greeting-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 16px; margin-top: 4px; }
+.year-greeting-open {
+    display: inline-flex; align-items: center; min-height: 44px; padding: 0 24px; border-radius: 999px;
+    background: #2b1a00; color: #fff3e0; font: 700 1rem/1 system-ui, sans-serif; text-decoration: none;
+}
+.year-greeting-open:hover { background: #4a3000; }
+.year-greeting-close {
+    min-height: 44px; padding: 0 4px; border: 0; background: none; color: #5c4318; cursor: pointer;
+    font: 600 0.95rem/1 system-ui, sans-serif; text-decoration: underline; text-underline-offset: 3px;
+}
+.year-greeting-open:focus-visible,
+.year-greeting-close:focus-visible { outline: 3px solid #2b1a00; outline-offset: 3px; }
+.year-greeting-stub {
+    display: grid; place-items: center; width: 72px; border-left: 3px dashed rgb(43 26 0 / 45%);
+    border-radius: 0 12px 12px 0; background: #ffc531; writing-mode: vertical-rl;
+    font: 800 1.7rem/1 var(--y-display); letter-spacing: 0.06em;
+    -webkit-mask: radial-gradient(circle at 100% 50%, transparent 14px, #000 15px);
+    mask: radial-gradient(circle at 100% 50%, transparent 14px, #000 15px);
+}
+@media (prefers-reduced-motion: reduce) {
+    .year-greeting[open] { animation: none; }
+}
+
+/* The colour fields. --y-fg is the text, --y-soft the second text (both at least 4.5 : 1 on --y-bg), --y-accent
+   and --y-accent2 colour the props. */
+.year-theme-violet { --y-bg: #5b1fd1; --y-fg: #ffffff; --y-soft: #e9e0ff; --y-accent: #ff5ca8; --y-accent2: #ffc531; }
+.year-theme-gold   { --y-bg: #ffc531; --y-fg: #2b1a00; --y-soft: #4a3000; --y-accent: #c8102e; --y-accent2: #5b1fd1; }
+.year-theme-blue   { --y-bg: #1240ff; --y-fg: #ffffff; --y-soft: #dce4ff; --y-accent: #19d3c5; --y-accent2: #ffc531; }
+.year-theme-ink    { --y-bg: #1b0b2e; --y-fg: #ffffff; --y-soft: #d9cdea; --y-accent: #ffc531; --y-accent2: #ff5ca8; }
+.year-theme-pink   { --y-bg: #ff5ca8; --y-fg: #2a0418; --y-soft: #4d0a2e; --y-accent: #5b1fd1; --y-accent2: #fff3e0; }
+.year-theme-red    { --y-bg: #c8102e; --y-fg: #fff3e0; --y-soft: #ffe2d6; --y-accent: #ffc531; --y-accent2: #1b0b2e; }
+.year-theme-cyan   { --y-bg: #19d3c5; --y-fg: #04211f; --y-soft: #0a3b37; --y-accent: #1240ff; --y-accent2: #fff3e0; }
+.year-theme-cream  { --y-bg: #fff3e0; --y-fg: #2b1a00; --y-soft: #5c4318; --y-accent: #c8102e; --y-accent2: #19d3c5; }
+
+.year-story { max-width: 640px; margin: 0 auto; padding: 16px; }
+.year-slide {
+    position: relative; overflow: hidden; isolation: isolate;
+    margin: 0 0 16px; padding: 44px 28px; border-radius: 28px; min-height: 72vh;
+    display: flex; flex-direction: column; justify-content: center; gap: 12px;
+    background: var(--y-bg); color: var(--y-fg);
+}
+.year-slide h2 { margin: 0; font: 600 1.15rem/1.3 system-ui, sans-serif; color: var(--y-soft); }
+.year-big {
+    margin: 0; font-family: var(--y-display); font-weight: 800; font-stretch: condensed;
+    font-size: clamp(3.4rem, 19vw, 9rem); line-height: 0.9; letter-spacing: -0.02em; overflow-wrap: anywhere;
+}
+.year-big-text { font-size: clamp(2.2rem, 11vw, 4.6rem); line-height: 0.95; }
+.year-line { margin: 0; font-size: 1.15rem; line-height: 1.35; overflow-wrap: anywhere; }
+.year-strong { font-weight: 700; }
+.year-quip { margin: 8px 0 0; max-width: 30ch; font-size: 1.25rem; line-height: 1.3; font-style: italic; color: var(--y-soft); }
+.year-note { margin: 2px 0 0; font-size: 0.9rem; color: var(--y-soft); }
+.year-label { margin: 10px 0 0; font-size: 0.95rem; color: var(--y-soft); }
+.year-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.year-list-name { font-family: var(--y-display); font-weight: 800; font-size: 1.5rem; overflow-wrap: anywhere; }
+
+/* The intro: the film leader counts 3-2-1 (story mode only), then the year lands. */
+.year-intro-label { margin: 0; font-size: 1.15rem; color: var(--y-soft); }
+.year-title,
+.year-next {
+    margin: 0; font-family: var(--y-display); font-weight: 800; font-stretch: condensed;
+    font-size: clamp(6rem, 42vw, 15rem); line-height: 0.82; letter-spacing: -0.04em;
+    color: var(--y-accent2); text-shadow: 0.045em 0.045em 0 var(--y-accent);
+}
+.year-intro-name {
+    margin: 0; font-family: var(--y-display); font-weight: 700; font-size: clamp(1.8rem, 9vw, 3.2rem); line-height: 1;
+    overflow-wrap: anywhere;
+}
+.year-leader { display: none; }
+
+/* The toast to the next year: fireworks over the coming year, as big as the intro's year and in its colours. */
+.year-next { color: var(--y-accent); text-shadow: 0.045em 0.045em 0 var(--y-accent2); }
+.year-fireworks { position: relative; align-self: stretch; height: clamp(90px, 22vh, 160px); }
+.year-fireworks span {
+    position: absolute; top: 12%; left: 6%; width: clamp(70px, 20vw, 120px); aspect-ratio: 1; border-radius: 50%;
+    background: repeating-conic-gradient(var(--y-accent) 0deg 5deg, transparent 5deg 30deg);
+    -webkit-mask: radial-gradient(circle, transparent 30%, #000 32% 62%, transparent 64%);
+    mask: radial-gradient(circle, transparent 30%, #000 32% 62%, transparent 64%);
+}
+.year-fireworks span:nth-child(2) {
+    top: 0; left: 42%; width: clamp(54px, 15vw, 92px);
+    background: repeating-conic-gradient(var(--y-accent2) 0deg 5deg, transparent 5deg 24deg);
+}
+.year-fireworks span:nth-child(3) {
+    top: 30%; left: auto; right: 8%; background: repeating-conic-gradient(#6ee7ff 0deg 5deg, transparent 5deg 36deg);
+}
+.year-story-on .is-active .year-fireworks span { animation: year-firework 2.4s var(--y-out) 0.3s infinite both; }
+.year-story-on .is-active .year-fireworks span:nth-child(2) { animation-delay: 0.9s; }
+.year-story-on .is-active .year-fireworks span:nth-child(3) { animation-delay: 1.5s; }
+@keyframes year-firework {
+    0% { opacity: 0; transform: scale(0.15); } 18% { opacity: 1; }
+    70% { opacity: 1; transform: scale(1) rotate(12deg); } 100% { opacity: 0; transform: scale(1.12) rotate(14deg); }
+}
+.year-story-on .is-active .year-next { animation: year-punch 0.8s var(--y-pop) 0.45s both; }
+
+/* Hours: a red marquee frame with bulbs around the field. */
+.year-marquee {
+    position: absolute; inset: 8px; z-index: -1; padding: 28px; border-radius: 26px; pointer-events: none;
+    background: radial-gradient(circle, #fff6d8 0 6px, rgba(255, 246, 216, 0.45) 7px, transparent 9px) 0 0 / 28px 28px round,
+                var(--y-accent);
+    -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+    -webkit-mask-composite: xor;
+    mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
+}
+
+/* Plays: the field between two strips of film. */
+.year-filmstrip::before, .year-filmstrip::after {
+    content: ""; position: absolute; top: 0; bottom: 0; z-index: -1; width: 34px; background: #0a2399;
+    -webkit-mask: linear-gradient(#000 0 0),
+                  repeating-linear-gradient(to bottom, transparent 0 8px, #000 8px 22px) center / 14px 100% no-repeat;
+    -webkit-mask-composite: xor;
+    mask: linear-gradient(#000 0 0),
+          repeating-linear-gradient(to bottom, transparent 0 8px, #000 8px 22px) center / 14px 100% no-repeat;
+    mask-composite: exclude;
+}
+.year-filmstrip::before { left: 0; }
+.year-filmstrip::after { right: 0; }
+.year-slide:has(.year-filmstrip) { padding-left: 58px; padding-right: 58px; }
+.year-slide:has(.year-marquee) { padding-left: 62px; padding-right: 62px; }
+
+/* The top five: the first poster big, the other four in a row; the rank is a sequence, so it is numbered. */
+.year-top { list-style: none; margin: 6px 0 0; padding: 0; display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px;
+    counter-reset: year-rank; max-width: min(100%, 62vh); }     /* a low window: smaller posters, not cut off */
+.year-top-item { counter-increment: year-rank; display: grid; gap: 6px; align-content: start; min-width: 0; }
+.year-top-item:first-child { grid-column: 1 / -1; grid-template-columns: minmax(110px, 40%) 1fr; align-items: end; gap: 16px; }
+.year-poster {
+    position: relative; display: block; aspect-ratio: 2 / 3; overflow: hidden; border-radius: 10px;
+    background: var(--y-accent2); box-shadow: 0 12px 28px rgba(0, 0, 0, 0.45);
+}
+.year-poster::before {
+    content: attr(data-initial); position: absolute; inset: 0; display: grid; place-items: center;
+    font-family: var(--y-display); font-weight: 800; font-size: 2.6rem; color: var(--y-bg);
+}
+.year-poster::after {
+    content: counter(year-rank); position: absolute; left: 6px; bottom: 0; z-index: 1;
+    font-family: var(--y-display); font-weight: 800; font-size: 2.2rem; line-height: 1.1; color: #ffffff;
+    -webkit-text-stroke: 2px var(--y-bg); paint-order: stroke fill;
+}
+.year-poster img { position: relative; display: block; width: 100%; height: 100%; object-fit: cover; }
+.year-top-item:first-child .year-poster::before { font-size: 5rem; }
+.year-top-item:first-child .year-poster::after { font-size: 4.2rem; }
+.year-top-name {
+    display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden;
+    font-family: var(--y-display); font-weight: 700; font-size: 1.05rem; line-height: 1.1;
+    overflow-wrap: break-word; hyphens: auto;
+}
+.year-top-item:first-child .year-top-name { font-weight: 800; font-size: clamp(1.8rem, 8vw, 3rem); line-height: 0.95; }
+.year-top-hours { font-size: 0.85rem; color: var(--y-soft); }
+.year-top-item:first-child .year-top-hours { font-size: 1.1rem; }
+
+/* Genres: bars as long as the share. */
+.year-bars { list-style: none; margin: 6px 0 0; padding: 0; display: grid; gap: 16px; }
+.year-bar-row { display: grid; grid-template-columns: 1fr auto; gap: 4px 12px; align-items: end; }
+.year-bar-name { font-family: var(--y-display); font-weight: 800; font-size: clamp(1.7rem, 8vw, 2.6rem); line-height: 1;
+    overflow-wrap: anywhere; }
+.year-bar-value { font-weight: 700; font-size: 1.15rem; }
+.year-bar-track { grid-column: 1 / -1; height: 16px; overflow: hidden; border-radius: 8px; background: rgba(42, 4, 24, 0.16); }
+.year-bar-fill { display: block; width: calc(var(--p) * 1%); height: 100%; border-radius: inherit; background: var(--y-accent);
+    transform-origin: left center; }
+
+/* The binge: one film frame per episode (twelve at most). */
+.year-frames { display: flex; flex-wrap: wrap; gap: 8px; margin: 4px 0; }
+.year-frame { width: 30px; height: 40px; border-radius: 5px; background: var(--y-fg);
+    box-shadow: inset 0 0 0 5px var(--y-accent), inset 0 0 0 8px var(--y-fg); }
+
+/* When: a clock face, the hour hand on the strongest hour (19:00 at the seven), the minute hand on the twelve. */
+.year-dial { position: relative; width: 176px; aspect-ratio: 1; margin: 0 0 4px; border: 8px solid var(--y-soft); border-radius: 50%; }
+.year-dial::before {
+    content: ""; position: absolute; inset: 6px; border-radius: 50%;
+    background: repeating-conic-gradient(from -1.5deg, var(--y-soft) 0 3deg, transparent 3deg 30deg);
+    -webkit-mask: radial-gradient(closest-side, transparent 78%, #000 79%);
+    mask: radial-gradient(closest-side, transparent 78%, #000 79%);
+}
+.year-dial::after {
+    content: ""; position: absolute; top: 50%; left: 50%; width: 18px; aspect-ratio: 1; border-radius: 50%;
+    background: var(--y-accent); transform: translate(-50%, -50%);
+}
+.year-dial-number {
+    position: absolute; font-family: var(--y-display); font-weight: 800; font-size: 1.15rem; line-height: 1; color: var(--y-fg);
+}
+.year-dial-12 { top: 26px; left: 50%; transform: translateX(-50%); }
+.year-dial-3 { top: 50%; right: 28px; transform: translateY(-50%); }
+.year-dial-6 { bottom: 26px; left: 50%; transform: translateX(-50%); }
+.year-dial-9 { top: 50%; left: 28px; transform: translateY(-50%); }
+.year-dial-minute {
+    position: absolute; top: 50%; left: 50%; width: 4px; height: 26%; border-radius: 2px; background: var(--y-soft);
+    transform-origin: 50% 0; transform: translateX(-50%) rotate(180deg);
+}
+.year-dial-hand {
+    position: absolute; top: 50%; left: 50%; width: 9px; height: 20%; border-radius: 5px; background: var(--y-accent);
+    transform-origin: 50% 0; transform: translateX(-50%) rotate(calc(var(--hour12) * 30deg + 180deg));
+}
+
+/* The first and the last: two tickets. */
+.year-tickets { display: grid; gap: 16px; margin: 6px 0 0; }
+.year-ticket {
+    position: relative; padding: 18px 26px; border-radius: 8px; background: #fff3e0; color: #2b1a00;
+    -webkit-mask: radial-gradient(circle at 0 50%, transparent 13px, #000 14px) left / 51% 100% no-repeat,
+                  radial-gradient(circle at 100% 50%, transparent 13px, #000 14px) right / 51% 100% no-repeat;
+    mask: radial-gradient(circle at 0 50%, transparent 13px, #000 14px) left / 51% 100% no-repeat,
+          radial-gradient(circle at 100% 50%, transparent 13px, #000 14px) right / 51% 100% no-repeat;
+}
+.year-ticket-first { transform: rotate(-2deg); }
+.year-ticket-last { transform: rotate(1.5deg); background: #ffc531; }
+.year-ticket-label { margin: 0; font-size: 0.9rem; color: #4a3000; }
+.year-ticket-title { margin: 2px 0; font-family: var(--y-display); font-weight: 800; font-size: clamp(1.6rem, 7.5vw, 2.6rem);
+    line-height: 1; overflow-wrap: anywhere; }
+.year-ticket-date { margin: 0; font-weight: 700; }
+
+/* The device: a glowing screen on a stand. */
+.year-screen {
+    position: relative; margin: 4px 0 30px; padding: 22px 20px; border: 6px solid var(--y-soft); border-radius: 18px;
+    box-shadow: 0 0 46px rgba(25, 211, 197, 0.5), inset 0 0 34px rgba(25, 211, 197, 0.35);
+}
+.year-screen::after {
+    content: ""; position: absolute; left: 50%; bottom: -26px; width: 30%; height: 14px; transform: translateX(-50%);
+    border-radius: 0 0 8px 8px; background: var(--y-soft);
+}
+
+/* You and the others: a medal for the top five, a share for the rest. */
+.year-medal { position: relative; width: 132px; height: 186px; transform-origin: 50% 0; }
+.year-medal-ribbon {
+    position: absolute; top: 0; left: 50%; width: 70px; height: 92px; transform: translateX(-50%);
+    background: linear-gradient(90deg, var(--y-accent) 0 33%, var(--y-accent2) 33% 66%, var(--y-accent) 66%);
+    clip-path: polygon(0 0, 100% 0, 100% 100%, 50% 80%, 0 100%);
+}
+.year-medal-disc {
+    position: absolute; bottom: 0; left: 50%; width: 120px; aspect-ratio: 1; transform: translateX(-50%);
+    display: grid; place-items: center; border-radius: 50%;
+    font-family: var(--y-display); font-weight: 800; font-size: 4rem;
+    box-shadow: inset 0 0 0 8px rgba(255, 255, 255, 0.35), 0 10px 24px rgba(43, 26, 0, 0.35);
+}
+.year-medal-1 .year-medal-disc { background: radial-gradient(circle at 35% 30%, #fff6d0, #e8a400 60%, #a86f00); color: #3b2600; }
+.year-medal-2 .year-medal-disc { background: radial-gradient(circle at 35% 30%, #ffffff, #c9ced8 60%, #8b93a3); color: #22262e; }
+.year-medal-3 .year-medal-disc { background: radial-gradient(circle at 35% 30%, #ffe3cc, #cd7f32 60%, #8a4f1a); color: #2b1400; }
+.year-medal-4 .year-medal-disc { background: radial-gradient(circle at 35% 30%, #e9e0ff, #7a4ae0 60%, #3d1690); color: #ffffff; }
+@property --year-fill { syntax: "<number>"; inherits: false; initial-value: 0; }
+.year-share-ring { position: relative; width: 168px; aspect-ratio: 1; display: grid; place-items: center; }
+.year-share-ring::before {
+    content: ""; position: absolute; inset: 0; border-radius: 50%; --year-fill: var(--share);
+    background: conic-gradient(var(--y-accent) calc(var(--year-fill) * 1%), rgba(43, 26, 0, 0.15) 0);
+    -webkit-mask: radial-gradient(circle, transparent 56%, #000 57%);
+    mask: radial-gradient(circle, transparent 56%, #000 57%);
+}
+.year-share-ring span { font-family: var(--y-display); font-weight: 800; font-size: 2.6rem; }
+
+/* Compared with last year: an arrow. */
+.year-arrow { width: 84px; height: 104px; background: var(--y-accent);
+    clip-path: polygon(50% 0, 100% 45%, 68% 45%, 68% 100%, 32% 100%, 32% 45%, 0 45%); }
+.year-arrow-up { transform: none; }
+.year-arrow-down { transform: rotate(180deg); }
+.year-arrow-flat { transform: rotate(90deg); }
+
+/* Music: an equalizer. */
+.year-eq { display: flex; align-items: flex-end; gap: 7px; height: 96px; margin: 0 0 4px; }
+.year-eq span { width: 16px; height: 35%; border-radius: 5px 5px 0 0; background: var(--y-accent); }
+.year-eq span:nth-child(2) { height: 70%; }
+.year-eq span:nth-child(3) { height: 50%; }
+.year-eq span:nth-child(4) { height: 85%; }
+.year-eq span:nth-child(5) { height: 25%; }
+
+/* Books: the title as a book's, in a serif. */
+.year-book { margin: 0; font-family: var(--y-serif); font-style: italic; font-size: clamp(1.9rem, 8.5vw, 3.2rem); line-height: 1.1;
+    overflow-wrap: anywhere; }
+
+/* The summary: a poster with its credits. */
+.year-summary { display: grid; gap: 0; margin: 4px 0 0; }
+.year-summary div { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; padding: 8px 0;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.28); }
+.year-summary dt { color: var(--y-soft); }
+.year-summary dd { margin: 0; font-family: var(--y-display); font-weight: 800; font-size: 1.5rem; text-align: right;
+    overflow-wrap: anywhere; }
+.year-summary-titles { list-style: none; margin: 10px 0 0; padding: 0; display: grid; gap: 4px; counter-reset: year-credit; }
+.year-summary-titles li { counter-increment: year-credit; font-family: var(--y-display); font-weight: 700; font-size: 1.35rem;
+    overflow-wrap: anywhere; }
+.year-summary-titles li::before { content: counter(year-credit) ". "; color: var(--y-accent2); }
+.year-summary-movies, .year-summary-series { margin-bottom: 6px; }
+.year-poster-canvas {
+    display: block; align-self: center; width: auto; max-width: 100%; height: auto; max-height: calc(100dvh - 280px);
+    aspect-ratio: 9 / 16; border-radius: 18px; box-shadow: 0 18px 50px rgba(20, 6, 40, 0.55);
+}
+.year-has-poster { justify-content: center; align-items: center; }
+.year-has-poster .year-summary-text {
+    position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap;
+}
+.year-actions { margin: 16px 0 0; display: flex; flex-wrap: wrap; justify-content: center; gap: 10px;
+    width: min(100%, 640px); }
+.year-action {
+    display: inline-flex; flex: 1 1 240px; justify-content: center; align-items: center; gap: 10px; min-height: 52px;
+    padding: 0 22px; border-radius: 999px;
+    font: 700 1.05rem/1 system-ui, sans-serif; cursor: pointer; border: 2px solid transparent;
+    transition: transform 0.15s ease, background-color 0.15s ease;
+}
+.year-action svg { width: 22px; height: 22px; flex: none; }
+.year-action:active { transform: scale(0.96); }
+.year-action:focus-visible { outline: 3px solid #ffffff; outline-offset: 3px; }
+.year-save { background: #ffc531; color: #2b1a00; }
+.year-share { background: rgba(255, 255, 255, 0.14); border-color: #ffffff; color: #ffffff; }
+/* Start, as a cinema ticket: the intro waits for it - a browser lets a page play sound only after a tap. The main
+   part and the stub are notched each on its own, so the stub can tear off and fall at Start. */
+.year-start {
+    align-self: flex-start; margin: 26px 0 0; padding: 0; border: 0; background: none; color: #2b1a00; cursor: pointer;
+    transform: rotate(-3deg); filter: drop-shadow(0 12px 20px rgba(20, 6, 40, 0.45));
+}
+.year-start-ticket { display: flex; align-items: stretch; min-height: 86px; }
+.year-start-main {
+    display: grid; align-content: center; gap: 4px; padding: 12px 22px 12px 32px; text-align: left;
+    border-radius: 10px 0 0 10px; background: #fff3e0;
+    -webkit-mask: radial-gradient(circle at 0 50%, transparent 13px, #000 14px);
+    mask: radial-gradient(circle at 0 50%, transparent 13px, #000 14px);
+}
+.year-start-label { font: 800 2.1rem/1 var(--y-display); }
+.year-start-line { font: 600 0.85rem/1.2 system-ui, sans-serif; color: #5c4318; }
+.year-start-stub {
+    display: grid; place-items: center; width: 80px; border-left: 3px dashed rgba(43, 26, 0, 0.45);
+    border-radius: 0 10px 10px 0; background: #ffc531;
+    -webkit-mask: radial-gradient(circle at 100% 50%, transparent 13px, #000 14px);
+    mask: radial-gradient(circle at 100% 50%, transparent 13px, #000 14px);
+}
+.year-start-stub svg { width: 34px; height: 34px; }
+.year-start:focus-visible { outline: 3px solid #ffffff; outline-offset: 8px; }
+.year-story-on .is-active .year-start { animation: year-ticket-sway 2.4s ease-in-out 2; }   /* 5 s at most: WCAG 2.2.2 */
+@keyframes year-ticket-sway { 50% { transform: rotate(-1deg) translateY(-4px); } }
+.year-start.is-torn { animation: none; }
+.year-start.is-torn .year-start-stub { animation: year-tear 0.55s ease-in forwards; }
+.year-start.is-torn .year-start-main { animation: year-ticket-away 0.55s ease-in 0.15s forwards; }
+@keyframes year-tear { to { opacity: 0; transform: translate(26px, 110px) rotate(32deg); } }
+@keyframes year-ticket-away { to { opacity: 0; transform: translateY(-36px) rotate(-4deg); } }
+/* The Music switch under the ticket: a note, the word, and a track with a knob - on is the ticket's gold. */
+.year-start-music {
+    display: inline-flex; align-items: center; gap: 10px; align-self: flex-start; margin: 22px 0 0;
+    padding: 8px 12px 8px 10px; border: 2px solid currentColor; border-radius: 999px; background: rgba(0, 0, 0, 0.22);
+    color: #ffffff; font: 700 1rem/1 system-ui, sans-serif; cursor: pointer;
+}
+.year-start-music svg { width: 20px; height: 20px; }
+.year-start-music-track {
+    position: relative; width: 40px; height: 22px; border-radius: 999px; background: rgba(255, 255, 255, 0.35);
+    transition: background-color 0.2s ease;
+}
+.year-start-music-track::after {
+    content: ""; position: absolute; top: 3px; left: 3px; width: 16px; height: 16px; border-radius: 50%;
+    background: #ffffff; transition: transform 0.2s ease;
+}
+.year-start-music[aria-checked="true"] .year-start-music-track { background: #ffc531; }
+.year-start-music[aria-checked="true"] .year-start-music-track::after { transform: translateX(18px); background: #2b1a00; }
+.year-start-music:focus-visible { outline: 3px solid #ffffff; outline-offset: 4px; }
+.year-sound[aria-pressed="false"] { opacity: 0.7; }
+.year-music-choice { position: relative; }
+.year-music-choice select {
+    position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; font-size: 16px;
+}
+.year-music-choice:focus-within { outline: 3px solid currentColor; outline-offset: 2px; }
+.year-back { margin: 8px 0 24px; text-align: center; }
+.year-back a { color: #e9e0ff; }
+.year-entry { margin: 10px 0 0; display: flex; flex-wrap: wrap; gap: 8px; }
+
+/* ---- The story (static/js/year.js): one slide on the whole screen. The entering slide covers the one leaving
+   (.is-leaving stays visible below it until the entrance ends). The current segment of the bar fills up in
+   --year-step and its end moves the story on - .year-paused holds it. ---- */
+.year-body-on { overflow: hidden; }
+.year-story-on {
+    position: fixed; inset: 0; max-width: none; margin: 0; padding: 0; overflow: hidden; background: #1b0b2e;
+    touch-action: pan-y pinch-zoom; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none;
+}
+.year-story-on .year-slide {
+    position: absolute; inset: 0; z-index: 0; visibility: hidden; margin: 0; min-height: 0; border-radius: 0;
+    padding: 88px max(28px, calc((100% - 36rem) / 2)) 48px;
+    overflow-y: auto; justify-content: center; justify-content: safe center;
+}
+.year-story-on .year-slide:has(.year-filmstrip) { padding-left: max(58px, calc((100% - 36rem) / 2));
+    padding-right: max(58px, calc((100% - 36rem) / 2)); }
+.year-story-on .year-slide:has(.year-marquee) { padding-left: max(62px, calc((100% - 36rem) / 2));
+    padding-right: max(62px, calc((100% - 36rem) / 2)); }
+.year-story-on .year-slide.is-leaving { visibility: visible; z-index: 1; }
+.year-story-on .year-slide.is-active { visibility: visible; z-index: 2; animation: 0.75s var(--y-out) both; }
+.year-story-on .year-back { display: none; }
+.year-story-on .year-slide:focus-visible { outline: 3px solid currentColor; outline-offset: -8px; }
+.year-story-on img { pointer-events: none; }
+
+.year-story-on .year-in-iris.is-active { animation-name: year-in-iris; animation-duration: 0.9s; }
+.year-story-on .year-in-wipe.is-active { animation-name: year-in-wipe; }
+.year-story-on .year-in-rise.is-active { animation-name: year-in-rise; }
+.year-story-on .year-in-zoom.is-active { animation-name: year-in-zoom; }
+.year-story-on .year-in-slant.is-active { animation-name: year-in-slant; }
+.year-story-on .year-in-curtain.is-active { animation-name: year-in-curtain; animation-duration: 0.9s; }
+.year-story-on .year-in-spin.is-active { animation-name: year-in-spin; }
+.year-story-on .year-in-slide.is-active { animation-name: year-in-slide; }
+.year-story-on .year-in-crt.is-active { animation-name: year-in-crt; animation-duration: 0.9s; animation-timing-function: ease-out; }
+.year-story-on .year-in-drop.is-active { animation-name: year-in-drop; animation-timing-function: var(--y-pop); }
+.year-story-on .year-in-wipe-up.is-active { animation-name: year-in-wipe-up; }
+.year-story-on .year-in-beat.is-active { animation-name: year-in-beat; }
+.year-story-on .year-in-page.is-active { animation-name: year-in-page; transform-origin: left center; }
+.year-story-on .year-in-flip.is-active { animation-name: year-in-flip; transform-origin: center top; }
+.year-story-on .year-in-burst.is-active { animation-name: year-in-burst; }
+@keyframes year-in-iris { from { clip-path: circle(0% at 50% 55%); } to { clip-path: circle(150% at 50% 55%); } }
+@keyframes year-in-wipe { from { clip-path: inset(0 100% 0 0); } to { clip-path: inset(0 0 0 0); } }
+@keyframes year-in-rise { from { transform: translateY(100%); } to { transform: none; } }
+@keyframes year-in-zoom { from { opacity: 0; transform: scale(0.4); border-radius: 48px; } to { opacity: 1; transform: none; } }
+@keyframes year-in-slant { from { clip-path: polygon(0 0, 0 0, -30% 100%, 0 100%); }
+    to { clip-path: polygon(0 0, 130% 0, 100% 100%, 0 100%); } }
+@keyframes year-in-curtain { from { clip-path: inset(0 50% 0 50%); } to { clip-path: inset(0 0 0 0); } }
+@keyframes year-in-spin { from { opacity: 0; transform: rotate(-14deg) scale(1.35); } to { opacity: 1; transform: none; } }
+@keyframes year-in-slide { from { transform: translateX(100%); } to { transform: none; } }
+@keyframes year-in-crt {
+    0% { transform: scale(0.35, 0.006); filter: brightness(3); }
+    40% { transform: scale(1, 0.006); filter: brightness(3); }
+    75% { transform: scale(1, 1.03); filter: brightness(1.3); }
+    100% { transform: none; filter: none; }
+}
+@keyframes year-in-drop { from { transform: translateY(-100%); } to { transform: none; } }
+@keyframes year-in-wipe-up { from { clip-path: inset(100% 0 0 0); } to { clip-path: inset(0 0 0 0); } }
+@keyframes year-in-beat {
+    0% { opacity: 0; transform: scale(0.82); } 45% { opacity: 1; transform: scale(1.05); }
+    70% { transform: scale(0.98); } 100% { transform: none; }
+}
+@keyframes year-in-flip { from { opacity: 0.3; transform: perspective(1600px) rotateX(70deg); } to { opacity: 1; transform: none; } }
+@keyframes year-in-burst { from { opacity: 0; transform: scale(1.3); filter: brightness(2.4); } to { opacity: 1; transform: none; filter: none; } }
+@keyframes year-in-page { from { opacity: 0.4; transform: perspective(1600px) rotateY(-75deg); } to { opacity: 1; transform: none; } }
+
+/* What is on a slide comes in after its entrance, each prop its own way. */
+.year-story-on .is-active > h2,
+.year-story-on .is-active > .year-line,
+.year-story-on .is-active > .year-intro-label { animation: year-up 0.55s var(--y-out) 0.35s both; }
+.year-story-on .is-active > .year-line ~ .year-line { animation-delay: 0.55s; }
+.year-story-on .is-active .year-quip { animation: year-up 0.7s var(--y-out) 1.2s both; }
+.year-story-on .is-active .year-punch { animation: year-punch 0.8s var(--y-pop) 0.4s both; }
+.year-story-on .is-active .year-drop { animation: year-drop 0.9s var(--y-pop) 0.45s both; }
+@keyframes year-up { from { opacity: 0; transform: translateY(18px); } to { opacity: 1; transform: none; } }
+@keyframes year-punch { from { opacity: 0; transform: scale(0.45); } to { opacity: 1; transform: none; } }
+@keyframes year-drop { from { opacity: 0; transform: translateY(-80px) rotate(-6deg); } to { opacity: 1; transform: none; } }
+
+/* The film leader: a sweep and 3, 2, 1, then the year lands and the name follows. */
+@property --year-sweep { syntax: "<angle>"; inherits: false; initial-value: 0deg; }
+.year-story-on.year-started .is-active .year-leader {
+    position: absolute; inset: 0; z-index: 3; display: grid; place-items: center; background: var(--y-bg);
+    animation: year-leader-in 0.25s ease-out 0.55s both, year-leader-out 0.35s ease-in 2.65s forwards;
+}
+.year-story-on.year-started .is-active .year-leader::before {
+    content: ""; position: absolute; width: min(70vw, 340px); aspect-ratio: 1; border-radius: 50%;
+    border: 6px solid var(--y-soft); background: conic-gradient(rgba(255, 255, 255, 0.25) var(--year-sweep), transparent 0);
+    animation: year-sweep 0.7s linear 0.55s 3;
+}
+.year-story-on.year-started .is-active .year-leader span {
+    position: absolute; opacity: 0; font-family: var(--y-display); font-weight: 800; font-size: clamp(6rem, 40vw, 12rem);
+    animation: year-count 0.7s ease-out;           /* no fill: a digit shows only for its own 0.7 s */
+}
+.year-story-on.year-started .is-active .year-leader span:nth-child(1) { animation-delay: 0.55s; }
+.year-story-on.year-started .is-active .year-leader span:nth-child(2) { animation-delay: 1.25s; }
+.year-story-on.year-started .is-active .year-leader span:nth-child(3) { animation-delay: 1.95s; }
+.year-story-on.year-started .is-active .year-title { animation: year-land 0.9s var(--y-pop) 2.7s both; }
+.year-story-on.year-started .is-active .year-intro-name { animation: year-up 0.6s var(--y-out) 3.15s both; }
+@keyframes year-sweep { to { --year-sweep: 360deg; } }
+@keyframes year-count { from { opacity: 1; transform: scale(1.25); } to { opacity: 1; transform: none; } }
+@keyframes year-leader-in { from { opacity: 0; } }
+@keyframes year-leader-out { to { opacity: 0; visibility: hidden; } }
+@keyframes year-land { from { opacity: 0; transform: scale(2.4) rotate(-4deg); } to { opacity: 1; transform: none; } }
+
+/* The marquee's bulbs chase, the film runs, the posters are dealt, the bars grow, the frames pop... */
+.year-story-on .is-active .year-marquee { animation: year-bulbs 1.2s steps(1) infinite; }
+@keyframes year-bulbs { 50% { filter: brightness(0.82) saturate(1.2); } }
+.year-story-on .is-active .year-filmstrip::before,
+.year-story-on .is-active .year-filmstrip::after { animation: year-reel 0.8s linear infinite; }
+@keyframes year-reel { to { -webkit-mask-position: 0 0, center 22px; mask-position: 0 0, center 22px; } }
+.year-story-on .is-active .year-top-item { animation: year-deal 0.65s var(--y-pop) both; animation-delay: calc(0.75s + var(--i) * 0.13s); }
+.year-story-on .is-active .year-top-item:first-child { animation: year-poster 1s var(--y-pop) 0.35s both; }
+@keyframes year-poster {
+    from { opacity: 0; transform: scale(0.15) rotate(-12deg); } 60% { opacity: 1; transform: scale(1.06) rotate(1.5deg); }
+    to { opacity: 1; transform: none; }
+}
+@keyframes year-deal { from { opacity: 0; transform: translateY(70px) rotate(14deg) scale(0.55); } to { opacity: 1; transform: none; } }
+.year-story-on .is-active .year-bar-row { animation: year-up 0.5s var(--y-out) both; animation-delay: calc(0.35s + var(--i) * 0.18s); }
+.year-story-on .is-active .year-bar-fill { animation: year-grow 1.1s var(--y-out) both; animation-delay: calc(0.5s + var(--i) * 0.18s); }
+@keyframes year-grow { from { transform: scaleX(0); } }
+.year-story-on .is-active .year-frame { animation: year-pop 0.45s var(--y-pop) both; animation-delay: calc(0.7s + var(--i) * 0.09s); }
+@keyframes year-pop { from { opacity: 0; transform: scale(0) rotate(-20deg); } to { opacity: 1; transform: none; } }
+.year-story-on .is-active .year-dial-hand { animation: year-hand 1.5s var(--y-pop) 0.4s both; }
+@keyframes year-hand { from { transform: translateX(-50%) rotate(180deg); } }
+.year-story-on .is-active .year-ticket-first { animation: year-ticket-left 0.8s var(--y-pop) 0.35s both; }
+.year-story-on .is-active .year-ticket-last { animation: year-ticket-right 0.8s var(--y-pop) 0.75s both; }
+@keyframes year-ticket-left { from { opacity: 0; transform: translateX(-120%) rotate(-14deg); } to { opacity: 1; transform: rotate(-2deg); } }
+@keyframes year-ticket-right { from { opacity: 0; transform: translateX(120%) rotate(14deg); } to { opacity: 1; transform: rotate(1.5deg); } }
+.year-story-on .is-active .year-screen { animation: year-glow 1.2s ease-out 0.8s both; }
+@keyframes year-glow { from { box-shadow: 0 0 0 rgba(25, 211, 197, 0), inset 0 0 0 rgba(25, 211, 197, 0); } }
+.year-story-on .is-active .year-medal { animation: year-swing 1.8s var(--y-out) 0.35s both; }
+@keyframes year-swing {
+    0% { opacity: 0; transform: translateY(-140%); } 35% { opacity: 1; transform: translateY(0) rotate(16deg); }
+    55% { transform: rotate(-10deg); } 75% { transform: rotate(5deg); } 90% { transform: rotate(-2deg); } 100% { transform: none; }
+}
+.year-story-on .is-active .year-share-ring::before { animation: year-share 1.4s var(--y-out) 0.4s both; }
+@keyframes year-share { from { --year-fill: 0; } }
+.year-story-on .is-active .year-share-ring span { animation: year-punch 0.6s var(--y-pop) 1.2s both; }
+.year-story-on .is-active .year-arrow-up { animation: year-arrow-up 0.9s var(--y-pop) 0.4s both; }
+.year-story-on .is-active .year-arrow-down { animation: year-arrow-down 0.9s var(--y-pop) 0.4s both; }
+@keyframes year-arrow-up { from { opacity: 0; transform: translateY(90px); } to { opacity: 1; transform: none; } }
+@keyframes year-arrow-down { from { opacity: 0; transform: translateY(-90px) rotate(180deg); } to { opacity: 1; transform: rotate(180deg); } }
+.year-story-on .is-active .year-eq span { animation: year-eq 0.7s ease-in-out infinite alternate; }
+.year-story-on .is-active .year-eq span:nth-child(2) { animation-duration: 0.45s; }
+.year-story-on .is-active .year-eq span:nth-child(3) { animation-duration: 0.6s; }
+.year-story-on .is-active .year-eq span:nth-child(4) { animation-duration: 0.5s; }
+.year-story-on .is-active .year-eq span:nth-child(5) { animation-duration: 0.8s; }
+@keyframes year-eq { to { height: 100%; } }
+.year-story-on .is-active .year-book { animation: year-book 1s var(--y-out) 0.5s both; transform-origin: left center; }
+@keyframes year-book { from { opacity: 0; transform: perspective(900px) rotateY(70deg); } to { opacity: 1; transform: none; } }
+.year-story-on .is-active .year-summary div,
+.year-story-on .is-active .year-summary-titles li { animation: year-up 0.5s var(--y-out) both; }
+.year-story-on .is-active .year-summary div:nth-child(2) { animation-delay: 0.15s; }
+.year-story-on .is-active .year-summary div:nth-child(3) { animation-delay: 0.3s; }
+.year-story-on .is-active .year-summary-titles li { animation-delay: calc(0.6s + var(--i) * 0.12s); }
+
+/* The frame of the story: the bar of segments and the buttons, dark on a light field and light on a dark one. */
+.year-bar { position: absolute; top: 12px; left: 12px; right: 12px; z-index: 5; display: flex; gap: 4px; }
+.year-segment { flex: 1; height: 4px; overflow: hidden; border-radius: 2px; background: rgba(255, 255, 255, 0.35);
+    transition: background-color 0.3s; }
+.year-segment-fill { display: block; width: 0; height: 100%; background: #ffffff; transition: background-color 0.3s; }
+.year-segment.is-done .year-segment-fill { width: 100%; }
+.year-segment.is-current .year-segment-fill { animation: year-fill var(--year-step, 6s) linear forwards; }
+.year-paused .year-segment.is-current .year-segment-fill { animation-play-state: paused; }
+/* Paused (or held), the endless decorations stand still too - nothing moves by itself while a person reads (WCAG
+   2.2.2). Only they: an entrance stopped half-way would leave the text half there. */
+.year-story-on.year-paused .is-active .year-marquee,
+.year-story-on.year-paused .is-active .year-filmstrip::before,
+.year-story-on.year-paused .is-active .year-filmstrip::after,
+.year-story-on.year-paused .is-active .year-eq span,
+.year-story-on.year-paused .is-active .year-fireworks span { animation-play-state: paused; }
+@keyframes year-fill { from { width: 0; } to { width: 100%; } }
+.year-controls { position: absolute; top: 26px; right: 12px; z-index: 5; display: flex; gap: 8px; }
+.year-button {
+    display: grid; place-items: center; width: 44px; height: 44px; padding: 0; border: 0; border-radius: 50%;
+    background: rgba(0, 0, 0, 0.3); color: #ffffff; font-size: 1rem; line-height: 1; cursor: pointer;
+    transition: background-color 0.3s, color 0.3s;
+}
+.year-button svg { width: 20px; height: 20px; }
+.year-close { font-size: 1.6rem; }
+.year-button:focus-visible { outline: 3px solid currentColor; outline-offset: 2px; }
+.year-on-light .year-segment { background: rgba(43, 26, 0, 0.22); }
+.year-on-light .year-segment-fill { background: #2b1a00; }
+.year-on-light .year-button { background: rgba(43, 26, 0, 0.14); color: #2b1a00; }
+
+@media (prefers-reduced-motion: reduce) {
+    .year-story-on .year-slide,
+    .year-story-on .year-slide::before,
+    .year-story-on .year-slide::after,
+    .year-story-on .year-slide *,
+    .year-story-on .year-slide *::before,
+    .year-story-on .year-slide *::after { animation: none !important; transition: none !important; }
+    .year-story-on.year-started .is-active .year-leader { display: none; }
 }

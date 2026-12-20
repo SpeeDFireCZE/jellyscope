@@ -80,6 +80,12 @@ def _write(sql: str, params: Any, best_effort: bool = False, in_request: bool = 
     return int(cursor.rowcount or 0)
 
 
+def side_write(sql: str, params: Any) -> bool:
+    """A write on the side of a request that may be skipped (the module's docstring): it waits for another writer's
+    lock SIDE_WRITE_WAIT_MS at most and gives up quietly. True when it changed a row."""
+    return _write(sql, params, best_effort=True, in_request=True) > 0
+
+
 def create(account_id: int) -> str:
     """A record of a new sign-in. Returns the token for the cookie - the only place it is kept."""
     token = secrets.token_urlsafe(32)

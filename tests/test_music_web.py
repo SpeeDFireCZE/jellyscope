@@ -194,7 +194,7 @@ check("<!-- card: music_numbers -->" in p and "<!-- card: music_listeners -->" n
 reader_rights([*DEFAULTS, "music_who", "users"], anonymise=True)
 s_anonymised = reader.get("/music/overview?days=30").text
 check("<!-- card: music_listeners -->" in s_anonymised and not names_in(s_anonymised)
-      and 'href="/users/skryto-?' not in s_anonymised,
+      and 'href="/users/hidden-?' not in s_anonymised,
       f"with the right and anonymising: the card is there, the names hidden, no dead link ({names_in(s_anonymised)})")
 reader_rights(None)
 

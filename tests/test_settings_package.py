@@ -68,17 +68,17 @@ EXAMPLE_FILES = {Path(__file__).name, "test_stats_package.py", "test_web_package
 
 # The files of the subpackage.
 SUBMODULES = ["common", "page", "accounts", "connection", "notifications", "interface", "updates", "tasks", "arr",
-              "seerr", "history"]
+              "seerr", "history", "webhooks"]
 WITH_ROUTES = [m for m in SUBMODULES if m != "common"]
 # The dependency graph: who may reach for whom.
 # connection -> updates: a switch to another database restarts at once through the one restart (_schedule_restart,
 # audit 14 Dec 2026, A3-09).
 MAY = {"common": set(), "page": {"common", "accounts"}, "accounts": set(), "connection": {"common", "updates"},
        "notifications": {"common"}, "interface": {"common"}, "updates": set(), "tasks": set(),
-       "history": {"common"}, "arr": {"common"}, "seerr": {"common"}}
-ROUTES = 56   # 47 of the page + three routes /settings/arr/{app}… (*Arr) + three /settings/seerr… (Seerr)
+       "history": {"common"}, "arr": {"common"}, "seerr": {"common"}, "webhooks": set()}
+ROUTES = 60   # 47 of the page + three routes /settings/arr/{app}… (*Arr) + three /settings/seerr… (Seerr)
               # + closing the stripe about the backup before the conversion (tasks) + forgetting a secret (notifications)
-              # + the limit on keys of one's own (accounts)
+              # + the limit on keys of one's own (accounts) + four /settings/webhooks/… (webhooks)
 
 
 def defined(tree: ast.Module) -> set[str]:

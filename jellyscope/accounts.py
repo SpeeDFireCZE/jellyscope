@@ -47,7 +47,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, UTC
 from typing import Any
 
-from . import db
+from . import db, web_sessions
 from .config import load_config
 from .i18n import TranslatableError
 from .jellyfin import id_without_dashes
@@ -268,7 +268,11 @@ def _block(ip: str) -> dict[str, Any]:
             (ip, level, until, 1 if permanent else 0,
              failures + ATTEMPTS_BEFORE_BLOCK, db.utcnow()),
         )
-    return {"ip": ip, "level": level, "seconds": seconds, "permanent": permanent}
+    block = {"ip": ip, "level": level, "seconds": seconds, "permanent": permanent}
+    from .webhooks import sources as webhook_sources
+
+    webhook_sources.address_blocked(block)
+    return block
 
 
 def _in_seconds(seconds: int) -> str:
@@ -381,9 +385,14 @@ def take_name_try(door: str, name: str, known: bool = True) -> bool:
         brake.name, brake.known, brake.last, brake.last_at = shown, brake.known or known, now, db.utcnow()
         brake.tries += 1
         if brake.tries >= _tries_in_round(door, brake.blocks):
-            brake.blocked_until = now + steps[min(brake.blocks, len(steps) - 1)]
+            seconds = steps[min(brake.blocks, len(steps) - 1)]
+            brake.blocked_until = now + seconds
             brake.blocks += 1
             brake.tries = 0
+            if brake.known:             # a name without an account may be a mistyped password: never sent
+                from .webhooks import sources as webhook_sources
+
+                webhook_sources.name_blocked(brake.name, brake.blocks, seconds)
         _name_brakes[key] = _name_brakes.pop(key)          # the latest try last: the quietest go first
         _drop_unknown_names(now, key)
         return True
@@ -1088,6 +1097,14 @@ def set_event_motion(account_id: int, motion: bool) -> None:
     with db.connect() as conn:
         conn.execute("UPDATE accounts SET events_motion = ? WHERE id = ?",
                      (None if motion else "0", account_id))
+
+
+def set_year_greeted(account_id: int, year: int) -> bool:
+    """The account was offered (or opened) the Year in review of `year`: the window does not come again that year.
+
+    A write on the side (web_sessions.side_write): with another writer holding the database it gives up after a
+    moment instead of holding the page up - False, and the window waits for the next page."""
+    return web_sessions.side_write("UPDATE accounts SET year_greeted = ? WHERE id = ?", (str(year), account_id))
 
 
 def set_admin(account_id: int, is_admin: bool) -> None:

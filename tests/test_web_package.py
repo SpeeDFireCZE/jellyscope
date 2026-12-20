@@ -174,6 +174,8 @@ GET /srovnani legacy_redirect
 GET /top-items legacy_redirect
 GET /users users
 GET /users/{user_id} user_detail
+GET /users/{user_id}/year/{year} viewer_year_page
+GET /year/{year} server_year_page
 GET /video section_root
 GET /video/compare compare
 GET /video/insights insights
@@ -182,6 +184,7 @@ GET /video/languages languages
 GET /video/languages/undetermined languages_undetermined
 GET /video/overview overview
 GET /video/partials/daily daily_partial
+GET /video/partials/genres genres_partial
 GET /video/partials/top-items top_items_partial
 MOUNT /static static
 POST /account/dashboard my_dashboard_save
@@ -260,6 +263,10 @@ POST /settings/sync settings_sync
 POST /settings/tasks tasks_save
 POST /settings/conversion-notice/close conversion_notice_close
 POST /settings/tasks/run tasks_run
+POST /settings/webhooks/delete settings_webhook_delete
+POST /settings/webhooks/forget-token settings_webhook_forget_token
+POST /settings/webhooks/save settings_webhook_save
+POST /settings/webhooks/test settings_webhook_test
 POST /settings/update settings_update
 POST /settings/updates settings_updates
 POST /settings/viewers settings_viewers
@@ -274,11 +281,11 @@ ERROR_HANDLERS = ['fastapi.exceptions.HTTPException', 'fastapi.exceptions.Reques
                   'fastapi.exceptions.WebSocketRequestValidationError', 'jellyscope.api_query.ApiError',
                   'jellyscope.web.legacy.StaleForm', 'starlette.exceptions.HTTPException']
 # The keys the templates call - Jinja's own and Starlette's `url_for` aside. A renamed key is an
-# UndefinedError on the page that uses it. `devtools_date` comes from devtools.py (dev only).
+# UndefinedError on the page that uses it. DEV_GLOBALS come from devtools.py (dev only).
 OWN_GLOBALS = ['_', '_n', 'allowed_days', 'api_area_name', 'api_endpoints_for_area', 'api_history_endpoints',
                'api_sections', 'api_sub_area_note', 'arr_connected', 'asset_version', 'card_data', 'charts', 'check_card',
                'current_language', 'day_labels',
-               'demo_mode', 'devtools_date', 'has_music', 'lang', 'seasonal_event', 'seasonal_motion', 'seasonal_year',
+               'demo_mode', 'devtools_date', 'devtools_music', 'has_music', 'lang', 'seasonal_event', 'seasonal_motion', 'seasonal_year',
                'seerr_connected', 'stored_text', 'ui_languages']
 OWN_FILTERS = ['bitrate', 'bytes', 'czech_date', 'datetime', 'decimal', 'episode_code', 'hours', 'local_datetime',
                'number', 'percent', 'relative', 'resolution', 'seconds', 'step_label', 'ticks', 'timecode',
@@ -557,7 +564,8 @@ check(middleware == MIDDLEWARE, f"middleware in the same order ({middleware})")
 handlers = sorted(f"{k.__module__}.{k.__name__}" for k in web.app.exception_handlers)
 check(handlers == ERROR_HANDLERS, f"error handling the same ({handlers})")
 own_globals = sorted(set(web.templates.env.globals) - set(jinja2.defaults.DEFAULT_NAMESPACE) - {"url_for"})
-expected_globals = [g for g in OWN_GLOBALS if DEV or g != "devtools_date"]
+DEV_GLOBALS = ("devtools_date", "devtools_music")      # the seasonal date, the choice of the Year's music
+expected_globals = [g for g in OWN_GLOBALS if DEV or g not in DEV_GLOBALS]
 check(own_globals == expected_globals,
       f"the keys of the Jinja globals as the table says ({sorted(set(own_globals) ^ set(expected_globals))})")
 own_filters = sorted(set(web.templates.env.filters) - set(jinja2.defaults.DEFAULT_FILTERS))

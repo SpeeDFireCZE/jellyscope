@@ -722,7 +722,6 @@ KEY_SHAPE = re.compile(r"[A-Za-z_][A-Za-z0-9_-]*[:-]?")
 # The old names mapped to the new ones - Czech on purpose.
 KEYS_OF_OLD_NAMES = {"schema_names.py", "legacy_urls.py", "conversion.py"}
 KEPT_KEYS: dict[tuple[str, str], str] = {
-    ("jellyscope/access.py", "skryto-"): "the placeholder id of a hidden viewer: in addresses, bookmarks and API answers",
     ("jellyscope/accounts.py", "relace:"): "the prefix of the stored sessions: another one would sign everybody out",
     ("jellyscope/arr/bazarr/sync.py", "dil"): "a part of the fingerprint stored with Bazarr's records",
     **{("jellyscope/db.py", column): "a column of the old Czech *Arr tables a 1.8.x database converts from"
@@ -773,6 +772,48 @@ sql_comments = [f"{path.relative_to(PROJECT)}:{line}: {comment[:60]!r}"
                 for line, comment in czech_sql_comments(path.read_text(encoding="utf-8"))
                 if (path.relative_to(PROJECT).as_posix(), comment) not in KEPT_SQL_COMMENTS]
 check(not sql_comments, f"the SQL comments inside strings are English ({sql_comments[:6]})")
+
+
+# Czech letters in any string of the code (18 Dec 2026, TODO 0b): the keys above are only the name-shaped strings, a
+# value with a space or a placeholder id slipped past them. Docstrings are prose the checks above read; what must
+# stay Czech is data, listed with its reason.
+KEPT_LETTERS: dict[tuple[str, str], str] = {
+    ("jellyscope/i18n.py", "Čeština"): "a language's own name in the language list",
+    ("jellyscope/i18n.py", "Slovenčina"): "a language's own name in the language list",
+    ("jellyscope/languages.py", "^(cz|sk|en|de|hu|pl|ru)[-_.]?dab(ing|ovan[eyá])?$"):
+        "recognises a Czech dubbing (dabovaný/á) in a track's file name",
+    ("jellyscope/languages.py", "[^0-9A-Za-zÀ-ž]+"): "splits a file name into words, accented letters included",
+    ("jellyscope/tasks.py", "-- Záloha Jellyscope"): "the mark of a backup before 1.9.0 - it restores as well",
+}
+# A whole file of content, not code: the demo's made-up library has Czech titles, as a real library would.
+KEPT_LETTER_FILES = {"demodata.py"}
+
+
+def czech_letter_strings(source: str) -> list[tuple[int, str]]:
+    """(line, value) of the strings of a Python source with a Czech letter, docstrings left out."""
+    tree = ast.parse(source)
+    docstrings = {id(node.body[0].value) for node in ast.walk(tree)
+                  if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)) and node.body
+                  and isinstance(node.body[0], ast.Expr) and isinstance(node.body[0].value, ast.Constant)
+                  and isinstance(node.body[0].value.value, str)}
+    return sorted({(node.lineno, node.value) for node in ast.walk(tree)
+                   if isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in docstrings
+                   and CZECH_LETTERS.search(node.value)})
+
+
+check(czech_letter_strings('"""Příliš."""\nx = "žluťoučký"\ndef f():\n    """Kůň."""\n    return "ok"\n')
+      == [(2, "žluťoučký")], "a Czech letter in a string is found, in a docstring it is not")
+letter_list = [f"{path.relative_to(PROJECT)}:{line}: {value[:70]!r}"
+               for path in sorted((PROJECT / "jellyscope").rglob("*.py"))
+               if "__pycache__" not in path.parts and path.name not in KEYS_OF_OLD_NAMES | KEPT_LETTER_FILES
+               for line, value in czech_letter_strings(path.read_text(encoding="utf-8"))
+               if (path.relative_to(PROJECT).as_posix(), value) not in KEPT_LETTERS]
+for item in letter_list[:40]:
+    print(f"    {item}")
+check(not letter_list, f"no Czech letter in the strings of the code but listed data ({len(letter_list)} found)")
+stale_letters = sorted(f"{path}: {value}" for path, value in KEPT_LETTERS
+                       if value not in {v for _, v in czech_letter_strings((PROJECT / path).read_text(encoding="utf-8"))})
+check(not stale_letters, f"every kept Czech string is still in its file - a gone one leaves the list ({stale_letters})")
 check([c for _, c in czech_sql_comments('q = """SELECT 1\n  -- kdyz Jellyfin nic neposle\n  -- the stored one stays\n"""\n')]
       == ["-- kdyz Jellyfin nic neposle"], "a Czech SQL comment inside a string is found, an English one is not")
 script_strings = [f"{script}: {value!r}" for script in JS_FINISHED

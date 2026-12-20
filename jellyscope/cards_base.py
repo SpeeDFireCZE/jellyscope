@@ -29,7 +29,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Any, TypeVar
 
-from . import access, formatting
+from . import access, formatting, languages
 from .i18n import translate as _t
 
 T = TypeVar("T")
@@ -115,6 +115,25 @@ def duration(seconds: float | None) -> str:
     if seconds < DAYS_FROM:
         return formatting.seconds_human(seconds)
     return _t("{n} d").format(n=formatting.number(round(seconds / 86400)))
+
+
+def _language_name(name: str) -> str:
+    """A language as an *Arr app names it ("Czech") in the reader's language; one Jellyscope does not know ("Original",
+    "Any") stays as it came."""
+    code = languages.normalize(name)
+    known = languages.english_name(code) != code.upper()    # an unknown code is named by itself in capitals
+    return languages.display(code) if known else name
+
+
+def release_details(item: Mapping[str, Any]) -> list[str]:
+    """The line under a download's progress: its quality, its languages and the indexer it comes from - whatever is
+    known, nothing for an empty piece (an *Arr download card joins them with a separator)."""
+    indexer = item.get("indexer")
+    # A language the app itself does not know ("Unknown") says nothing: it is left out like an empty piece.
+    known = [name for name in item.get("languages") or [] if languages.normalize(name) != languages.UNKNOWN]
+    details = [str(item.get("quality") or ""), ", ".join(_language_name(name) for name in known),
+               _t("from {indexer}").format(indexer=indexer) if indexer else ""]
+    return [detail for detail in details if detail]
 
 
 def per_item(average: float) -> str:

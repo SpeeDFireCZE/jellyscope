@@ -21,7 +21,8 @@ router = APIRouter()
 
 # The Library page's cards from the registry, in the order of library_index.html. The sections of the other kinds
 # of content (music, books: library_kinds.summaries) add their library cards after them.
-INDEX_CARDS = ("libraries", "disks", "library_total", "library_growth", "codecs", "resolutions", "dynamic_range")
+INDEX_CARDS = ("libraries", "disks", "library_total", "library_growth", "codecs", "resolutions", "dynamic_range",
+               "library_genres")
 
 
 # How many archived items the archive windows show (the most played

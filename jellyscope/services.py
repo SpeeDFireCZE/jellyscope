@@ -154,9 +154,17 @@ def write_state(key: str, result: str, new_count: int, error: Exception | None =
     `read_state` can show it in the language of the one who looks. Shared by
     the sync of *Arr and of Seerr.
     """
+    # The *Arr apps' state (arr_<app>_state, not music, books nor Seerr): a change between working and failing is
+    # a webhook event.
+    app = key[len("arr_"):-len("_state")] if key.startswith("arr_") and key.endswith("_state") else ""
+    before = str(read_state(key).get("result") or "") if app else ""
     state = {"at": db.utcnow(), "result": result, "new_count": new_count, "error": str(error) if error else "",
              "template": getattr(error, "template", ""), "values": getattr(error, "values", {})}
     db.set_setting(key, json.dumps(state, ensure_ascii=False, default=str))
+    if app:
+        from .webhooks import sources as webhook_sources     # here: services is loaded by the webhooks themselves
+
+        webhook_sources.arr_sync(app, before, result, error)
 
 
 # The live state of an *Arr app (the queue, the calendar, health...) waits at most this long: a page waits for it

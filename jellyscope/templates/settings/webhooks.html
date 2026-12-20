@@ -1,0 +1,165 @@
+{# A Settings section: the webhooks Jellyscope sends its events to (jellyscope/webhooks/)
+
+   Included from `settings.html`. The token and the whole address are never written into the page: the address's
+   path may itself be a secret (Flowyard's webhook paths are), so only the host shows and an empty field keeps
+   what is stored - the same rule as the passwords and keys elsewhere. #}
+
+{% macro webhook_form(hook) %}
+{% set prefix = "webhook-" ~ (hook.id if hook else "new") %}
+<form method="post" action="/settings/webhooks/save">
+    <input type="hidden" name="webhook_id" value="{{ hook.id if hook else '' }}">
+    <div class="period-fields">
+        <div class="field">
+            <label for="{{ prefix }}-name">{{ _("Name") }}</label>
+            <input type="text" id="{{ prefix }}-name" name="name" maxlength="100" required
+                   value="{{ hook.name if hook else '' }}" placeholder="Flowyard" autocomplete="off">
+        </div>
+        <div class="field">
+            <label for="{{ prefix }}-url">{{ _("Address") }}</label>
+            <input type="url" id="{{ prefix }}-url" name="url" maxlength="2048" {{ '' if hook else 'required' }}
+                   value="" autocomplete="off" aria-describedby="{{ prefix }}-url-hint"
+                   placeholder="{{ (_('stored: {host} (leave empty to keep it)').format(host=hook.host)) if hook else 'https://flowyard.example/webhook/…' }}">
+            <p class="hint" id="{{ prefix }}-url-hint">{{ _("A stored address is never written into the page - its path may be a secret.") if hook else _("Once saved, the address is never written into the page again - its path may be a secret.") }}</p>
+        </div>
+    </div>
+    <div class="field">
+        <label for="{{ prefix }}-token">{{ _("Token") }}</label>
+        <input type="password" id="{{ prefix }}-token" name="token" value="" autocomplete="new-password"
+               aria-describedby="{{ prefix }}-token-hint"
+               placeholder="{{ _('stored (leave empty to keep it)') if hook and hook.has_token else '' }}">
+        <p class="hint" id="{{ prefix }}-token-hint">{{ _("Sent as Authorization: Bearer and used to sign the body (X-Jellyscope-Signature). Optional.") }}
+            {%- if hook %} {{ _("An empty field keeps the stored one.") }}{% endif %}
+            {%- if hook and hook.has_token %} · <button data-keep-scroll class="link-button" type="submit" form="forget-token-{{ hook.id }}">{{ _("Forget") }}</button>{% endif %}</p>
+    </div>
+
+    {% for heading, events in webhook_areas %}
+    <fieldset class="webhook-events">
+        <legend>{{ _(heading) }}</legend>
+        {% for event in events %}
+        <label style="display:flex; align-items:center; gap:7px; cursor:pointer; margin-bottom:6px">
+            <input type="checkbox" name="events" value="{{ event }}" {{ 'checked' if hook and event in hook.events }}>
+            <span>{{ _(webhook_labels[event]) }} <code class="muted">{{ event }}</code></span>
+        </label>
+        {% endfor %}
+    </fieldset>
+    {% endfor %}
+
+    <label style="display:flex; align-items:center; gap:7px; cursor:pointer; margin:12px 0">
+        <input type="checkbox" name="enabled" value="1" {{ 'checked' if not hook or hook.enabled }}>
+        <span>{{ _("send events to this webhook") }}</span>
+    </label>
+    <button data-keep-scroll class="btn primary" type="submit">{{ _("Save") }}</button>
+</form>
+{% endmacro %}
+
+<div class="flash info">
+    <span class="dot"></span>
+    <span>
+        {{ _("Jellyscope sends the chosen events to these addresses as they happen - for automations such as Flowyard. A message that cannot be delivered within about a minute is dropped, not sent later.") }}
+    </span>
+</div>
+
+<div class="card" id="webhooks">
+    <div class="card-head">
+        <h2>{{ _("Webhooks") }}</h2>
+        <p class="card-note">{{ _("at most {n}").format(n=webhook_limit) }}</p>
+    </div>
+
+    {% if webhooks %}
+    <div class="table-wrap">
+        <table>
+            <thead>
+            <tr>
+                <th>{{ _("Name") }}</th>
+                <th>{{ _("Address") }}</th>
+                <th class="num">{{ _("Events") }}</th>
+                <th>{{ _("State") }}</th>
+                <th>{{ _("Last delivery") }}</th>
+                <th><span class="visually-hidden">{{ _("Actions") }}</span></th>
+            </tr>
+            </thead>
+            <tbody>
+            {% for hook in webhooks %}
+            <tr>
+                <td class="strong nowrap">{{ hook.name }}</td>
+                <td class="nowrap">{{ hook.host }}</td>
+                <td class="num">{{ hook.events | length }}</td>
+                <td class="nowrap">
+                    {% if hook.enabled %}<span class="badge good"><span class="dot"></span>{{ _("on") }}</span>
+                    {% else %}<span class="badge"><span class="dot"></span>{{ _("off") }}</span>{% endif %}
+                </td>
+                <td class="nowrap muted">
+                    {% if hook.recent %}
+                        {{ hook.recent[0].time | relative }} &middot;
+                        {% if hook.recent[0].ok %}{{ _("delivered") }}{% else %}{{ _("failed") }}{% endif %}
+                    {% else %}{{ _("never") }}{% endif %}
+                </td>
+                <td class="num nowrap">
+                    <form method="post" action="/settings/webhooks/test" style="display:inline">
+                        <input type="hidden" name="webhook_id" value="{{ hook.id }}">
+                        <button data-keep-scroll class="btn" type="submit">{{ _("Try") }} <span class="visually-hidden">{{ hook.name }}</span></button>
+                    </form>
+                    <form method="post" action="/settings/webhooks/delete" style="display:inline"
+                          data-confirm="{{ _("Delete this webhook? Its token and address cannot be shown again; to use them, fill them in anew.") }}">
+                        <input type="hidden" name="webhook_id" value="{{ hook.id }}">
+                        <button data-keep-scroll class="btn" type="submit">{{ _("Delete") }} <span class="visually-hidden">{{ hook.name }}</span></button>
+                    </form>
+                </td>
+            </tr>
+            {% endfor %}
+            </tbody>
+        </table>
+    </div>
+
+    {% for hook in webhooks if hook.has_token %}
+    <form method="post" action="/settings/webhooks/forget-token" id="forget-token-{{ hook.id }}"
+          data-confirm="{{ _("Forget the stored value? Jellyscope cannot show it again; to use it, fill it in anew.") }}">
+        <input type="hidden" name="webhook_id" value="{{ hook.id }}">
+    </form>
+    {% endfor %}
+    {% for hook in webhooks %}
+    <details class="fallback" style="margin-top:14px">
+        <summary>{{ _("Edit") }}: {{ hook.name }}</summary>
+        <div style="margin-top:12px">
+            {{ webhook_form(hook) }}
+        </div>
+        <h3 class="group" style="margin-top:18px">{{ _("Recent deliveries") }}</h3>
+        {% if hook.recent %}
+        <div class="table-wrap">
+            <table>
+                <thead>
+                <tr><th>{{ _("Time") }}</th><th>{{ _("Event") }}</th><th>{{ _("Result") }}</th></tr>
+                </thead>
+                <tbody>
+                {% for line in hook.recent %}
+                <tr>
+                    <td class="nowrap muted">{{ line.time | relative }}</td>
+                    <td class="nowrap"><code>{{ line.event }}</code></td>
+                    <td>
+                        {% if line.ok %}<span class="badge good"><span class="dot"></span>{{ line.status }}</span>
+                        {% else %}<span class="badge warning"><span class="dot"></span>{{ line.error }}</span>{% endif %}
+                    </td>
+                </tr>
+                {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% else %}
+        <p class="card-note">{{ _("Nothing sent yet. The list lives in memory and starts empty after a restart.") }}</p>
+        {% endif %}
+    </details>
+    {% endfor %}
+    {% else %}
+    <p class="card-note">{{ _("No webhook yet.") }}</p>
+    {% endif %}
+</div>
+
+{% if webhooks | length < webhook_limit %}
+<div class="card" id="new-webhook">
+    <div class="card-head">
+        <h2>{{ _("New webhook") }}</h2>
+        <p class="card-note">{{ _("choose what it is to get; the receiver decides what to do with it") }}</p>
+    </div>
+    {{ webhook_form(None) }}
+</div>
+{% endif %}

@@ -113,7 +113,8 @@ async def _load(url: str, key: str,
     state["available"] = True
     state["queue"] = _queue(queue) if isinstance(queue, dict) else None
     state["calendar"] = _calendar(calendar, utc_time(start) or "") if isinstance(calendar, list) else None
-    state["health"] = [{"type": str(h.get("type") or ""), "message": str(h.get("message") or "")}
+    state["health"] = [{"type": str(h.get("type") or ""), "message": str(h.get("message") or ""),
+                        "source": str(h.get("source") or ""), "wiki_url": str(h.get("wikiUrl") or "")}
                        for h in health if isinstance(h, dict)] if isinstance(health, list) else None
     return state, first
 

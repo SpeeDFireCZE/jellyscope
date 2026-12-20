@@ -151,7 +151,7 @@ print()
 print("--- (b) the administrator's Overview ---")
 admin = sign_in("admin")
 overview_html = admin.get("/").text
-check(cards_on(overview_html) == OVERVIEW and len(OVERVIEW) == 10,
+check(cards_on(overview_html) == OVERVIEW and len(OVERVIEW) == 11,
       f"/ has the OVERVIEW cards in order ({cards_on(overview_html)})")
 
 print()
@@ -184,8 +184,8 @@ print("--- (d) the custom dashboard with all the Overview's cards ---")
 admin_id = accounts.get_by_name("admin")["id"]
 cards.save_layout(OVERVIEW, admin_id)
 r = admin.get("/account/dashboard")
-check(r.status_code == 200, f"My dashboard with all ten cards is drawn ({r.status_code})")
-check(cards_on(r.text) == OVERVIEW and len(OVERVIEW) == 10, f"and it has all ten cards ({cards_on(r.text)})")
+check(r.status_code == 200, f"My dashboard with all eleven cards is drawn ({r.status_code})")
+check(cards_on(r.text) == OVERVIEW and len(OVERVIEW) == 11, f"and it has all eleven cards ({cards_on(r.text)})")
 on_overview, on_dashboard = wrappers(overview_html), wrappers(r.text)
 check(len(on_overview) == 4 and on_dashboard == on_overview,
       f"the live wrappers are the same as on / ({sorted(on_dashboard)} vs {sorted(on_overview)})")

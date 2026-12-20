@@ -1,0 +1,22 @@
+{#- The window with the Year in review: on the first whole page in the Year's window, once a year for an account
+    (web/base.py, year_greeting - asking uses it up). The Start ticket of the Year again: a cream part with the
+    invitation, a gold stub with the year. base.js opens it modal as the page loads; Close or Escape shuts it. -#}
+{%- set greeting = year_greeting() if year_greeting is defined else None %}
+{%- if greeting %}
+<dialog class="year-greeting" aria-labelledby="year-greeting-title" data-open-on-load>
+    <div class="year-greeting-ticket">
+        <div class="year-greeting-main">
+            <h2 id="year-greeting-title">
+                {%- if greeting.server %}{{ _("The server's {year} in review is here").format(year=greeting.year) }}
+                {%- else %}{{ _("Your {year} in review is here").format(year=greeting.year) }}{% endif -%}
+            </h2>
+            <p>{{ _("Hours, titles, genres and more - a short story with music.") }}</p>
+            <div class="year-greeting-actions">
+                <a class="year-greeting-open" href="{{ greeting.url }}" data-close-modal>{{ _("Open") }}</a>
+                <button type="button" class="year-greeting-close" data-close-modal>{{ _("Close") }}</button>
+            </div>
+        </div>
+        <div class="year-greeting-stub" aria-hidden="true">{{ greeting.year }}</div>
+    </div>
+</dialog>
+{%- endif %}

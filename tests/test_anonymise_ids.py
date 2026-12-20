@@ -2,7 +2,7 @@
 r"""With the names hidden, a viewer is known only by a stand-in id.
 
 Pages and the API show an account with hidden names the viewer "Viewer 2"
-instead, and instead of their id `skryto-2`. But whoever knew the real id
+instead, and instead of their id `hidden-2` (`skryto-2` until 18 Dec 2026). But whoever knew the real id
 from Jellyfin (it is in the profile's address, say) used to ask for it
 directly - `?user=<id>`, `/users/<id>` - and knew at once that "Viewer 2" is
 Petr. And the viewer menu on History listed the real names and ids outright.
@@ -88,7 +88,11 @@ check(access.viewer_from_address(STAND_IN[ADAM], reader_account) == ADAM,
       "the stand-in id is translated back to the viewer")
 check(access.viewer_from_address(ADAM, reader_account) not in (ADAM, None, ""),
       "somebody else's real id leads to nobody (not to „everybody“ either)")
-for nonsense in ("skryto-0", "skryto-99", "skryto-?", "skryto-1x"):
+check(all(value.startswith("hidden-") for value in STAND_IN.values()),
+      f"the stand-in ids are English, hidden-N (18 Dec 2026, TODO 0b) ({sorted(STAND_IN.values())})")
+check(access.viewer_from_address(STAND_IN[ADAM].replace("hidden-", "skryto-"), reader_account) == ADAM,
+      "an old skryto-N id still finds the viewer (bookmarks, API clients) until the old Czech addresses go")
+for nonsense in ("hidden-0", "hidden-99", "hidden-?", "hidden-1x", "skryto-0", "skryto-?"):
     check(access.viewer_from_address(nonsense, reader_account) not in (ADAM, ZDENA, None, ""),
           f"{nonsense}: leads to nobody")
 # A viewer from Jellyfin has the names hidden from the default setting already.

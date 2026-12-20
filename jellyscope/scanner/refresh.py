@@ -15,8 +15,10 @@ from ..jellyfin import (
     extract_streams,
     extract_tech_from_item,
 )
+from ..webhooks import sources as webhook_sources
 from .copies import recount_copies_after_sync
 from .merging import archive, duplicates_of_new, move_history
+from .series_genres import fill_series_genres
 from .sync import _item_row, _save_new_items, _sync_libraries, _sync_users
 from .task_state import (
     _clear_progress,
@@ -92,6 +94,7 @@ async def refresh_item(item_id: str) -> dict[str, Any]:
     try:
         async with JellyfinClient(*db.jellyfin_connection()) as client:
             found = await client.items_by_ids([item_id])
+            await fill_series_genres(client, found, {})
     except JellyfinError as exc:
         return {"status": "error", "message": i18n.error_text(exc)}
 
@@ -151,6 +154,7 @@ async def refresh_series(series_id: str) -> dict[str, Any]:
     try:
         async with JellyfinClient(*db.jellyfin_connection()) as client:
             found = await client.items_by_ids(ids)
+            await fill_series_genres(client, found, {})
     except JellyfinError as exc:
         return {"status": "error", "message": i18n.error_text(exc)}
 
@@ -317,6 +321,9 @@ async def sync_recent(max_items: int = 2000) -> dict[str, Any]:
                                   replaced=straightened.get("archived", 0),
                                   recreated=review.get("archived", 0))
         finish_task_log(scan_id, "done", total=seen, ok=added, message=message)
+        # The first sync of an empty library is no news: only titles added to a library we knew.
+        if since is not None:
+            webhook_sources.library_added(new_ids)
 
 
     # Only after the lock: the tech analysis takes it itself.

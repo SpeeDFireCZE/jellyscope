@@ -28,6 +28,8 @@ from .jellyfin import media_streams as jellyfin_streams
 from .jellyfin import selected_languages as jellyfin_languages
 from .jellyfin import source_bitrate as jellyfin_bitrate
 from .jellyfin import video_dimensions as jellyfin_dimensions
+from .webhooks import sources as webhook_sources
+from .webhooks import store as webhook_store
 
 log = logging.getLogger("jellyscope.collector")
 
@@ -395,10 +397,12 @@ async def poll_once(client: JellyfinClient, max_gap_seconds: int) -> dict[str, i
 
 
 def _find_session(conn: Any, key: str, session: dict[str, Any], item: dict[str, Any],
-                  play_state: dict[str, Any], now: str, snapshot_keys: tuple[str, ...] = ()) -> Any:
+                  play_state: dict[str, Any], now: str, snapshot_keys: tuple[str, ...] = (),
+                  notes: dict[str, bool] | None = None) -> Any:
     """The running record of this playback - by the key, taken over, or resumed after a pause.
 
-    `None` = there is no such thing and the playback is to be created as new.
+    `None` = there is no such thing and the playback is to be created as new. `notes["resumed"]` tells a closed
+    record opened again (the webhooks send it as a start, so a start and an end pair up).
     """
     existing = conn.execute(
         "SELECT id, last_seen_at, watched_seconds,"
@@ -417,6 +421,8 @@ def _find_session(conn: Any, key: str, session: dict[str, Any], item: dict[str, 
     if existing is None:
         existing = _resume_interrupted(
             conn, key, session, item, play_state.get("PositionTicks"), now)
+        if existing is not None and notes is not None:
+            notes["resumed"] = True
     return existing
 
 
@@ -654,8 +660,19 @@ def _continue_session(conn: Any, existing: Any, play_state: dict[str, Any], is_p
     )
 
 
-def _close_vanished(conn: Any, active_keys: list[str], now: str) -> int:
-    """Ends the active records Jellyfin no longer reports. Returns how many there were."""
+def _close_vanished(conn: Any, active_keys: list[str], now: str,
+                    read_closed: bool = False) -> tuple[int, list[dict[str, Any]]]:
+    """Ends the active records Jellyfin no longer reports. Returns how many there were and - when a webhook wants
+    them - the rows as they were, with the item's season and episode."""
+    closed: list[dict[str, Any]] = []
+    if read_closed:       # read only when a webhook wants them
+        vanished = "p.is_active = 1"
+        if active_keys:
+            vanished += f" AND p.session_key NOT IN ({','.join('?' for _ in active_keys)})"
+        closed = [dict(row) for row in conn.execute(
+            "SELECT p.user_name, p.item_name, p.item_type, p.series_name, p.client, p.device_name, p.play_method,"
+            " p.watched_seconds, i.parent_index_number, i.index_number FROM playback p"
+            f" LEFT JOIN items i ON i.id = p.item_id WHERE {vanished}", tuple(active_keys)).fetchall()]
     if active_keys:
         placeholders = ",".join("?" for _ in active_keys)
         cursor = conn.execute(
@@ -671,7 +688,7 @@ def _close_vanished(conn: Any, active_keys: list[str], now: str) -> int:
             "UPDATE playback SET is_active = 0, ended_at = ? WHERE is_active = 1",
             (now,),
         )
-    return cursor.rowcount
+    return cursor.rowcount, closed
 
 
 def _store_sessions(sessions: list[dict[str, Any]], max_gap_seconds: int) -> dict[str, int]:
@@ -680,7 +697,13 @@ def _store_sessions(sessions: list[dict[str, Any]], max_gap_seconds: int) -> dic
     now_dt = _parse(now)
 
     active_keys: list[str] = []
-    started = 0
+    started: list[tuple[dict[str, Any], dict[str, Any], bool]] = []
+    # Asked before the write: a failure here must not cost the snapshot.
+    try:
+        read_closed = webhook_store.any_subscriber(["playback.stopped"])
+    except Exception:  # noqa: BLE001
+        log.exception("webhooks: %s failed", "any_subscriber")
+        read_closed = False
 
     # Every key of the snapshot first: a running row of one of them is never taken over by another (A3-04).
     snapshot_keys = tuple(_session_key(s, s["NowPlayingItem"]) for s in sessions if s.get("NowPlayingItem"))
@@ -703,20 +726,27 @@ def _store_sessions(sessions: list[dict[str, Any]], max_gap_seconds: int) -> dic
             # stands and the average would claim the server did not keep up.
             fps_sample = stream["fps"] if stream["fps"] and not is_paused else None
 
-            existing = _find_session(conn, key, session, item, play_state, now, snapshot_keys)
+            notes: dict[str, bool] = {}
+            existing = _find_session(conn, key, session, item, play_state, now, snapshot_keys, notes)
             if existing is None:
                 _create_session(conn, key, session, item, play_state, is_paused, stream,
                                 chosen, fps_sample, now)
-                started += 1
+                started.append((session, item, False))
                 continue
+            if notes.get("resumed"):
+                started.append((session, item, True))
 
             _continue_session(conn, existing, play_state, is_paused, stream, chosen,
                               fps_sample, now, now_dt, max_gap_seconds)
 
         # Anything active in the database that Jellyfin no longer reports has ended.
-        ended = _close_vanished(conn, active_keys, now)
+        ended, closed = _close_vanished(conn, active_keys, now, read_closed)
 
-    return {"active": len(active_keys), "started": started, "ended": ended}
+    # The webhooks only after the write (the connection's block commits it).
+    for session, item, resumed in started:
+        webhook_sources.playback_started(session, item, resumed)
+    webhook_sources.playback_stopped(closed)
+    return {"active": len(active_keys), "started": len(started), "ended": ended}
 
 
 def _close_orphans_quietly() -> None:

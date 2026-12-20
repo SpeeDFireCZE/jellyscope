@@ -146,7 +146,7 @@ for address in (f"/album/{AURORA['id']}?days=30", f"/music/artist/{NLE['id']}?da
 reader_rights([*DEFAULTS, "music_who", "users"], anonymise=True)
 for address in (f"/album/{AURORA['id']}?days=30", f"/music/artist/{NLE['id']}?days=30"):
     s = reader.get(address).text
-    check("Kdo poslouchal" in s and not names_in(s) and 'href="/users/skryto-?' not in s,
+    check("Kdo poslouchal" in s and not names_in(s) and 'href="/users/hidden-?' not in s,
           f"with the right and anonymising the block has no names ({address.split('/')[2]}: {names_in(s)})")
 reader_rights(None)
 

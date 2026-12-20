@@ -360,7 +360,10 @@ calendar = state["calendar"]
 check([(c["title"], c["title_id"]) for c in calendar] == [("Nightingale Quartet - Blue Hour", 22), ("Paper Lanterns - Next Week", 51)]
       and calendar[0]["has_file"] is True and calendar[1]["has_file"] is False and calendar[0]["at"] < calendar[1]["at"],
       f"the calendar: albums by the release date, whether the album is on the disk ({[(c['title'], c['at']) for c in calendar]})")
-check(state["health"] == [{"type": "warning", "message": "Indexers unavailable due to failures: Test"}], "health checks")
+check([{k: h[k] for k in ("type", "message")} for h in state["health"]]
+      == [{"type": "warning", "message": "Indexers unavailable due to failures: Test"}]
+      and all({"source", "wiki_url"} <= set(h) for h in state["health"]),
+      "health checks (with their source and wiki link for the webhooks)")
 reads = len(live_requests)
 asyncio.run(lidarr.live_state())
 check(len(live_requests) == reads, "the second read within a minute comes from the cache")
@@ -525,6 +528,54 @@ try:
     check(False, "a non-ASCII digit is refused")
 except ValueError as error:
     check("TMDB" not in str(error), f"the id is checked as digits and the message no longer claims TMDB only ({error})")
+
+print()
+print("--- the quality and indexer of a download (19 Dec 2026) ---")
+from jellyscope import cards_lidarr  # noqa: E402
+from jellyscope.arr.lidarr import sync as lidarr_sync  # noqa: E402
+
+web = {"quality": {"id": 3, "name": "FLAC"}, "revision": {"version": 1}}
+other = {"quality": {"id": 7, "name": "MP3-320"}, "revision": {"version": 1}}
+one = progress.blocks([record(downloadId="A", indexer="TorrentLeech", quality=web)])[0]
+check((one["quality"], one["indexer"], one["languages"]) == ("FLAC", "TorrentLeech", []),
+      f"a download: its quality, indexer ({one.get('quality')}, {one.get('indexer')}, {one.get('languages')})")
+bare = progress.blocks([record(downloadId="", indexer=None, languages=None, quality=None)])[0]
+check((bare["quality"], bare["languages"], bare["indexer"]) == ("", [], ""), "a record without any of it: empty")
+numbers = {"item_id", "title_id", "resolution", "artist_id", "author_id", "size_bytes", "cf_score"}
+columns = {c: None if c in numbers else "" for c in lidarr_sync.COLUMNS}
+lidarr_sync._write([{**columns, "arr_id": 777001, "event_type": "grabbed", "happened_at": "2026-12-19 08:00:00",
+                    "title": "x", "indexer": "NZBgeek", "download_id": "DL-HISTORY"}])
+filled = progress._fill_indexers([record(downloadId="DL-HISTORY", indexer=None), record(downloadId="", indexer=None),
+                                  record(downloadId="DL-OTHER", indexer="Own")])
+check([r.get("indexer") for r in filled] == ["NZBgeek", None, "Own"],
+      f"an indexer missing in the queue is found in the history by the download's id ({[r.get('indexer') for r in filled]})")
+card_blocks = cards_lidarr.downloading({"available": True, "error": "", "blocks": [one], "more_count": 0, "incomplete": False,
+                                       "refresh": 5}, True)["blocks"]
+check(card_blocks and card_blocks[0]["release"] == ["FLAC", "from TorrentLeech"],
+      f"the card's line under the progress ({card_blocks[0].get('release') if card_blocks else None})")
+
+# Review fixes (19 Dec 2026): the newest grab wins, the queue's read really looks the indexer up, a block of two
+# different downloads says neither.
+lidarr_sync._write([{**columns, "arr_id": 777101, "event_type": "grabbed", "happened_at": "2026-12-19 09:00:00",
+                    "title": "x", "indexer": "Newer", "download_id": "DL-TWICE"},
+                   {**columns, "arr_id": 777102, "event_type": "grabbed", "happened_at": "2026-12-01 09:00:00",
+                    "title": "x", "indexer": "Older", "download_id": "DL-TWICE"}])
+check(progress._fill_indexers([record(downloadId="DL-TWICE", indexer=None)])[0]["indexer"] == "Newer",
+      "one download id grabbed twice: the newest grab's indexer")
+two = progress.blocks([record(downloadId="A", indexer="TorrentLeech", quality=web),
+                       record(downloadId="B", indexer="NZBgeek", quality=other)])[0]
+check(two["quality"] == "" and two["indexer"] == "" and sorted(d["indexer"] for d in two["downloads"]) == ["NZBgeek", "TorrentLeech"],
+      "two downloads of different quality and indexer: the block says neither, each download its own")
+
+saved_records = RECORDED["records"]
+RECORDED["records"] = [dict(r, indexer=None, downloadId="DL-LOAD") for r in saved_records]
+lidarr_sync._write([{**columns, "arr_id": 777201, "event_type": "grabbed", "happened_at": "2026-12-19 09:00:00",
+                    "title": "x", "indexer": "LoadIndexer", "download_id": "DL-LOAD"}])
+progress._memory = None
+check(any(block["indexer"] == "LoadIndexer" for block in read()["blocks"]),
+      "the queue's read looks up an indexer the queue does not name")
+RECORDED["records"] = saved_records
+progress._memory = None
 
 print()
 print(f"DONE - failures: {failures}")

@@ -124,8 +124,8 @@ check(s["days_left"] == 50 and s["disk_name"] == "Filmy" and s["free_space"] == 
       f"space_forecast: the disk that fills first ({s.get('days_left')}, {s.get('disk_name')})")
 db.set_setting("notify_space_days", "60")
 db.forget_settings()
-state = notifications._space_state()
-running_out, text = notifications._space_running_out(state)
+state = notifications.space_state()
+running_out, text = notifications.space_running_out(state)
 check(running_out and "Filmy" in text and state["values"]["days"] == "50",
       f"the alert names the disk and its days ({text!r})")
 

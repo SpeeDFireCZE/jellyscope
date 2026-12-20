@@ -111,7 +111,7 @@ check([i18n.translate(n, "cs") if n else "" for n, _ in cards_prowlarr.SECTIONS]
       and [len(j) for _, j in cards_prowlarr.SECTIONS] == [3, 4, 4, 3], "four sections of the page by the spec")
 check(all(k.area == "arr" and k.group == "Prowlarr" for k in CARDS), "the *Arr area, the Prowlarr group")
 check({k.key for k in CARDS if not k.uses_period} == {f"prowlarr_{j}" for j in NAMES[:3]}, "only the three live cards without a period")
-check(all(k in cards.ALL_CARDS for k in CARDS) and len(cards.ALL_CARDS) == 211, f"they are in the registry; there are 211 cards ({len(cards.ALL_CARDS)})")
+check(all(k in cards.ALL_CARDS for k in CARDS) and len(cards.ALL_CARDS) == 213, f"they are in the registry; there are 213 cards ({len(cards.ALL_CARDS)})")
 order = [k.key for k in cards.ALL_CARDS]
 check(order.index("prowlarr_live_numbers") == max(i for i, k in enumerate(order) if k.startswith("bazarr_")) + 1,
       "in the card offer they stand right after Bazarr's cards")

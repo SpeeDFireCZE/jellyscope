@@ -10,22 +10,17 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from .. import access, db, i18n
-from ..jellyfin import (
-    JellyfinClient,
-    JellyfinError,
-    extract_streams,
-    extract_tech_from_item,
-    extract_versions,
-    id_without_dashes,
-    video_range_of,
-)
+from ..jellyfin import (JellyfinClient, JellyfinError, extract_streams, extract_tech_from_item, extract_versions,
+                        id_without_dashes, video_range_of)
 from ..stats.kinds import NOT_LIBRARY_TYPES, is_video_library
+from ..webhooks import sources as webhook_sources
 from .copies import recount_copies_after_sync
 from .disk_snapshots import write_daily_snapshots
 from .disks import remember_folders
 from .free_space import remember_space_from_jellyfin
 from .item_types import is_wrapper
 from .merging import _old_to_merge
+from .series_genres import fill_series_genres, library_series_genres
 from .task_state import (
     _add_progress,
     _clear_progress,
@@ -84,6 +79,7 @@ async def sync_library() -> dict[str, Any]:
                     log.warning("the item count could not be determined: %s", exc)
                     total = 0
                 _start_progress("library", total)
+                known = await asyncio.to_thread(webhook_sources.items_by_library)      # webhooks: before the run
 
                 for library in libraries:
                     counts["items"] += await _sync_items_of_library(
@@ -100,6 +96,7 @@ async def sync_library() -> dict[str, Any]:
                 # would mark as "unseen" titles that are in Jellyfin as usual - they would disappear from the library
                 # and end in the archive. An unfinished sync rather changes nothing than lies.
                 if not stopped:
+                    await asyncio.to_thread(webhook_sources.full_sync_added, known)
                     _mark_missing(started_at, spared)
                     # Items of a kind that does not belong here (collections from Jellyfin 12 before the fix) go right
                     # away - not only after a restart, when clean_up_phantoms() runs at start-up.
@@ -481,6 +478,7 @@ async def _save_new_items(items: list[dict[str, Any]], library_id: Any,
     items = [i for i in items if not is_wrapper(i)]
     if not items:
         return []
+    await fill_series_genres(client, items, {})
 
     now = db.utcnow()
     known = _already_known([str(i["Id"]) for i in items if i.get("Id")])
@@ -552,6 +550,7 @@ async def _sync_items_of_library(
         _add_progress(len(batch))
 
     skipped = 0
+    series_genres = await library_series_genres(client, library["id"])
     async for item in client.iter_items(parent_id=library["id"]):
         # A guard on the item's kind. The server asks only for movies and episodes, but Jellyfin 12 can send a
         # collection instead of the movie in it (see CollapseBoxSetItems in jellyfin.py). What is neither a movie
@@ -573,6 +572,7 @@ async def _sync_items_of_library(
         if identity and item.get("Id"):
             seen_tmdb.append((identity, str(item["Id"])))
 
+        await fill_series_genres(client, [item], series_genres)
         batch.append(_item_row(item, library["id"], tech, now))
         count += 1
 

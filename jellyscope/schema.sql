@@ -853,3 +853,16 @@ CREATE INDEX IF NOT EXISTS idx_book_author ON book (author);
 CREATE INDEX IF NOT EXISTS idx_book_title_key ON book (title_key);
 -- "Are there books?" (the menu on every page): only the items that are in Jellyfin.
 CREATE INDEX IF NOT EXISTS idx_book_missing ON book (missing);
+
+-- Webhooks (jellyscope/webhooks/): where Jellyscope sends its events. `token` is a secret (the Bearer token and the
+-- key of the signature): never written into a page, masked in the log. `events`: the chosen keys of
+-- webhooks/catalog.py, comma-separated.
+CREATE TABLE IF NOT EXISTS webhooks (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    name        TEXT NOT NULL,
+    url         TEXT NOT NULL,
+    token       TEXT NOT NULL DEFAULT '',
+    events      TEXT NOT NULL DEFAULT '',
+    enabled     INTEGER NOT NULL DEFAULT 1,
+    created_at  TEXT NOT NULL
+);

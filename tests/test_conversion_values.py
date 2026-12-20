@@ -367,7 +367,7 @@ second = asyncio.run(notifications._report_change(notifications.EVENTS[1], True,
 notifications.send = real_send
 # _report_change answers "" (nothing changed), "sent" or "failed" since 24. 11. 2026; what was sent is the same.
 seen_notify["report"] = [bool(first), bool(second), sent]
-seen_notify["summary_due"] = [notifications._summary_due(_when(2026, 11, 25, 9, 0)), notifications._summary_due(_when(2026, 11, 26, 9, 0))]
+seen_notify["summary_due"] = [notifications.summary_due(_when(2026, 11, 25, 9, 0)), notifications.summary_due(_when(2026, 11, 26, 9, 0))]
 page = admin_client.get("/settings?section=notifications").text
 seen_notify["page"] = ["Sběrač stojí {minutes} min" in page, _old_notifications.PASSWORD in page, "smtp.test" in page, "admin@test" in page]
 check(seen_notify == EXPECTED_NOTIFY, f"the notifications send and show exactly what they did "

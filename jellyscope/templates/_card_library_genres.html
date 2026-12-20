@@ -1,0 +1,14 @@
+{# The card with the key `library_genres`: the movies and series of the library by genre
+   (stats.video_library_genres) - a series counts once, not per episode. A state, not a period.
+   Drawn on the Library page and in a custom dashboard. #}
+<div class="card">
+    <div class="card-head">
+        <h2>{{ _("Genres in the library") }}</h2>
+        <p class="card-note">{{ _("number of titles; a title with several genres counts towards each") }}</p>
+    </div>
+    {% if library_genres %}
+        {{ charts.hbar_chart(library_genres, 'label', 'titles', unit='') | safe }}
+    {% else %}
+        <p class="chart-empty">{{ _("No title in the library has a genre.") }}</p>
+    {% endif %}
+</div>

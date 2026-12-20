@@ -165,8 +165,8 @@ for path in ("/%2Fevil.example/login?od=1", "//evil.example/login?od=1", "/%5Cev
     response = admin.get(path, follow_redirects=False)
     target = response.headers.get("location", "")
     check(not target.startswith(("//", "/\\")), f"{path}: the redirect stays on this server ({response.status_code}, {target!r})")
-response = admin.get("/users/skryto-%3F?od=1", follow_redirects=False)
-check(response.headers.get("location", "").startswith("/users/skryto-%3F?"),
+response = admin.get("/users/hidden-%3F?od=1", follow_redirects=False)
+check(response.headers.get("location", "").startswith("/users/hidden-%3F?"),
       f"an encoded segment stays encoded in the redirect ({response.headers.get('location')!r})")
 # The API never read any of those names (its own are English), so it keeps its own answer to an
 # unknown parameter - a JSON 400 naming the parameter that was sent, not a redirect to a new name.

@@ -351,6 +351,7 @@ async def _fetch(full: bool | None) -> dict[str, Any]:
         full = await asyncio.to_thread(_full_pass_due) if full is None else full
         now = datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S.%f")
         albums = {r["id"]: r["name"] for r in db.query_all("SELECT id, name FROM music_album")}
+        known_albums = set(albums)
         artists: tuple[dict[str, str], dict[str, str]] = ({}, {})
         # The keys of the result are shown in Settings > Tasks and stored with the task log.
         result: dict[str, Any] = {"library_count": len(libraries), "full": full, "artist_count": 0, "album_count": 0, "track_count": 0, "new_count": 0}
@@ -359,6 +360,11 @@ async def _fetch(full: bool | None) -> dict[str, Any]:
                 read, new = await _walk(client, item_type, table, _text(library.get("ItemId")), full, now, albums, artists)
                 result[{"MusicArtist": "artist_count", "MusicAlbum": "album_count", "Audio": "track_count"}[item_type]] += read
                 result["new_count"] += new
+        # The webhooks: the albums added to a music library we knew (the first sync of an empty one is no news).
+        if known_albums:
+            from ..webhooks import sources as webhook_sources     # here: the package loads nothing else
+
+            await asyncio.to_thread(webhook_sources.music_added, [a for a in albums if a not in known_albums])
     # Work over whole tables (and the whole history) in a thread: the task runs in the server's main
     # loop and the web and the collector would stand still meanwhile.
     await asyncio.to_thread(_add_artists, *artists, now)

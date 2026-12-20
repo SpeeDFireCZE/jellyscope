@@ -23,6 +23,7 @@ from .base import (
     templates,
 )
 from .periods import (
+    GENRES_KIND_SESSION_KEY,
     TOP_KIND_SESSION_KEY,
     _days,
     _growth_disk,
@@ -49,6 +50,7 @@ def _card_choices(request: Request, kind: str | None = None,
     top_kind = top_kind if top_kind is not None else request.query_params.get("top_kind")
     return {"kind": _kind(request, kind),
             "top_kind": _kind(request, top_kind, TOP_KIND_SESSION_KEY),
+            "genres_kind": _kind(request, request.query_params.get("genres_kind"), GENRES_KIND_SESSION_KEY),
             # The disk above the Library growth chart - from the address of every page
             # with a dashboard (Overview, custom, My dashboard), otherwise from the session.
             "growth_disk": _growth_disk(request, request.query_params.get("growth_disk"))}

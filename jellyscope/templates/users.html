@@ -6,6 +6,9 @@
 <div class="page-head">
     <div>
         <h1>{{ _("Users") }}</h1>
+        {% if server_year_review %}
+        <p class="year-entry"><a class="btn" href="/year/{{ server_year_review }}">{{ _("The server's year in review {year}").format(year=server_year_review) }}</a></p>
+        {% endif %}
         <p class="subtitle">
             {# Three whole sentences: for a custom range there is no period label ("za posledních ."
                would be left), for a year it would come out as "za posledních rok". #}

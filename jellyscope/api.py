@@ -968,7 +968,7 @@ def history_user(token: dict[str, Any], query: api_query.Query) -> str | None:
 
     One rule for every history of the API (playbacks, listens, readings). An empty `user=` the guide showed as
     "everyone" is taken as without it. With hidden names only a substitute id, as the API itself returns
-    (`skryto-2`); the real id of another viewer finds nothing - otherwise it would tell who "Viewer 2" is.
+    (`hidden-2`); the real id of another viewer finds nothing - otherwise it would tell who "Viewer 2" is.
     Another viewer's history for a viewer's key is a 403 - it used to be quietly rewritten to the own viewer
     and the tool believed it had someone else's data.
     """

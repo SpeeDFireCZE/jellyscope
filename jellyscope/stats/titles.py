@@ -4,6 +4,7 @@ Part of the statistics package (see jellyscope/stats/__init__.py)."""
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable, Mapping
 from typing import Any
 
 from .. import db
@@ -95,8 +96,8 @@ def extra_copies(bounds: tuple[Any, Any], condition: str, params: tuple[Any, ...
     return int(rows[0]["extra"] or 0) if rows else 0
 
 
-def title_key(row: dict[str, Any],
-              by_name: dict[str, str] | None = None) -> tuple[str, str, bool]:
+def title_key(row: Mapping[str, Any],
+              by_name: Mapping[str, Any] | None = None) -> tuple[str, str, bool]:
     """Which group a history row belongs to: (key, label, is it a series).
 
     The order goes from the most reliable data to the weakest:
@@ -190,6 +191,33 @@ TITLE_GROUP_COLUMNS = """
 """
 
 
+def series_by_name(rows: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
+    """The map title_key() puts a record under its series by: a series' name -> its id, "episode:<name>" -> (the
+    series' id, its name). Built from the rows first, then from the library (the Year in review uses it too)."""
+    # First we go through the rows and remember which series name belongs to which id. Only then the groups are
+    # built - otherwise the same series would split by whether the record knows the id.
+    by_name: dict[str, Any] = {}
+    for row in rows:
+        if not row.get("series_id"):
+            continue
+        for name in (row.get("series_name"), row.get("i_series_name"),
+                     series_from_name(row.get("item_name"))):
+            if name:
+                by_name.setdefault(str(name).strip().lower(),
+                                   str(row["series_id"]))
+
+    # We add the names from the library, not only from the result's rows: a series of which only an orphaned record
+    # is in the period would otherwise be missing from the map and would have nothing to be assigned to.
+    for series_id, name in _series_names().items():
+        by_name.setdefault(name.strip().lower(), series_id)
+
+    # And the episode names. It solves the case where a record carries only the episode's name ("The Bells") and
+    # nothing leads to the item any more - the overview would otherwise make a "movie" of its own of it beside the
+    # series it belongs to.
+    by_name.update(_episodes_by_name())
+    return by_name
+
+
 def _merge_titles(rows: list[dict[str, Any]], kind: str, limit: int,
                   values: dict[str, str],
                   carry: tuple[str, ...] = (),
@@ -220,28 +248,7 @@ def _merge_titles(rows: list[dict[str, Any]], kind: str, limit: int,
     It merges in Python, not in SQL: the group's key can fall back to parsing the name ("Series - s01e01 -
     Episode") and that cannot be written understandably in SQL in either of the two databases.
     """
-    # First we go through the rows and remember which series name belongs to which id. Only then the groups are
-    # built - otherwise the same series would split by whether the record knows the id.
-    by_name: dict[str, str] = {}
-    for row in rows:
-        if not row.get("series_id"):
-            continue
-        for name in (row.get("series_name"), row.get("i_series_name"),
-                     series_from_name(row.get("item_name"))):
-            if name:
-                by_name.setdefault(str(name).strip().lower(),
-                                   str(row["series_id"]))
-
-    # We add the names from the library, not only from the result's rows: a series of which only an orphaned record
-    # is in the period would otherwise be missing from the map and would have nothing to be assigned to.
-    for series_id, name in _series_names().items():
-        by_name.setdefault(name.strip().lower(), series_id)
-
-    # And the episode names. It solves the case where a record carries only the episode's name ("The Bells") and
-    # nothing leads to the item any more - the overview would otherwise make a "movie" of its own of it beside the
-    # series it belongs to.
-    by_name.update(_episodes_by_name())
-
+    by_name = series_by_name(rows)
     groups: dict[str, dict[str, Any]] = {}
 
     for row in rows:

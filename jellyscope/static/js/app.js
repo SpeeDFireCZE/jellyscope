@@ -1185,6 +1185,7 @@ document.addEventListener("click", function (event) {
     var CHOICES = {
         kind: ["#daily-card [data-kind].active", "kind"],
         top_kind: ["#top-items-card [data-kind].active", "kind"],
+        genres_kind: ["#genres-card [data-kind].active", "kind"],
         growth_disk: ["#library-growth [data-growth-disk].active", "growthDisk"]
     };
 
@@ -2441,6 +2442,7 @@ document.addEventListener("click", function (event) {
 
     switchableCard("daily-card", "/video/partials/daily", "kind");
     switchableCard("top-items-card", "/video/partials/top-items", "top_kind");
+    switchableCard("genres-card", "/video/partials/genres", "genres_kind");
 })();
 
 // ------------------------------------------------------------------

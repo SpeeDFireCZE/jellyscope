@@ -156,6 +156,9 @@ async def check(forced: bool = False) -> dict[str, Any]:
 
     if is_newer(version, __version__):
         log.info("a new version %s is available (running %s)", version, __version__)
+        from .webhooks import sources as webhook_sources
+
+        webhook_sources.update_found(version, __version__)
 
     # Translations apart: they have no version number to tell them by.
     # When it fails, what was there stays - better than throwing away the

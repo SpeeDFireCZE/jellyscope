@@ -34,7 +34,7 @@ from typing import Any
 
 from . import formatting, i18n, insights, stats
 from .arr import radarr
-from .cards_base import Card, _once, current_is_admin, duration, live, per_item
+from .cards_base import Card, _once, current_is_admin, duration, live, per_item, release_details
 from .i18n import translate as _t
 
 # The sections of the page /arr/radarr and the names of their cards, in the order on
@@ -168,7 +168,7 @@ def _downloads_for_template(item: dict[str, Any]) -> dict[str, Any]:
     if item["client"]:
         details.append(item["client"] + (f" ({item['protocol']})" if item["protocol"] else ""))
     return {**item, "state_text": _t(label) if item["state"] in DOWNLOAD_STATES else label, "state_class": css_class,
-            "details": details}
+            "details": details, "release": release_details(item)}
 
 
 def downloading(state: dict[str, Any], admin: bool) -> dict[str, Any]:

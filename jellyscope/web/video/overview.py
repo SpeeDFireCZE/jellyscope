@@ -12,7 +12,7 @@ from fastapi import APIRouter, Depends, Request
 from fastapi.responses import HTMLResponse
 
 from ... import cards, stats
-from ..periods import _days, _kind
+from ..periods import GENRES_KIND_SESSION_KEY, _days, _kind
 from ..dashboards import _card_choices
 from ..base import _context, require_login, templates
 
@@ -67,4 +67,22 @@ def daily_partial(
         kind=kind,
         daily=stats.daily_activity_split(days),
         others=stats.others_breakdown(days),
+    ))
+
+
+@router.get("/video/partials/genres", response_class=HTMLResponse)
+def genres_partial(
+    request: Request,
+    kind: str | None = None,
+    days: int | None = None,
+    since: str | None = None,
+    until: str | None = None,
+    account: dict[str, Any] = Depends(require_login),
+):
+    """Only the "Genres" card, for its own movies / TV shows switch (like daily_partial and the Most watched titles)."""
+    kind = _kind(request, kind, GENRES_KIND_SESSION_KEY)
+    return templates.TemplateResponse(request, "_card_genres.html", _context(
+        request, account,
+        genres_kind=kind,
+        genres=stats.watched_genres(_days(request, days, since, until), kind=kind),
     ))

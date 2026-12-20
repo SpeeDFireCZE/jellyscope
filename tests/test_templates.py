@@ -82,8 +82,9 @@ CARD_TEMPLATES_OF_PAGES = {"_now_playing.html", "_recently_added.html", "_networ
 DEV = (PROJECT / "jellyscope" / "devtools.py").is_file()
 DEV_ONLY_TEMPLATES = {"settings/_devtools_events.html"}
 DEV_GUARD = "{% if devtools_date is defined %}"
-# The Jinja globals only devtools.py registers (dev only): in prod a template reads them under the guard above.
-DEV_ONLY_GLOBALS = {"devtools_date"}
+# The Jinja globals only devtools.py registers (dev only): in prod a template reads them only under `is defined` -
+# the seasonal date (the guard above) and the choice of the Year's music (templates/year.html).
+DEV_ONLY_GLOBALS = {"devtools_date", "devtools_music"}
 
 # Templates nothing refers to, each with the reason it stays.
 UNUSED_TEMPLATES: dict[str, str] = {}

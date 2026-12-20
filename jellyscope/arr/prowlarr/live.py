@@ -179,7 +179,9 @@ async def _load(url: str, key: str,
     if applications is not None:
         state["app_count"] = len(applications)
     if health is not None:
-        state["health"] = [{"type": str(h.get("type") or ""), "message": str(h.get("message") or "")} for h in health]
+        state["health"] = [{"type": str(h.get("type") or ""), "message": str(h.get("message") or ""),
+                            "source": str(h.get("source") or ""), "wiki_url": str(h.get("wikiUrl") or "")}
+                           for h in health]
         state["warnings"] = len(state["health"])
     return state, first, _sample(indexers, blocks, now)
 

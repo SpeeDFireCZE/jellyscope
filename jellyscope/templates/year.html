@@ -1,0 +1,310 @@
+{#- The Year in review (web/users.py: viewer_year_page, server_year_page; the data stats/year.py).
+
+   "Your year as a film": every slide with data is a <section class="year-slide" data-slide="…"> with a colour field
+   (year-theme-*), an entrance of its own (year-in-*) and one prop that belongs to what it says - the film leader's
+   countdown, the marquee's bulbs, the film strip, posters dealt like cards, a clock dial, two tickets, a medal. Two
+   slides in a row never share a colour (the order below keeps it so even with slides left out) - each tap is a cut.
+   data-tone says whether the field is light or dark, the story's bar and buttons follow it. A slide without data is
+   not drawn at all. Without JavaScript it is a page of colour cards one under another; static/js/year.js turns it
+   into a story and draws the summary as an image from the summary slide's data-* (no data leaves the server).
+
+   The lines in italics of each slide (year-quip) answer the numbers - a short year gets a different line from a long
+   one. The Czech ones never say a past-tense verb of the viewer (they would need a gender).
+
+   `server` = the server's year (the administrator's): the same slides in the third person, without "You and the
+   others" and without any viewer's name. Of the other viewers a viewer's year shows only the place (the top five)
+   or the share of viewers with less (the rest) - stats/year.py never gives both - and the titles the viewer saw
+   first. A number that counts up carries data-count (the value) and data-shown (the value as the page writes it) -
+   the script replaces data-shown in the text while counting, so the word form next to it stays right. -#}
+{%- from "_macros.html" import head -%}
+{%- set months = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October",
+                  "November", "December"] -%}
+{%- set parts = {"morning": "Early bird", "afternoon": "Afternoon calm", "evening": "Evening classic",
+                 "night": "Night owl"} -%}
+{%- set subject = _("The whole server") if server else user.name -%}
+{%- set rounded_hours = story.hours | round | int -%}
+{%- set hours_text = _n("{n} hours", rounded_hours) -%}
+{#- The viewer's place among the others, or the share below them - on its slide and in the summary's image (the
+    server's year has neither). -#}
+{%- if server or not (story.rank or story.above_percent) -%}
+    {%- set standing = "" -%}
+{%- elif story.rank == 1 -%}
+    {%- set standing = _("Nobody watched more than you") -%}
+{%- elif story.rank -%}
+    {%- set standing = _("You are number {rank} among the viewers").format(rank=story.rank) -%}
+{%- else -%}
+    {%- set standing = _("More than {percent} % of the viewers watched less than you").format(percent=story.above_percent) -%}
+{%- endif -%}
+{#- The lines that answer the numbers. -#}
+{%- if server -%}
+    {%- if story.hours < 50 -%}{%- set hours_quip = _("A quiet year on the server.") -%}
+    {%- elif story.hours < 500 -%}{%- set hours_quip = _("The server earned its electricity.") -%}
+    {%- else -%}{%- set hours_quip = _("The server barely got a night off.") -%}{%- endif -%}
+{%- else -%}
+    {%- if story.hours < 10 -%}{%- set hours_quip = _("Just a few moments this year - the screen got some rest.") -%}
+    {%- elif story.hours < 50 -%}{%- set hours_quip = _("A handful of proper evenings.") -%}
+    {%- elif story.hours < 150 -%}{%- set hours_quip = _("The couch knows your shape by now.") -%}
+    {%- elif story.hours < 500 -%}{%- set hours_quip = _("That is practically a second job.") -%}
+    {%- else -%}{%- set hours_quip = _("At this point you live here.") -%}{%- endif -%}
+{%- endif -%}
+{%- if story.titles < 5 -%}{%- set plays_quip = _("Few titles, chosen well.") -%}
+{%- elif story.titles < 30 -%}{%- set plays_quip = _("A nicely varied menu.") -%}
+{%- else -%}{%- set plays_quip = _("Trying everything is a style too.") -%}{%- endif -%}
+{%- macro counted(n, text, extra="") -%}
+<p class="year-big{{ extra }}" data-count="{{ n }}" data-shown="{{ n | number }}">{{ text }}</p>
+{%- endmacro -%}
+<!doctype html>
+<html lang="{{ ui_language | default(current_language()) }}">
+<head>
+    {{ head(_("Year in review") ~ " " ~ year) }}
+    <script src="/static/js/year-music.js?v={{ asset_version }}" defer></script>
+    <script src="/static/js/year.js?v={{ asset_version }}" defer></script>
+</head>
+<body class="year-page">
+<main class="year-story" data-back="{{ back_url }}" data-label-close="{{ _('Close') }}"
+      data-label-pause="{{ _('Pause the story') }}" data-label-play="{{ _('Play the story') }}"
+      data-label-fullscreen="{{ _('Full screen') }}" data-label-start="{{ _('Start') }}" data-label-sound="{{ _('Sound') }}"
+      data-label-music="{{ _('Music') }}"
+      {#- The names of the pieces in the order of KEYS in static/js/year-music.js - in dev only (jellyscope/devtools.py):
+          there the Music button and ?music=N choose the piece, in prod every start plays one at random. #}
+      {% if devtools_music is defined %}data-music-names="{{ [_('A spy on a mission'), _('A neon night'), _('Another world'), _('The city at night'), _('An epic saga')] | join('|') }}"{% endif %}
+      data-label-save="{{ _('Save as image') }}" data-label-share="{{ _('Share image') }}">
+
+<section class="year-slide year-theme-violet year-in-iris" data-slide="intro" data-tone="dark">
+    <div class="year-leader" aria-hidden="true"><span>3</span><span>2</span><span>1</span></div>
+    <p class="year-intro-label">{{ _("Year in review") }}</p>
+    <h1 class="year-title">{{ year }}</h1>
+    <p class="year-intro-name">{{ subject }}</p>
+</section>
+
+<section class="year-slide year-theme-gold year-in-wipe" data-slide="hours" data-tone="light">
+    <div class="year-marquee" aria-hidden="true"></div>
+    <h2>{{ _("Played on the server this year") if server else _("In front of the screen this year") }}</h2>
+    {{ counted(rounded_hours, hours_text, " year-punch") }}
+    {% set whole_days = (story.hours // 24) | int %}
+    {% if whole_days >= 1 %}<p class="year-line">{{ (_("That is more than {days}.") if story.hours > whole_days * 24 else _("That is {days}.")).format(days=_n("{n} days", whole_days)) }}</p>{% endif %}
+    <p class="year-quip">{{ hours_quip }}</p>
+</section>
+
+<section class="year-slide year-theme-blue year-in-rise" data-slide="plays" data-tone="dark">
+    <div class="year-filmstrip" aria-hidden="true"></div>
+    <h2>{{ _("Plays this year") }}</h2>
+    {{ counted(story.plays, _n("{n} plays", story.plays), " year-punch") }}
+    <p class="year-line">{{ _n("{n} titles", story.titles) }}</p>
+    <p class="year-quip">{{ plays_quip }}</p>
+</section>
+
+{% macro top_slide(kind, titles, theme, entrance, heading, quip) %}
+<section class="year-slide {{ theme }} {{ entrance }}" data-slide="{{ kind }}" data-tone="dark">
+    <h2>{{ heading }}</h2>
+    <ol class="year-top">
+        {% for title in titles %}
+        <li class="year-top-item" style="--i: {{ loop.index0 }}">
+            <span class="year-poster" data-initial="{{ title.title[:1] }}">{% if title.poster %}<img src="{{ title.poster }}" alt="" data-on-error="hide">{% endif %}</span>
+            <span class="year-top-name">{{ title.title }}</span>
+            <span class="year-top-hours">{{ title.hours | hours }}</span>
+        </li>
+        {% endfor %}
+    </ol>
+    <p class="year-quip">{{ quip }}</p>
+</section>
+{% endmacro %}
+{# Films and shows apart: a show adds up all its episodes and would always win a mixed list. #}
+{% if story.top_movies %}{{ top_slide("top_movies", story.top_movies, "year-theme-ink", "year-in-zoom",
+    _("The server's top films") if server else _("Your top films"),
+    _("Film of the year: {title}.").format(title=story.top_movies[0].title)) }}{% endif %}
+{% if story.top_series %}{{ top_slide("top_series", story.top_series, "year-theme-violet", "year-in-flip",
+    _("The server's top shows") if server else _("Your top shows"),
+    _("Show of the year: {title}.").format(title=story.top_series[0].title)) }}{% endif %}
+
+{% if story.genres %}
+<section class="year-slide year-theme-pink year-in-slant" data-slide="genres" data-tone="light">
+    <h2>{{ _("The server's genres") if server else _("Your genres") }}</h2>
+    <ol class="year-bars">
+        {% for genre in story.genres %}
+        <li class="year-bar-row" style="--i: {{ loop.index0 }}; --p: {{ genre.percent | round(1) }}">
+            <span class="year-bar-name">{{ genre.label }}</span>
+            <span class="year-bar-value">{{ genre.percent | percent(0) }}</span>
+            <span class="year-bar-track" aria-hidden="true"><span class="year-bar-fill"></span></span>
+        </li>
+        {% endfor %}
+    </ol>
+    <p class="year-quip">{{ _("{genre} sets the tone.").format(genre=story.genres[0].label) }}</p>
+    <p class="year-note">{{ _("The share of the watching time - a title counts in each of its genres.") }}</p>
+</section>
+{% endif %}
+
+{% if story.binge %}
+<section class="year-slide year-theme-red year-in-curtain" data-slide="binge" data-tone="dark">
+    <h2>{{ _("The longest binge") }}</h2>
+    {{ counted(story.binge.episodes, _n("{n} episodes", story.binge.episodes), " year-punch") }}
+    <div class="year-frames" aria-hidden="true">{% for number in range([story.binge.episodes, 12] | min) %}<span class="year-frame" style="--i: {{ number }}"></span>{% endfor %}</div>
+    <p class="year-line year-strong">{{ story.binge.title }}</p>
+    <p class="year-line">{{ story.binge.day | czech_date }}</p>
+    {% if story.binge.episodes <= 3 %}{% set binge_quip = _("Just one more episode...") %}
+    {% elif story.binge.episodes <= 6 %}{% set binge_quip = _("Sleep can wait.") %}
+    {% else %}{% set binge_quip = _("One show, one night, no mercy.") %}{% endif %}
+    <p class="year-quip">{{ binge_quip }}</p>
+</section>
+{% endif %}
+
+{% if story.peak %}
+{% set daytime = story.peak in ("morning", "afternoon") %}
+<section class="year-slide {{ 'year-theme-gold' if daytime else 'year-theme-blue' }} year-in-spin" data-slide="when" data-tone="{{ 'light' if daytime else 'dark' }}">
+    <div class="year-dial" style="--hour12: {{ story.peak_hour % 12 }}" aria-hidden="true">
+        <span class="year-dial-number year-dial-12">12</span><span class="year-dial-number year-dial-3">3</span>
+        <span class="year-dial-number year-dial-6">6</span><span class="year-dial-number year-dial-9">9</span>
+        <span class="year-dial-minute"></span><span class="year-dial-hand"></span>
+    </div>
+    <h2>{{ _("When the server plays") if server else _("When you watch") }}</h2>
+    <p class="year-big year-big-text year-drop">{{ _(parts[story.peak]) }}</p>
+    <p class="year-line">{{ _("Most of it at {hour}:00").format(hour=story.peak_hour) }}</p>
+    {% if story.peak_month %}<p class="year-line">{{ _("The strongest month: {month}").format(month=_(months[story.peak_month - 1])) }}</p>{% endif %}
+    {% if story.peak == "morning" %}{% set when_quip = _("The server is up early too.") if server else _("The early bird gets the movie.") %}
+    {% elif story.peak == "afternoon" %}{% set when_quip = _("Afternoons belong to the screen.") %}
+    {% elif story.peak == "evening" %}{% set when_quip = _("The classic: dinner, couch, play.") %}
+    {% else %}{% set when_quip = _("The server works the night shift.") if server else _("While others sleep, you press play.") %}{% endif %}
+    <p class="year-quip">{{ when_quip }}</p>
+</section>
+{% endif %}
+
+{% if story.first %}
+<section class="year-slide year-theme-cyan year-in-slide" data-slide="first_last" data-tone="light">
+    <h2>{{ _("The first and the last") }}</h2>
+    <div class="year-tickets">
+        <div class="year-ticket year-ticket-first">
+            <p class="year-ticket-label">{{ _("The first title of the year") }}</p>
+            <p class="year-ticket-title">{{ story.first.title }}</p>
+            <p class="year-ticket-date">{{ story.first.at[:10] | czech_date }}</p>
+        </div>
+        <div class="year-ticket year-ticket-last">
+            <p class="year-ticket-label">{{ _("The last one so far") }}</p>
+            <p class="year-ticket-title">{{ story.last.title }}</p>
+            <p class="year-ticket-date">{{ story.last.at[:10] | czech_date }}</p>
+        </div>
+    </div>
+</section>
+{% endif %}
+
+{% if story.device %}
+<section class="year-slide year-theme-blue year-in-crt" data-slide="device" data-tone="dark">
+    <h2>{{ _("The favourite device") if server else _("Your favourite device") }}</h2>
+    <div class="year-screen">
+        <p class="year-big year-big-text">{{ story.device.name }}</p>
+        {% if story.device.client %}<p class="year-line">{{ story.device.client }}</p>{% endif %}
+    </div>
+    <p class="year-line year-strong">{{ story.device.hours | hours }}</p>
+    <p class="year-quip">{{ _("{device} deserves a present.").format(device=story.device.name) }}</p>
+</section>
+{% endif %}
+
+{% if standing or (not server and story.firsts) %}
+<section class="year-slide year-theme-gold year-in-drop" data-slide="others" data-tone="light">
+    <h2>{{ _("You and the others") }}</h2>
+    {% if story.rank %}
+    <div class="year-medal year-medal-{{ [story.rank, 4] | min }}" aria-hidden="true"><span class="year-medal-ribbon"></span><span class="year-medal-disc">{{ story.rank }}</span></div>
+    {% elif story.above_percent %}
+    <div class="year-share-ring" style="--share: {{ story.above_percent }}" aria-hidden="true"><span>{{ story.above_percent }} %</span></div>
+    {% endif %}
+    {% if standing %}<p class="year-big year-big-text">{{ standing }}</p>{% endif %}
+    {% if story.rank == 1 %}{% set others_quip = _("Gold medal in watching.") %}
+    {% elif story.rank and story.rank <= 3 %}{% set others_quip = _("On the podium.") %}
+    {% elif story.rank %}{% set others_quip = _("Just off the podium - next year?") %}
+    {% elif story.above_percent and story.above_percent >= 50 %}{% set others_quip = _("Ahead of most of the crowd.") %}
+    {% else %}{% set others_quip = _("Quality over quantity.") %}{% endif %}
+    <p class="year-quip">{{ others_quip }}</p>
+    {% if story.firsts %}
+    <p class="year-label">{{ _("This year these started on the server with you first:") }}</p>
+    <ul class="year-list">{% for title in story.firsts %}<li><span class="year-list-name">{{ title }}</span></li>{% endfor %}</ul>
+    {% endif %}
+</section>
+{% endif %}
+
+{% if story.last_year_hours %}
+{% set change = ((story.hours - story.last_year_hours) / story.last_year_hours * 100) | round | int %}
+<section class="year-slide year-theme-pink year-in-wipe-up" data-slide="last_year" data-tone="light">
+    <h2>{{ _("Compared with last year") }}</h2>
+    <div class="year-arrow {{ 'year-arrow-up' if change > 0 else ('year-arrow-down' if change < 0 else 'year-arrow-flat') }}" aria-hidden="true"></div>
+    <p class="year-big year-big-text">
+        {% if change > 0 %}{{ _("{percent} % more than last year").format(percent=change) }}
+        {% elif change < 0 %}{{ _("{percent} % less than last year").format(percent=-change) }}
+        {% else %}{{ _("As much as last year") }}{% endif %}
+    </p>
+    <p class="year-line">{{ _("Last year: {hours}").format(hours=story.last_year_hours | hours) }}</p>
+    {% if change > 0 %}<p class="year-quip">{{ _("This year the volume went up.") }}</p>
+    {% elif change < 0 %}<p class="year-quip">{{ _("A calmer year than the last one.") }}</p>{% endif %}
+</section>
+{% endif %}
+
+{% if story.music %}
+<section class="year-slide year-theme-cyan year-in-beat" data-slide="music" data-tone="light">
+    <div class="year-eq" aria-hidden="true"><span></span><span></span><span></span><span></span><span></span></div>
+    <h2>{{ _("Music") }}</h2>
+    <p class="year-big year-big-text">{{ story.music.hours | hours }}</p>
+    {% if story.music.artist %}<p class="year-line year-strong">{{ _("Most of all: {name}").format(name=story.music.artist) }}</p>{% endif %}
+    <p class="year-quip">{{ _("The speakers had their year too.") if server else _("Your ears had fun too.") }}</p>
+</section>
+{% endif %}
+
+{% if story.books %}
+<section class="year-slide year-theme-cream year-in-page" data-slide="books" data-tone="light">
+    <h2>{{ _("Books") }}</h2>
+    {% if story.books.title %}<p class="year-book">{{ story.books.title }}</p>{% endif %}
+    <p class="year-big year-big-text">{{ story.books.hours | hours }}</p>
+    <p class="year-quip">{{ _("Between the episodes, a chapter.") }}</p>
+</section>
+{% endif %}
+
+{#- A toast to the next year, right before the summary: a line of its own for each place of the top five, the share
+    for the others, one for the server. The coming year is counted from the year, so the slide holds every year. -#}
+{% set coming = year + 1 %}
+{% if server %}{% set toast = _("More films, more shows, more evenings together in {year}.") %}
+{% elif story.rank == 1 %}{% set toast = _("First place this year. In {year}, defend it.") %}
+{% elif story.rank == 2 %}{% set toast = _("So close to first. In {year}, go and take it.") %}
+{% elif story.rank == 3 %}{% set toast = _("Bronze this year. In {year}, aim for gold.") %}
+{% elif story.rank == 4 %}{% set toast = _("Fourth this year - in {year} the podium is one step away.") %}
+{% elif story.rank == 5 %}{% set toast = _("Fifth this year - in {year}, climb higher.") %}
+{% elif story.above_percent and story.above_percent >= 70 %}{% set toast = _("Ahead of nearly everyone. In {year}, the top five are waiting.") %}
+{% elif story.above_percent and story.above_percent >= 40 %}{% set toast = _("Right in the thick of it. In {year}, pull ahead.") %}
+{% else %}{% set toast = _("A fresh year, a fresh watchlist - see you in {year}.") %}{% endif %}
+<section class="year-slide year-theme-ink year-in-burst" data-slide="next_year" data-tone="dark">
+    <div class="year-fireworks" aria-hidden="true"><span></span><span></span><span></span></div>
+    <h2>{{ _("Here's to {year}!").format(year=coming) }}</h2>
+    <p class="year-next">{{ coming }}</p>
+    <p class="year-quip">{{ toast.format(year=coming) }}</p>
+</section>
+
+{#- The summary: with the script it is the picture itself (the same canvas that is saved and shared - year.js), the
+    text below stays for screen readers and for a page without the script. -#}
+<section class="year-slide year-theme-violet year-in-iris" data-slide="summary" data-tone="dark"
+         data-year="{{ year }}" data-name="{{ subject }}" data-hours="{{ hours_text }}"
+         data-genre="{{ story.genres[0].label if story.genres else '' }}" data-rank="{{ standing }}"
+         data-heading="{{ _('Year in review') }}" data-label-hours="{{ _('Hours') }}" data-label-genre="{{ _('Genre') }}"
+         data-label-movies="{{ _('Top films') }}" data-label-series="{{ _('Top shows') }}">
+    <div class="year-summary-text">
+        <h2>{{ _("The server's {year}").format(year=year) if server else _("Your {year}").format(year=year) }}</h2>
+        <dl class="year-summary">
+            <div><dt>{{ _("Hours") }}</dt><dd>{{ hours_text }}</dd></div>
+            {% if story.genres %}<div><dt>{{ _("Genre") }}</dt><dd>{{ story.genres[0].label }}</dd></div>{% endif %}
+            {% if not server and story.rank %}<div><dt>{{ _("Rank") }}</dt><dd>{{ story.rank }}.</dd></div>{% endif %}
+        </dl>
+        {% if story.top_movies %}
+        <p class="year-label">{{ _("Top films") }}</p>
+        <ol class="year-summary-titles year-summary-movies">
+            {% for title in story.top_movies %}<li data-poster="{{ title.poster or '' }}" style="--i: {{ loop.index0 }}">{{ title.title }}</li>{% endfor %}
+        </ol>
+        {% endif %}
+        {% if story.top_series %}
+        <p class="year-label">{{ _("Top shows") }}</p>
+        <ol class="year-summary-titles year-summary-series">
+            {% for title in story.top_series %}<li data-poster="{{ title.poster or '' }}" style="--i: {{ loop.index0 }}">{{ title.title }}</li>{% endfor %}
+        </ol>
+        {% endif %}
+        <p class="year-quip">{{ _("Thanks for the year. The popcorn for the next one is ready.") }}</p>
+    </div>
+</section>
+
+<p class="year-back"><a href="{{ back_url }}">&larr; {{ _("Back to the statistics") }}</a></p>
+</main>
+</body>
+</html>

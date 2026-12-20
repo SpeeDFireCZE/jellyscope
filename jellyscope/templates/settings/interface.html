@@ -414,6 +414,29 @@
             <button data-keep-scroll class="btn primary" type="submit">{{ _("Save") }}</button>
         </div>
 </div>
+
+<div class="card" id="year-review">
+    <div class="card-head">
+        <h2 id="year-review-title">{{ _("Year in review") }}</h2>
+    </div>
+        <div class="field">
+            <div class="radio-set" style="margin-top:6px" role="radiogroup" aria-labelledby="year-review-title">
+                <label class="radio-card">
+                    <input type="radio" name="ui_year_review" value="1" {{ 'checked' if ui_year_review }}>
+                    <span><span class="title">{{ _("On#masculine") }}</span></span>
+                </label>
+                <label class="radio-card">
+                    <input type="radio" name="ui_year_review" value="0" {{ 'checked' if not ui_year_review }}>
+                    <span><span class="title">{{ _("Off#masculine") }}</span></span>
+                </label>
+            </div>
+            <p class="hint">{{ _("From 15 to 31 December everyone finds a summary of their year with music, and a window invites them to it once. You can switch that off here.") }}</p>
+        </div>
+
+        <div class="btn-row">
+            <button data-keep-scroll class="btn primary" type="submit">{{ _("Save") }}</button>
+        </div>
+</div>
 </form>
 {# The development date for the decoration - dev only (jellyscope/devtools.py). In prod
    the global `devtools_date` does not exist and the template is not even looked for. #}

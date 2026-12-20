@@ -31,6 +31,9 @@
 </div>
 {% endmacro %}
 
+{#- The quality, the languages and the indexer (cards_base.release_details); nothing when none is known. -#}
+{% macro release_line(x) %}{% if x.release %}<div class="session-facts"><span class="muted">{% for part in x.release %}{% if not loop.first %} &middot; {% endif %}{{ part }}{% endfor %}</span></div>{% endif %}{% endmacro %}
+
 {% macro status_badge(x) %}<span class="badge {{ x.state_class }}"><span class="dot"></span>{{ x.state_text }}</span>{% endmacro %}
 
 {% if not d.available %}
@@ -69,6 +72,7 @@
             {% else %}
             {{ progress_bar(b) }}
             {% endif %}
+            {{ release_line(b) }}
         </div>
     </div>
     {% endfor %}
@@ -93,6 +97,7 @@
                 {{ status_badge(s) }}
             </div>
             {{ progress_bar(s) }}
+            {{ release_line(s) }}
         </div>
         {% endfor %}
     </div>

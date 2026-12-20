@@ -34,7 +34,9 @@ TITLE_FIELDS = ("id", "title", "tmdbId", "tvdbId", "imdbId", "added")
 QUEUE_FIELDS = ("records", "totalRecords", "id", "title", "series", "episode", "seriesId", "episodeId",
                 "seasonNumber", "episodeNumber", "tmdbId", "tvdbId", "downloadId", "downloadClient", "protocol",
                 "size", "sizeleft", "status", "trackedDownloadState", "trackedDownloadStatus", "timeleft",
-                "estimatedCompletionTime")
+                "estimatedCompletionTime",
+                # What downloads and from where (the line under the progress): quality.quality.name, languages[].name.
+                "quality", "languages", "name", "indexer")
 QUEUE_PAGE_SIZE = 200
 # The timeout of the command to refresh downloads. It is only a nudge: the app answers at once (it
 # queues it), and when it does not answer at all, reading the queue must not wait on it as long as on

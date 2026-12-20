@@ -84,7 +84,7 @@ Music and Books have an Overview, a Comparison and Insights of their own
 
 | Page | Contents |
 |---|---|
-| **Overview** | Live playbacks, watched time, most active users and titles, transcode share, a "when do people watch" heatmap |
+| **Overview** | Live playbacks, watched time, most active users and titles, transcode share, a "when do people watch" heatmap, the genres watched |
 | **Comparison** | Any two periods side by side: watching, delivery, network, languages, library growth |
 | **Insights** | Dead storage, most transcoded files, upgrade candidates, oversized files, possible duplicates |
 | **Languages** | Language split in percent, who watches dubbed and who in the original, subtitles, titles with no track in the preferred language |
@@ -94,7 +94,7 @@ Music and Books have an Overview, a Comparison and Insights of their own
 | **Seerr** | Requests: what waits for approval, who requests, how fast requests are handled, and whether the requested titles get watched |
 | **Library** | A tile for each Jellyfin library, then a detail with Overview / Media / Activity tabs, then the file detail; a music library is a grid of albums with an album page like a series, a books library a grid of covers with a page per book; the disks the libraries are on; day-by-day growth of the whole library |
 | **Network** | Throughput over time, volume transferred, home network against internet, a map of where people watch from |
-| **Users** | Watch time per user, devices, individual detail |
+| **Users** | Watch time per user, devices, individual detail; from 15 to 31 December the Year in review |
 | **History** | Every recorded playback, with language and links to the user and the title |
 | **Shared dashboard** | A tab the administrator names and builds for everyone from the cards the other pages are made of; off until switched on |
 | **My overview** | The same kind of tab, which each account builds for itself on *My account* and nobody else sees |
@@ -321,6 +321,87 @@ the same tree as for Music: *Overview* with *Comparison* and *…including
 "who read and listened"* below it, and *Insights and charts* apart (on by
 default). The readers' names need *…including "who read and listened"*
 (off by default for Jellyfin viewers) and follow anonymization.
+
+### Genres
+
+Genres come from Jellyfin. Jellyfin keeps them on a series, not on its
+episodes, so the sync gives an episode without genres the genres of its
+series (asked once per library, and per series for the episodes the quick
+sync saves). When Jellyfin cannot answer about a series, its episodes keep the
+genres they already had. **Genres** on the Movies & series overview splits the
+watched time of the period by genre, with its own Movies / TV shows switch;
+**Genres in the library** on the Library page counts the titles - a series
+once, however many episodes it has, a movie's copies once. A title counts in
+each of its genres, so the shares add up to more than 100 %.
+
+### Year in review
+
+From **15 to 31 December** a viewer's page has a **Year in review** button:
+a story of their year in the style of a phone story - one slide at a time,
+with transitions, numbers counting up and its own pace. It shows the hours
+in front of the screen and the plays, the top five films and the top five
+shows with posters (apart, so the shows do not crowd the films out), the
+genres, the longest binge, when they watch (the part of the day, the hour,
+the strongest month), the first and the last title of the year, the
+favourite device, the comparison with last year, music and books when they
+have any, a toast to the next year and a summary. A slide without data is
+left out, and a viewer who watched less than an hour gets no Year in review.
+The toast counts the coming year from the year itself and says a line of its
+own for each place of the top five ("First place this year. In 2027, defend
+it.") and for the share of the others.
+
+**You and the others** tells the top five viewers their place ("You are
+number 4 among the viewers") and everyone else the share of viewers who
+watched less (in tens below the real share: "more than 40 %" for exactly a
+half) - never both, as a place with a share would give away how many viewers
+there are ("2nd, more than 50 %" means three). It adds the titles that
+started on the server with them first this year. It never says how many
+viewers there are or who they are - no names, no pictures; plays without a
+viewer (imported history) count for nobody. The administrator gets **the
+server's year in review** on the Users page and on their own page, the same
+story for the whole server without "You and the others" and without any
+viewer's name.
+
+Who may open it: the viewer their own, and accounts that may see what a
+viewer watched (*...including who watched it*). The music and books slides
+follow their own rights, as on the viewer's page: *...including who
+listened* and *...including who read* (one's own: the Music and Books
+pages). Names hidden for readers stay hidden (Viewer N, no device name). The
+window goes by the app's time zone (*Settings → General*), not the
+system clock. In January the Year in review closes - the next one opens
+on 15 December. The story starts with a cinema ticket - a browser lets a page
+play sound only after a tap. Moving on: a tap on the right or the
+arrow to the right, back: a tap on the left third or the arrow to the left;
+holding or the pause button stops it - the slide and its decorations alike -
+Escape closes it. With *reduce motion* nothing moves and the story waits for
+Play (its music too). The last slide can be saved as an image (1080 × 1920)
+and, on a phone, shared; the image is drawn in the browser and goes nowhere by
+itself.
+
+**Music.** Five pieces of its own play under the story, made in the browser
+(Web Audio - no file, nobody's licence): every start picks one at random,
+never the one played last time. The *Music* switch under the ticket and the
+speaker among the buttons turn it off and on (one choice, kept in the
+browser).
+
+**The invitation.** In the window, the first page an account opens shows an
+invitation to its own Year in review (the administrator without a viewer of
+their own: the server's), once a year for the account - kept on the server,
+so another device does not ask again; whoever opens their year by themselves
+is not asked. The administrator can switch the Year in review off in
+*Settings → Interface*: then there is no year to open, no button and no
+invitation.
+
+To try it outside December, set the date the app goes by:
+`JELLYSCOPE_EVENT_DATE=2026-12-20` (the demo shows it all year).
+
+### Install as an app
+
+Jellyscope has a web manifest and icons, so a phone browser offers to
+install it ("Add to Home screen" / "Install app"): it then opens from its
+own icon, full screen without the address bar. Installing needs HTTPS (or
+`localhost`) - behind a reverse proxy with a certificate it works by
+itself.
 
 ### *Arr: Sonarr, Radarr, Lidarr, Readarr, Bazarr and Prowlarr
 
@@ -1136,6 +1217,80 @@ The answers carry no CORS headers, so another site cannot read them from a
 browser; the API is for tools running on a server. The same documentation
 is in the application itself, behind the button in *Settings → API*.
 
+### Webhooks
+
+Jellyscope can tell an automation what is happening as it happens: a
+playback started, Sonarr reports a problem, a download failed, an indexer
+stopped working. Point it at a webhook of Flowyard, n8n, Home Assistant or a
+script of your own and decide there what to do with it.
+
+**Settings → Webhooks** holds up to 20 webhooks. Each one has a name, an
+address (http or https), an optional token and the events it is to get;
+a switched-off webhook keeps its settings and gets nothing. *Try* sends a
+test message at once, and each webhook shows its last 20 deliveries (kept
+in memory, so a restart empties the list).
+
+A message goes once, when something changes, not again while it lasts. It
+is sent at once; if the receiver does not answer or answers with an error,
+Jellyscope tries twice more within about a minute and then drops the
+message and writes a line to the log. There is no queue to catch up later:
+an hour-old "playback started" is no use to an automation. What waits
+behind a receiver that is down is dropped once it has waited 90 seconds,
+and at most 100 messages wait for one webhook. Redirects are not followed.
+The demo sends nothing.
+
+| Event | When | Data |
+|---|---|---|
+| `jellyscope.collector.silent` / `.recovered` | the collector brought nothing for longer than the quiet set in Notifications / collects again | `since`, `minutes`, `error` |
+| `jellyscope.disk.running_out` | a disk runs out of space within the days set in Notifications | `disk`, `days`, `free_bytes` |
+| `jellyscope.summary` | the weekly summary, at the day and time set in Notifications | `watched_hours`, `plays`, `viewers`, `top_titles`, `top_users` |
+| `jellyscope.task.failed` | a task ends with an error (once - not again until a run of it works) | `task`, `message` |
+| `jellyscope.update.available` | a newer version is found (once per version) | `version`, `current` |
+| `jellyscope.signin.blocked` | an address, or the name of an account, is blocked for wrong passwords | `kind`, `address` or `name`, `level` / `blocks`, `seconds` |
+| `jellyfin.unreachable` / `.recovered` | Jellyfin stops / starts answering | `url_host`, `error` |
+| `playback.started` / `playback.stopped` | the collector sees a playback start / end | `user`, `item` (`name`, `type`, `series`, `season`, `episode`), `client`, `device`, `method`; `resumed` at the start (a player that vanished on a pause goes on); `watched_seconds` at the end |
+| `library.added` | a sync adds titles to a library it knew (one message per run) | `count`, `items` (up to 50: `name`, `type`, `series`, `year`, `library`) |
+| `arr.health.problem` / `.resolved` | an *Arr app reports a new health problem / the problem is gone | `app`, `type`, `message`, `source`, `wiki_url` |
+| `arr.sync.failed` / `.recovered` | syncing an *Arr app fails / works again | `app`, `error` |
+| `arr.download.failed` / `.imported` | a download fails / is imported (records since the app's previous sync, at least the last 6 hours; up to 20 per sync) | `app`, `title`, `quality`, `reason` / `size_bytes` |
+| `prowlarr.indexer.down` / `.up` | Prowlarr starts / stops leaving an indexer out | `indexer`, `since`, `until` |
+| `seerr.request.new` / `.status` | a new request / a request is approved, declined or available | `title`, `type`, `requested_by`, `status` / `from`, `to` |
+
+The health of the apps, the indexers, Jellyfin, the collector, the disks
+and the summary are looked at every 5 minutes, and only when a webhook
+wants them. The first look is only the starting point: a new webhook does
+not get everything that is going on at that moment.
+
+Every message is a JSON `POST`:
+
+```json
+{"event": "arr.health.problem", "time": "2026-12-18T21:30:00Z", "schema": 1,
+ "source": {"app": "jellyscope", "version": "1.9.6"},
+ "data": {"app": "sonarr", "type": "warning", "message": "Indexers unavailable due to failures"}}
+```
+
+with `X-Jellyscope-Event` (the event) and, when the webhook has a token,
+`Authorization: Bearer <token>` and `X-Jellyscope-Signature: sha256=<hex>`,
+an HMAC-SHA256 of the body with the token. A receiver that can check a
+Bearer token (Flowyard's webhook with header authentication, say) needs
+nothing else; one that cannot checks the signature:
+
+```python
+import hashlib, hmac
+
+def genuine(body: bytes, header: str, token: str) -> bool:
+    expected = "sha256=" + hmac.new(token.encode(), body, hashlib.sha256).hexdigest()
+    return hmac.compare_digest(expected, header)
+```
+
+The token and the stored address are never shown again (the path of a
+webhook address may itself be a secret); an empty field keeps what is
+stored, and *Forget* removes the token. A token is sent only to the server
+it was saved for: changing the address to another server needs the token
+typed again. It may hold only visible ASCII characters, and an address
+with a name and password (`https://user:pass@…`) cannot have a token too -
+the name and password would be sent instead of it.
+
 ### History and its filter
 
 The history list has a filter whose parts combine: user, kind (movies, TV
@@ -1695,6 +1850,7 @@ jellyscope/
     │   ├── disks.py        library disks: device ids, virtual disks, files by disk
     │   ├── disk_snapshots.py  the daily disk snapshot and the library's free space
     │   ├── disk_settings.py  what the admin changes on the Disks card
+    │   ├── series_genres.py  an episode without genres takes its series' genres (Jellyfin keeps them on the series)
     │   └── item_types.py   which item types Jellyscope keeps
     ├── tasks.py            scheduler and backups
     ├── images.py           the one image store: Jellyfin item images and provisional posters
@@ -1766,6 +1922,13 @@ jellyscope/
     │   ├── now.py          both live lists loaded together, kept under one cache entry
     │   ├── posters.py      provisional posters for titles not in Jellyfin: Radarr/Sonarr, then Seerr
     │   └── demo.py         the demo's made-up Seerr: the demo viewers' requests for its movies and series (demo mode only)
+    ├── webhooks/           events sent to the webhooks set up in Settings (Flowyard and other automations)
+    │   ├── __init__.py     describes the package
+    │   ├── catalog.py      the events a webhook can subscribe to, their areas and labels
+    │   ├── store.py        the saved webhooks (table webhooks): checks, the token kept for its own server
+    │   ├── delivery.py     emit() and the delivery loop: signed, at once, a short retry, no redirects, the recent deliveries
+    │   ├── sources.py      the data of the events from the collector, syncs, task log, version check and sign-in brakes
+    │   └── watch.py        the watcher every 5 min: *Arr health, indexers, Jellyfin, collector, disks, summary - only when wanted
     ├── services.py         shared by the apps under arr/ and by seerr/: the client core (errors without the key, address check), the rules of the app settings
     ├── importers/          history import and its repairs, one file per area
     │   ├── __init__.py     the entry point: every importers.X used elsewhere
@@ -1786,7 +1949,9 @@ jellyscope/
     │                        stats/bazarr.py: the subtitle statistics over bazarr_event,
     │                        stats/music_listening.py, stats/music_library.py, stats/music_comparison.py: listening, the music library, two periods side by side,
     │                        stats/books_listening.py, stats/books_library.py, stats/books_comparison.py: the same for reading and listening to books,
-    │                        stats/prowlarr.py: indexer queries from the hourly sums, grabbed releases)
+    │                        stats/prowlarr.py: indexer queries from the hourly sums, grabbed releases,
+    │                        stats/genres.py: the genres watched and the genres of the video library,
+    │                        stats/year.py: the Year in review of a viewer and of the server)
     ├── insights.py         behaviour meets technique ← the core idea
     ├── langstats.py        language statistics
     ├── cards.py            the cards the dashboards are built from
@@ -1880,7 +2045,8 @@ jellyscope/
     │       ├── seerr.py      Seerr: save, test, sync now, delete stored requests
     │       └── common.py     shared helpers
     ├── templates/          HTML templates
-    └── static/             style.css, js/ (every script - the pages carry no inline JavaScript), map.js, events/, logo.svg
+    └── static/             style.css, js/ (every script - the pages carry no inline JavaScript), map.js, events/, logo.svg,
+                            manifest.webmanifest and icons/ (installing as an app)
 ```
 
 **The code is in English.** Since 1.9.0 the names in the code, the

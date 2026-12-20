@@ -315,6 +315,17 @@ ALL_CARDS: tuple[Card, ...] = (
          "_card_subtitles.html",
          lambda o: {"subtitles": langstats.subtitle_usage(o)}, width="half",
          area="languages"),
+    Card("genres", "Genres",
+         "Movies and series watched by genre over the chosen period.",
+         "_card_genres.html",
+         lambda o: {"genres": stats.watched_genres(o, kind=choice("genres_kind", stats.KIND_BOTH)),
+                    "genres_kind": choice("genres_kind", stats.KIND_BOTH)}, width="half",
+         area="overview", wrapper_id="genres-card"),
+    Card("library_genres", "Genres in the library",
+         "The movies and series of the library by genre - a series counts once.",
+         "_card_library_genres.html",
+         lambda o: {"library_genres": stats.video_library_genres()}, uses_period=False, width="half",
+         area="library"),
     Card("library_languages", "Languages in the library",
          "What the library offers, regardless of what gets watched.",
          "_card_library_languages.html",
@@ -476,7 +487,7 @@ BY_KEY: dict[str, Card] = {card.key: card for card in ALL_CARDS}
 OVERVIEW: tuple[str, ...] = (
     "now_playing", "recently_added", "summary", "tiles",
     "watching_by_day", "most_active_users", "most_watched",
-    "delivery", "players", "when_watched",
+    "delivery", "players", "when_watched", "genres",
 )
 # Not `assert`: Python with -O leaves it out and the error would show only on the page.
 if not set(OVERVIEW) <= set(BY_KEY):

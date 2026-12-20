@@ -255,7 +255,7 @@ ORDER = {
                         "insight_large", "insight_libraries", "insight_duplicates", "insight_postponed"],
     "/users": ["users_chart", "users_table"],
     "/library": ["libraries", "disks", "library_total", "library_growth", "codecs", "resolutions", "dynamic_range",
-                 "music_formats", "music_quality", "music_years", "music_library_genres", "music_largest",
+                 "library_genres", "music_formats", "music_quality", "music_years", "music_library_genres", "music_largest",
                  "books_library", "books_formats", "books_years", "books_library_genres", "books_largest"],
 }
 for address, expected in ORDER.items():

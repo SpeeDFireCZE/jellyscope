@@ -121,7 +121,7 @@ check(db.get_setting(collector.ERROR_KEY) == "Could not connect to Jellyfin: {er
 check("Nepodařilo se spojit s Jellyfinem: refused" in page("cz_reader", "/"), "the side panel shows it in Czech to the Czech account")
 check("Could not connect to Jellyfin: refused" in page("eng_reader", "/"), "and in English to the English one")
 db.set_setting(collector.LAST_POLL_KEY, "2026-01-01 00:00:00")
-state = notifications._collector_state()
+state = notifications.collector_state()
 check(state["reason"] == "Nepodařilo se spojit s Jellyfinem: refused", f"a notification has it in the server's language ({state['reason']!r})")
 collector.clear_error()
 check(db.get_setting(collector.ERROR_KEY) == "" and db.get_setting(collector.ERROR_VALUES_KEY) == "", "a good poll clears both")

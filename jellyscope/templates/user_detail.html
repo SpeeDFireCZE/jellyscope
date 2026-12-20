@@ -6,6 +6,12 @@
 <div class="page-head">
     <div>
         <h1>{{ user.name }}</h1>
+        {% if year_review or server_year_review %}
+        <p class="year-entry">
+            {% if year_review %}<a class="btn primary" href="/users/{{ user.id }}/year/{{ year_review }}">{{ _("Year in review {year}").format(year=year_review) }}</a>{% endif %}
+            {% if server_year_review %}<a class="btn" href="/year/{{ server_year_review }}">{{ _("The server's year in review {year}").format(year=server_year_review) }}</a>{% endif %}
+        </p>
+        {% endif %}
         <p class="subtitle">
             {# Only for whoever may open the list - a viewer lands here and the list is closed to them by default. #}
             {% if may_open("/users") %}<a href="/users">&larr; {{ _("back to users") }}</a>

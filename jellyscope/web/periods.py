@@ -105,11 +105,14 @@ def _period_to_session(period: stats.Period) -> dict[str, str]:
 KIND_SESSION_KEY = "kind"
 # A memory of its own for the filter of the most watched titles - see _kind().
 TOP_KIND_SESSION_KEY = "top_kind"
+# And for the Genres card's filter.
+GENRES_KIND_SESSION_KEY = "genres_kind"
 
 
 # The most watched titles do not offer "Other": they are put together from
 # titles' names, while "Other" is a bag for records nothing is known about the
 # title of. The list would come out empty or full of "episode 6" without a series.
+# Neither do the genres: they are the titles' genres.
 TOP_ALLOWED_KINDS = (stats.KIND_BOTH, stats.KIND_MOVIE, stats.KIND_SERIES)
 
 
@@ -152,7 +155,7 @@ def _kind(request: Request, value: str | None,
     list of allowed values (see TOP_ALLOWED_KINDS), so "Other" does not get
     into them through the address either.
     """
-    allowed = (TOP_ALLOWED_KINDS if session_key == TOP_KIND_SESSION_KEY
+    allowed = (TOP_ALLOWED_KINDS if session_key in (TOP_KIND_SESSION_KEY, GENRES_KIND_SESSION_KEY)
                else stats.ALLOWED_KINDS)
     if value in allowed:
         request.session[session_key] = value

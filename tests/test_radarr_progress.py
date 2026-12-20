@@ -455,8 +455,8 @@ check(radarr.clean_up_posters() == 1 and not images.title_file("movie", "27205")
 
 print()
 print("--- E) the card Stahuje se, its body and the slice ---")
-check(len(cards_radarr.CARDS) == 24 and len(cards.ALL_CARDS) == 211,
-      f"24 Radarr cards, 211 in the registry ({len(cards_radarr.CARDS)}, {len(cards.ALL_CARDS)})")
+check(len(cards_radarr.CARDS) == 24 and len(cards.ALL_CARDS) == 213,
+      f"24 Radarr cards, 213 in the registry ({len(cards_radarr.CARDS)}, {len(cards.ALL_CARDS)})")
 check(cards_radarr.SECTIONS[0][1][:2] == ("live_numbers", "downloading"), "Stahuje se is the second card of the section Teď v aplikaci (now in the app)")
 accounts.create("viewer", "longpassword")                 # default permissions: it has the *Arr area, it is no admin
 viewer = login("viewer")
@@ -501,7 +501,9 @@ check('role="progressbar"' not in inception_block and "%" not in plain(inception
 check(inception_dialog.count('role="progressbar"') == 2 and inception_dialog.count("<strong>Inception</strong>") == 2 and "zbývá" in inception_dialog,
       "the progress of every download is in the dialog, under the movie's name")
 check('role="progressbar"' in dune_block and 'aria-valuenow="0"' in dune_block and "zobrazit průběh" not in dune_block
-      and "session-facts" not in dune_block, "a movie with one download has its progress right in the block and no extra line")
+      and "z indexeru test-indexer" in dune_block
+      and all("z indexeru test-indexer" in line for line in re.findall(r'session-facts"><span class="muted">([^<]*)<', dune_block)),
+      "a movie with one download has its progress right in the block and no extra line (only what downloads and from where)")
 check(not re.search(r"\bdíl", plain(card)) and "S0" not in plain(card), "Radarr's card says not a word about episodes")
 check(all(text in card for text in ("stahuje se", "pozastaveno", "čeká ve frontě klienta", "import se nepovedl", "Klient s průběhem",
                                     "usenet", "zbývá")) and "stuck" not in plain(card),
@@ -618,6 +620,55 @@ fresh()
 long_text = plain(html_lib.unescape(admin.get("/partials/arr/radarr/downloading").text))
 check("A 1 další titul ve frontě." in long_text and "dalších 1" not in long_text, f"one movie over the limit: \"A 1 další titul\" ({long_text[-60:]})")
 RECORDED["radarr"] = full
+fresh()
+
+print()
+print("--- the quality, languages and indexer of a download (19 Dec 2026) ---")
+from jellyscope import cards_radarr  # noqa: E402
+from jellyscope.arr.radarr import sync as radarr_sync  # noqa: E402
+
+web = {"quality": {"id": 3, "name": "WEBDL-1080p"}, "revision": {"version": 1}}
+other = {"quality": {"id": 7, "name": "Bluray-2160p"}, "revision": {"version": 1}}
+one = progress.blocks([record(downloadId="A", indexer="TorrentLeech", quality=web, languages=[{"id": 8, "name": "Czech"}])])[0]
+check((one["quality"], one["indexer"], one["languages"]) == ("WEBDL-1080p", "TorrentLeech", ["Czech"]),
+      f"a download: its quality, indexer and languages ({one.get('quality')}, {one.get('indexer')}, {one.get('languages')})")
+bare = progress.blocks([record(downloadId="", indexer=None, languages=None, quality=None)])[0]
+check((bare["quality"], bare["languages"], bare["indexer"]) == ("", [], ""), "a record without any of it: empty")
+numbers = {"item_id", "title_id", "resolution", "artist_id", "author_id", "size_bytes", "cf_score"}
+columns = {c: None if c in numbers else "" for c in radarr_sync.COLUMNS}
+radarr_sync._write([{**columns, "arr_id": 777001, "event_type": "grabbed", "happened_at": "2026-12-19 08:00:00",
+                    "title": "x", "indexer": "NZBgeek", "download_id": "DL-HISTORY"}])
+filled = progress._fill_indexers([record(downloadId="DL-HISTORY", indexer=None), record(downloadId="", indexer=None),
+                                  record(downloadId="DL-OTHER", indexer="Own")])
+check([r.get("indexer") for r in filled] == ["NZBgeek", None, "Own"],
+      f"an indexer missing in the queue is found in the history by the download's id ({[r.get('indexer') for r in filled]})")
+card_blocks = cards_radarr.downloading({"available": True, "error": "", "blocks": [one], "more_count": 0, "incomplete": False,
+                                       "refresh": 5}, True)["blocks"]
+check(card_blocks and card_blocks[0]["release"] == ["WEBDL-1080p", "Čeština", "z indexeru TorrentLeech"],
+      f"the card's line under the progress ({card_blocks[0].get('release') if card_blocks else None})")
+
+# Review fixes (19 Dec 2026): the newest grab wins, the queue's read really looks the indexer up, a block of two
+# different downloads says neither.
+radarr_sync._write([{**columns, "arr_id": 777101, "event_type": "grabbed", "happened_at": "2026-12-19 09:00:00",
+                    "title": "x", "indexer": "Newer", "download_id": "DL-TWICE"},
+                   {**columns, "arr_id": 777102, "event_type": "grabbed", "happened_at": "2026-12-01 09:00:00",
+                    "title": "x", "indexer": "Older", "download_id": "DL-TWICE"}])
+check(progress._fill_indexers([record(downloadId="DL-TWICE", indexer=None)])[0]["indexer"] == "Newer",
+      "one download id grabbed twice: the newest grab's indexer")
+two = progress.blocks([record(downloadId="A", indexer="TorrentLeech", quality=web),
+                       record(downloadId="B", indexer="NZBgeek", quality=other)])[0]
+check(two["quality"] == "" and two["indexer"] == "" and sorted(d["indexer"] for d in two["downloads"]) == ["NZBgeek", "TorrentLeech"],
+      "two downloads of different quality and indexer: the block says neither, each download its own")
+
+loaded = json.loads(json.dumps(RECORDED["radarr"]))
+loaded["records"] = [dict(r, indexer=None, downloadId="DL-LOAD") for r in loaded["records"]]
+radarr_sync._write([{**columns, "arr_id": 777201, "event_type": "grabbed", "happened_at": "2026-12-19 09:00:00",
+                    "title": "x", "indexer": "LoadIndexer", "download_id": "DL-LOAD"}])
+saved_queue, RECORDED["radarr"] = RECORDED["radarr"], loaded
+fresh()
+check("z indexeru LoadIndexer" in admin.get("/partials/arr/radarr/downloading").text,
+      "the card's read looks up an indexer the queue does not name")
+RECORDED["radarr"] = saved_queue
 fresh()
 
 print()

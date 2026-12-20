@@ -116,15 +116,16 @@ def hides_names(account: dict[str, Any] | None) -> bool:
 # An id that leads to no viewer. It has the shape of a placeholder id, so it
 # can go back into an address and a page unchanged; no id from Jellyfin looks
 # like this with a question mark.
-NOBODY = "skryto-?"
-_PLACEHOLDER_ID = re.compile(r"skryto-([1-9][0-9]{0,8})")
+NOBODY = "hidden-?"
+_PLACEHOLDER_ID = re.compile(r"hidden-([1-9][0-9]{0,8})")
 
 
 def viewer_from_address(value: str | None, account: dict[str, Any] | None) -> str | None:
     """The viewer's id from an address (`?user=`, `/users/<id>`, the History filter) for a query.
 
     An account with hidden names knows other viewers only under a placeholder
-    id (`skryto-2`) - the pages and the API show it no other. That is turned
+    id (`hidden-2`; `skryto-2` until 18 Dec 2026, still read - legacy_urls) - the pages and the API show it no
+    other. That is turned
     back into the viewer here. The real id of another viewer finds nothing:
     whoever knows it (it is in the address of a profile in Jellyfin, say) would
     tell by it that "Viewer 2" is Petr. The own id stays - a viewer knows about
@@ -135,7 +136,7 @@ def viewer_from_address(value: str | None, account: dict[str, Any] | None) -> st
     own = own_viewer(account)
     if own and accounts.bare_id(value) == accounts.bare_id(own):
         return value
-    match = _PLACEHOLDER_ID.fullmatch(value)
+    match = _PLACEHOLDER_ID.fullmatch(value) or legacy_urls.OLD_PLACEHOLDER_ID.fullmatch(value)
     if match:
         number = int(match.group(1))
         for user_id, position in _order().items():
@@ -209,7 +210,8 @@ AREAS: tuple[Area, ...] = (
     # the overview calls it - it is the same card.
     Area("overview", "Overview",
          "A summary of movies and series for the whole server: how much was watched, when, with what. The numbers are for everyone together.",
-         ("/video/overview", "/video/partials/daily", "/video/partials/top-items"), section=VIDEO),
+         ("/video/overview", "/video/partials/daily", "/video/partials/top-items", "/video/partials/genres"),
+         section=VIDEO),
     Area("comparison", "Comparison",
          "The same overview for two periods side by side.",
          ("/video/compare",), parent="overview", section=VIDEO),
@@ -633,9 +635,9 @@ def may_open(account: dict[str, Any] | None, path: str,
         return True
     viewer = own_viewer(account)
     if viewer and path.startswith("/users/"):
-        # A viewer has only their own page - another one is closed even with the Users area
-        # (the list shows the others only in totals).
-        return path.rstrip("/") == f"/users/{viewer}"
+        # A viewer has only their own page and what lies under it (the Year in review) - another one is closed even
+        # with the Users area (the list shows the others only in totals).
+        return path.rstrip("/") == f"/users/{viewer}" or path.startswith(f"/users/{viewer}/")
     if path == "/history" or path.startswith("/history/"):
         return sees_history(account)
     return may_open_path(who, path, account, allowed)
@@ -932,7 +934,7 @@ def _is_viewer(row: dict[str, Any]) -> bool:
 
 def _placeholder_id(user_id: str, order: dict[str, int] | None = None) -> str:
     numbers = _order() if order is None else order
-    return f"skryto-{numbers.get(str(user_id), 0) or '?'}"
+    return f"hidden-{numbers.get(str(user_id), 0) or '?'}"
 
 
 def _is_address_row(row: dict[str, Any]) -> bool:

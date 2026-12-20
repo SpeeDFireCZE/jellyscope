@@ -246,6 +246,17 @@ def _section_tasks() -> dict[str, Any]:
     return context
 
 
+def _section_webhooks() -> dict[str, Any]:
+    """The Webhooks section: the saved ones (without tokens), their recent deliveries and the catalog of events."""
+    from ...webhooks import catalog, delivery, store
+
+    hooks = store.list_webhooks()
+    for hook in hooks:
+        hook["recent"] = delivery.recent(hook["id"])
+    return {"webhooks": hooks, "webhook_areas": catalog.AREAS, "webhook_labels": catalog.LABELS,
+            "webhook_limit": store.MAX_WEBHOOKS}
+
+
 def _section_api(request: Request, account: dict[str, Any]) -> dict[str, Any]:
     """The API section: the keys, their permissions, the guide and the key just made."""
     context: dict[str, Any] = {}
@@ -494,6 +505,8 @@ def settings_page(
         context.update(_section_api(request, account))
     elif section == "blocks":
         context.update(_section_blocks())
+    elif section == "webhooks":
+        context.update(_section_webhooks())
     elif section == "import":
         context.update(_section_import())
     elif section == "database":

@@ -10,7 +10,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
-from .. import access, accounts, api, applog, cards, collector, db, notifications, scanner, tasks, web_sessions
+from .. import access, accounts, api, applog, cards, collector, db, notifications, scanner, tasks, web_sessions, webhooks
 from ..arr import prowlarr
 from ..config import warn_about_short_secret_key
 from .base import config, log
@@ -190,6 +190,16 @@ async def lifespan(app: FastAPI):
         )
         background.append(
             asyncio.create_task(tasks.run_scheduler(), name="scheduler")
+        )
+        # The webhooks' delivery: emit() hands the events to this loop (not in the demo - it sends nothing).
+        background.append(
+            asyncio.create_task(webhooks.delivery.run_forever(), name="webhooks")
+        )
+        # And the watcher of what only a question tells (health of the apps, Jellyfin, the collector...).
+        from ..webhooks import watch as webhook_watch
+
+        background.append(
+            asyncio.create_task(webhook_watch.watch_forever(), name="webhooks-watch")
         )
     # In the demo too: the made-up Prowlarr answers it, after the seed's samples of the past (arr/prowlarr/demo.py).
     background.append(asyncio.create_task(prowlarr.watch_indexers_forever(), name="prowlarr-watch"))

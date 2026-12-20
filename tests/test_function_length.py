@@ -47,7 +47,6 @@ MAIN_LIMIT = 90
 EXCEPTIONS = {
     "demodata.py:seed": "the generator of sample data - made-up traffic, not the app's logic",
     "charts.py:area_chart_multi": "drawing SVG layer by layer; taking it apart is outside rebuild 3f",
-    "stats/titles.py:_merge_titles": "putting titles together; taking it apart is outside rebuild 3f",
 }
 MAIN = {
     "web/settings/page.py:settings_page",

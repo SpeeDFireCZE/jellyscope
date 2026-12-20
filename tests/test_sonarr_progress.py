@@ -498,8 +498,8 @@ import html as html_lib  # noqa: E402
 from _apps import card_html  # noqa: E402
 from jellyscope import cards, cards_sonarr  # noqa: E402
 
-check(len(cards_sonarr.CARDS) == 24 and len(cards.ALL_CARDS) == 211,
-      f"24 Sonarr cards, 211 in the registry ({len(cards_sonarr.CARDS)}, {len(cards.ALL_CARDS)})")
+check(len(cards_sonarr.CARDS) == 24 and len(cards.ALL_CARDS) == 213,
+      f"24 Sonarr cards, 213 in the registry ({len(cards_sonarr.CARDS)}, {len(cards.ALL_CARDS)})")
 check(cards_sonarr.SECTIONS[0][1][:2] == ("live_numbers", "downloading"), "Stahuje se is the second card of the section Teď v aplikaci (now in the app)")
 accounts.create("viewer", "longpassword")                 # default permissions: it has the *Arr area, it is no admin
 viewer = login("viewer")
@@ -676,6 +676,84 @@ whole_series = plain(html_lib.unescape(admin.get("/partials/arr/sonarr/downloadi
 check("Celý seriál S01-S03 · 4 díly" in whole_series, f"a pack over several seasons: a range of seasons and the count of episodes ({whole_series[:80]})")
 RECORDED["sonarr"] = full
 fresh()
+
+print()
+print("--- the quality, languages and indexer of a download (19 Dec 2026) ---")
+from jellyscope import cards_base  # noqa: E402
+from jellyscope.arr.sonarr import sync as sonarr_sync  # noqa: E402
+
+czech_english = [{"id": 8, "name": "Czech"}, {"id": 1, "name": "English"}]
+web = {"quality": {"id": 3, "name": "WEBDL-1080p"}, "revision": {"version": 1}}
+blu = {"quality": {"id": 7, "name": "Bluray-1080p"}, "revision": {"version": 1}}
+same = blocks_of([record(downloadId="A", indexer="TorrentLeech", languages=czech_english, quality=web, episode_no=n)
+                  for n in (1, 2)])[0]
+check((same["quality"], same["languages"], same["indexer"]) == ("WEBDL-1080p", ["Czech", "English"], "TorrentLeech"),
+      f"one download: the block has its quality, languages and indexer ({same.get('quality')}, {same.get('indexer')})")
+mixed = blocks_of([record(downloadId="A", indexer="TorrentLeech", languages=czech_english, quality=web, episode_no=1),
+                   record(downloadId="B", indexer="NZBgeek", languages=czech_english, quality=blu, episode_no=2)])[0]
+check(mixed["quality"] == "" and mixed["indexer"] == "" and mixed["languages"] == ["Czech", "English"]
+      and sorted(d["quality"] for d in mixed["downloads"]) == ["Bluray-1080p", "WEBDL-1080p"]
+      and sorted(d["indexer"] for d in mixed["downloads"]) == ["NZBgeek", "TorrentLeech"],
+      "two downloads of different quality and indexer: the block says neither, each download its own")
+bare = blocks_of([record(downloadId="", indexer=None, languages=None, quality=None, episode_no=3)])[0]
+check((bare["quality"], bare["languages"], bare["indexer"]) == ("", [], ""), "a record without any of it: empty")
+
+columns = {c: None if c in {"item_id", "title_id", "resolution", "size_bytes", "cf_score"} else "" for c in sonarr_sync.COLUMNS}
+sonarr_sync._write([{**columns, "arr_id": 777001, "event_type": "grabbed", "happened_at": "2026-12-19 08:00:00",
+                     "title": "x", "indexer": "NZBgeek", "download_id": "DL-HISTORY"}])
+filled = progress._fill_indexers([record(downloadId="DL-HISTORY", indexer=None), record(downloadId="", indexer=None),
+                                  record(downloadId="DL-OTHER", indexer="Own")])
+check([r.get("indexer") for r in filled] == ["NZBgeek", None, "Own"],
+      f"an indexer missing in the queue is found in the history by the download's id ({[r.get('indexer') for r in filled]})")
+
+check(cards_base.release_details({"quality": "WEBDL-1080p", "languages": ["Czech", "English"], "indexer": "X"})
+      == ["WEBDL-1080p", "Čeština, Angličtina", "z indexeru X"], "the line: quality, languages in the reader's language, from the indexer")
+check(cards_base.release_details({"quality": "", "languages": [], "indexer": ""}) == [], "nothing known: no line")
+check(cards_base.release_details({"quality": "", "languages": ["Original", "Any"], "indexer": ""}) == ["Original, Any"],
+      "a language the app names its own way stays as it came")
+slice_text = admin.get("/partials/arr/sonarr/downloading").text
+check("WEBDL-720p" in slice_text and "z indexeru test-indexer" in slice_text and "Angličtina" in slice_text,
+      "the card shows the quality, the language and the indexer")
+
+# Review fixes (19 Dec 2026): the newest grab wins, the queue's read really looks the indexer up, a block of two
+# different downloads says neither.
+sonarr_sync._write([{**columns, "arr_id": 777101, "event_type": "grabbed", "happened_at": "2026-12-19 09:00:00",
+                    "title": "x", "indexer": "Newer", "download_id": "DL-TWICE"},
+                   {**columns, "arr_id": 777102, "event_type": "grabbed", "happened_at": "2026-12-01 09:00:00",
+                    "title": "x", "indexer": "Older", "download_id": "DL-TWICE"}])
+check(progress._fill_indexers([record(downloadId="DL-TWICE", indexer=None)])[0]["indexer"] == "Newer",
+      "one download id grabbed twice: the newest grab's indexer")
+two = progress.blocks([record(downloadId="A", indexer="TorrentLeech", quality=web),
+                       record(downloadId="B", indexer="NZBgeek", quality=blu)])[0]
+check(two["quality"] == "" and two["indexer"] == "" and sorted(d["indexer"] for d in two["downloads"]) == ["NZBgeek", "TorrentLeech"],
+      "two downloads of different quality and indexer: the block says neither, each download its own")
+
+loaded = json.loads(json.dumps(RECORDED["sonarr"]))
+loaded["records"] = [dict(r, indexer=None, downloadId="DL-LOAD") for r in loaded["records"]]
+sonarr_sync._write([{**columns, "arr_id": 777201, "event_type": "grabbed", "happened_at": "2026-12-19 09:00:00",
+                    "title": "x", "indexer": "LoadIndexer", "download_id": "DL-LOAD"}])
+saved_queue, RECORDED["sonarr"] = RECORDED["sonarr"], loaded
+fresh()
+check("z indexeru LoadIndexer" in admin.get("/partials/arr/sonarr/downloading").text,
+      "the card's read looks up an indexer the queue does not name")
+RECORDED["sonarr"] = saved_queue
+fresh()
+check(cards_base.release_details({"quality": "", "languages": ["Unknown"], "indexer": ""}) == [],
+      "a language the app does not know (Unknown) says nothing: left out")
+
+# Every reader gets the line in their own language, also when the queue is shared (19 Dec 2026, the owner's
+# question): the server is Czech, one account has English of its own, the other none (the server's Czech).
+english_id = accounts.create("reader-en", "longpassword", is_admin=True)
+accounts.set_language(english_id, "en")
+english_reader = login("reader-en")
+seen = [(language, (english_reader if language == "en" else admin).get("/partials/arr/sonarr/downloading").text)
+        for language in ("en", "cs", "en", "cs")]
+check(all("English" in text and "from test-indexer" in text and "Angličtina" not in text and "z indexeru" not in text
+          for language, text in seen if language == "en"),
+      "an account in English sees English language names and 'from', in turn with a Czech one")
+check(all("Angličtina" in text and "z indexeru test-indexer" in text and "from test-indexer" not in text
+          for language, text in seen if language == "cs"),
+      "an account in the server's Czech sees Czech names, in turn with an English one")
 
 print()
 print(f"DONE - failures: {failures}")

@@ -58,6 +58,10 @@ UPSERT = (f"INSERT INTO sonarr_event ({', '.join(COLUMNS)}) VALUES ({', '.join('
 # Enumerations the API sends as a number in a string (protocol "1") or as a name.
 PROTOCOLS = {"0": "", "1": "usenet", "2": "torrent", "unknown": "", "usenet": "usenet", "torrent": "torrent"}
 SOURCES = ("Unknown", "Rss", "Search", "UserInvokedSearch", "InteractiveSearch", "ReleasePush")
+# The records sent to the webhooks (webhooks/sources.arr_history): a finished download moved into the library, and
+# a failed download.
+WEBHOOK_IMPORTED = frozenset({"downloadFolderImported"})
+WEBHOOK_FAILED = frozenset({"downloadFailed"})
 
 SYNC_RUNNING = "{name} sync is running right now, the downloaded data cannot be deleted yet. Try again in a moment."
 
@@ -220,6 +224,10 @@ def _write(rows: list[dict[str, Any]]) -> int:
     with db.connect() as conn:
         conn.executemany(UPSERT, [tuple(r[s] for s in COLUMNS) for r in rows])
         conn.commit()
+    from ...webhooks import sources as webhook_sources     # here: the app's package loads nothing else
+
+    added = [r for r in rows if r["arr_id"] not in known]
+    webhook_sources.arr_history("sonarr", added, WEBHOOK_IMPORTED, WEBHOOK_FAILED)
     return len(set(ids) - known)
 
 

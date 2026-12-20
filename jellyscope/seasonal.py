@@ -16,11 +16,11 @@ import functools
 import logging
 import os
 import re
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from typing import Any
 from collections.abc import Callable
 
-from . import db
+from . import db, formatting
 
 log = logging.getLogger("jellyscope.seasonal")
 
@@ -82,11 +82,13 @@ def event_for(day: date) -> str | None:
 
 
 def today() -> date:
-    """Today's date for the decoration.
+    """Today's date for the decoration and the Year in review.
 
     The order: the development hook (`DATE_SOURCE`), the environment variable,
-    the real local date of the server (the same as History). The variable is
-    read every time, so it can be changed without a restart in tests.
+    the real date in the application's time zone (Settings, the same as History
+    - not the process's: a container in UTC would open and close the Year in
+    review hours off). The variable is read every time, so it can be changed
+    without a restart in tests.
     """
     global _reported
     if DATE_SOURCE is not None:
@@ -104,7 +106,7 @@ def today() -> date:
         if not _reported:
             _reported = True
             log.warning("invalid %s %r, using today's date", name, text)
-    return date.today()
+    return datetime.now(formatting.zone()).date()
 
 
 def enabled() -> bool:

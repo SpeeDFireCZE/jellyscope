@@ -115,16 +115,26 @@ def request_row(record: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _write_page(rows: list[dict[str, Any]], now: str) -> int:
-    """Upsert one page in one transaction; works out the times of state changes. Returns the count of new ones."""
+def _write_page(rows: list[dict[str, Any]], now: str, changes: list[tuple[int, str, str, str]] | None = None) -> int:
+    """Upsert one page in one transaction; works out the times of state changes. Returns the count of new ones.
+
+    `changes` collects (id, "new" / "status", the state before, the state now) for the webhooks, sent after the
+    sync looked the titles up (webhooks/sources.seerr_changes)."""
     if not rows:
         return 0
+    from ..webhooks.sources import seerr_state     # here: the package loads nothing else at import
+
     ids = [r["id"] for r in rows]
     stored = {r["id"]: dict(r) for r in db.query_all_in(
-        "SELECT id, title, seen_pending, approved_at, declined_at FROM seerr_request WHERE id IN ({})", ids)}
+        "SELECT id, title, seen_pending, approved_at, declined_at, status, media_status FROM seerr_request"
+        " WHERE id IN ({})", ids)}
     values = []
     for r in rows:
         old = stored.get(r["id"]) or {}
+        state = seerr_state(r["status"], r["media_status"])
+        before = seerr_state(old["status"], old["media_status"]) if old else ""
+        if changes is not None and state != before:
+            changes.append((r["id"], "status" if old else "new", before, state))
         saw_pending = bool(old.get("seen_pending"))
         r |= {"title": old.get("title") or "", "seen_pending": int(saw_pending or r["status"] == 1),
               "approved_at": old.get("approved_at"), "declined_at": old.get("declined_at"),
@@ -369,7 +379,7 @@ def sync_state() -> dict[str, Any]:
     return read_state("seerr_state")
 
 
-async def _walk(client: SeerrClient, now: str) -> tuple[int, set[int]]:
+async def _walk(client: SeerrClient, now: str, changes: list[tuple[int, str, str, str]]) -> tuple[int, set[int]]:
     """All pages of requests, each written at once (conversion and writing in a thread)."""
     new, seen = 0, set()
     for page in range(MAX_PAGES):
@@ -378,7 +388,7 @@ async def _walk(client: SeerrClient, now: str) -> tuple[int, set[int]]:
         records = answer.get("results")
         records = records if isinstance(records, list) else []
         rows = await asyncio.to_thread(_page_rows, records)
-        new += await asyncio.to_thread(_write_page, rows, now)
+        new += await asyncio.to_thread(_write_page, rows, now, changes)
         seen |= {r["id"] for r in rows}
         total = integer((answer.get("pageInfo") or {}).get("results"))
         if len(records) < PAGE_SIZE or (page + 1) * PAGE_SIZE >= total:
@@ -391,11 +401,16 @@ async def _fetch(transport: httpx.AsyncBaseTransport | None) -> dict[str, int]:
     if not url or not key:
         raise SeerrError("{name} has no address or API key filled in.", name=NAME)
     now = db.utcnow()
+    changes: list[tuple[int, str, str, str]] = []
     async with SeerrClient(url, key, transport=transport) as client:
-        new, seen = await _walk(client, now)
+        new, seen = await _walk(client, now, changes)
         deleted = await _check_missing(client, seen, now)
         await asyncio.to_thread(_library_names)
         await _titles_from_seerr(client)
+    # The webhooks once the titles are known (a request has none until the library or Seerr names it).
+    from ..webhooks import sources as webhook_sources
+
+    await asyncio.to_thread(webhook_sources.seerr_changes, changes)
     # A title that has arrived in the library meanwhile has its poster from Jellyfin: the provisional
     # one (from Radarr, Sonarr or Seerr) is not needed any more.
     await asyncio.to_thread(posters.clean_up_posters)

@@ -778,6 +778,68 @@ def session_untouched(request: Request) -> Iterator[None]:
         request.scope["session"] = real
 
 
+# The administrator's switch of the Year in review (Settings -> Interface): on by default, only "0" is off.
+YEAR_REVIEW_KEY = "ui_year_review"
+
+
+def year_review_enabled() -> bool:
+    """Is the Year in review switched on? Off, there is no year to open, no button and no window inviting to it."""
+    return (db.get_setting(YEAR_REVIEW_KEY, "1") or "1").strip() != "0"
+
+
+def review_year() -> int | None:
+    """The year whose Year in review is open today: from 15 to 31 December (the demo all year) - none when the
+    administrator switched it off."""
+    return stats.available_year(seasonal.today(), config.demo_mode) if year_review_enabled() else None
+
+
+# The session's note that an account without a Year in review was asked about it (see year_greeting): the year and
+# when. A session lasts weeks, so it asks again after YEAR_ASK_AGAIN seconds - the hours may come later in the month.
+YEAR_ASKED_KEY = "year_greeting_asked"
+YEAR_ASK_AGAIN = 3600
+
+
+def year_greeted(account: dict[str, Any] | None, year: int) -> bool:
+    """The account met its Year in review of `year` - offered in the window, or opened by itself. False when the
+    mark could not be written now (another writer held the database)."""
+    if not account or not account.get("id") or account.get("year_greeted") == str(year):
+        return True
+    return accounts.set_year_greeted(int(account["id"]), year)
+
+
+def year_greeting(request: Request, account: dict[str, Any] | None) -> dict[str, Any] | None:
+    """The window "Your year in review is here" (templates/_year_greeting.html): {year, url, server} or None.
+
+    On the first whole page in the Year's window, once a year for an account - kept with the account, so another
+    device does not ask again, and a session signed in before the 15th is asked as well. The own Year of whoever
+    has one, the server's for an administrator without one; a local reader has neither and is not even asked. A
+    page's own request (a partial) and a page the browser only fetches ahead (Sec-Purpose: prefetch) do not use it
+    up; an account with no Year yet is asked again after an hour (YEAR_ASK_AGAIN). The mark is a write on the side:
+    when the database is busy the window waits for the next page.
+    """
+    year = review_year()
+    person = access.own_person(account)
+    if (not year or not account or not account.get("id") or account.get("year_greeted") == str(year)
+            or not (person or account.get("is_admin")) or "x-requested-with" in request.headers
+            or request.headers.get("sec-purpose", "").startswith("prefetch") or _asked_lately(request, year)):
+        return None
+    if person and stats.has_year(person, year):
+        greeting = {"year": year, "url": f"/users/{person}/year/{year}", "server": False}
+    elif account.get("is_admin") and stats.server_has_year(year):
+        greeting = {"year": year, "url": f"/year/{year}", "server": True}
+    else:
+        request.session[YEAR_ASKED_KEY] = {"year": year, "at": int(time.time())}
+        return None
+    return greeting if year_greeted(account, year) else None
+
+
+def _asked_lately(request: Request, year: int) -> bool:
+    """Was the session asked about the Year in review of `year` within the last YEAR_ASK_AGAIN seconds?"""
+    asked = request.session.get(YEAR_ASKED_KEY)
+    return (isinstance(asked, dict) and asked.get("year") == year
+            and time.time() - float(asked.get("at") or 0) < YEAR_ASK_AGAIN)
+
+
 def _context(request: Request, account: dict[str, Any] | None = None,
              **extra: Any) -> dict[str, Any]:
     """The data shared by every page (the collector's state, flash messages, who is signed in)."""
@@ -814,6 +876,9 @@ def _context(request: Request, account: dict[str, Any] | None = None,
         # the database runs only when a template really draws the button - not
         # for partials refreshed every few seconds.
         "account_image": functools.cache(lambda: account_image_url(account)),
+        # The window with the Year in review (templates/_year_greeting.html). A function, not a value: only a whole
+        # page that draws the window asks - and so uses it up (year_greeting).
+        "year_greeting": functools.cache(lambda: year_greeting(request, account)),
         # The menu is drawn only from what the person may open - the same
         # question `viewer_scope_middleware` in web/__init__.py asks, with the rights
         # of one account too. A link with "you have no access here" behind it
@@ -886,6 +951,8 @@ def _context(request: Request, account: dict[str, Any] | None = None,
         "page_markers": getattr(request.state, "page_markers", None),
         # Seasonal decoration switched on by the administrator? (Interface and My account.)
         "ui_events": seasonal.enabled(),
+        # The Year in review switched on? (Settings -> Interface.)
+        "ui_year_review": year_review_enabled(),
         # Switched on in the settings? The switch in Interface needs this.
         "ui_dashboard": cards.is_enabled(),
         # The name of the dashboard for everyone (the menu, the permission tree, Settings).
@@ -1014,6 +1081,7 @@ SETTINGS_SECTIONS = [
     ("data", "Data collection", True),
     ("tasks", "Tasks and backups", True),
     ("notifications", "Notifications", True),
+    ("webhooks", "Webhooks", True),     # events for automations (jellyscope/webhooks/)
     ("import", "History import", True),
     ("database", "Database", True),
     ("accounts", "Accounts", False),      # False = a reader saw it too; the page is the administrator's now

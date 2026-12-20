@@ -62,6 +62,10 @@ PROTOCOLS = {"0": "", "1": "usenet", "2": "torrent", "unknown": "", "usenet": "u
 SOURCES = ("Unknown", "Rss", "Search", "UserInvokedSearch", "InteractiveSearch", "ReleasePush")
 # The event of a book file's import (the one that carries the client instance's name).
 IMPORT = "bookFileImported"
+# The records sent to the webhooks (webhooks/sources.arr_history): the download's import (one per download - an
+# audiobook's bookFileImported is one per file, a flood), and a failed download.
+WEBHOOK_IMPORTED = frozenset({"downloadImported"})
+WEBHOOK_FAILED = frozenset({"downloadFailed"})
 
 SYNC_RUNNING = "{name} sync is running right now, the downloaded data cannot be deleted yet. Try again in a moment."
 
@@ -234,6 +238,10 @@ def _write(rows: list[dict[str, Any]]) -> int:
     with db.connect() as conn:
         conn.executemany(UPSERT, [tuple(r[s] for s in COLUMNS) for r in rows])
         conn.commit()
+    from ...webhooks import sources as webhook_sources     # here: the app's package loads nothing else
+
+    added = [r for r in rows if r["arr_id"] not in known]
+    webhook_sources.arr_history("readarr", added, WEBHOOK_IMPORTED, WEBHOOK_FAILED)
     return len(set(ids) - known)
 
 

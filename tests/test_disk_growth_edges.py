@@ -209,7 +209,7 @@ admin.get("/library")
 all_series = list(series_disks)
 series_disks.clear()
 from jellyscope import notifications  # noqa: E402
-notifications._space_state()
+notifications.space_state()
 alert_series = list(series_disks)
 series_disks.clear()
 admin.get("/video/compare")

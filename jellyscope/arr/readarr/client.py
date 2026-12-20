@@ -44,7 +44,9 @@ AUTHOR_FIELDS = ("id", "authorName", "foreignAuthorId", "added")
 # author). The app's messages and paths are left out on purpose.
 QUEUE_FIELDS = ("records", "totalRecords", "id", "title", "author", "book", "authorName", "authorId", "bookId",
                 "downloadId", "downloadClient", "protocol", "size", "sizeleft", "status", "trackedDownloadState",
-                "trackedDownloadStatus", "timeleft", "estimatedCompletionTime")
+                "trackedDownloadStatus", "timeleft", "estimatedCompletionTime",
+                # What downloads and from where (the line under the progress): quality.quality.name, the indexer.
+                "quality", "name", "indexer")
 QUEUE_PAGE_SIZE = 200
 # The timeout of the command to refresh downloads. It is only a nudge: the app answers at once (it
 # queues it), and when it does not answer at all, reading the queue must not wait on it as long as on

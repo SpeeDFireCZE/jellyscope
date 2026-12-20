@@ -277,7 +277,7 @@ check((all_disks.get("fills_first") or {}).get("name") == "Filmy" and all_disks[
 
 db.set_setting("notify_space_days", "100")
 db.forget_settings()
-report, text = notifications._space_running_out()
+report, text = notifications.space_running_out()
 check(report and "Filmy" in text and "90" in text, f"the notification names the disk ({report}, {text})")
 
 # A custom wording of the message with variables (in English: the text holds in every

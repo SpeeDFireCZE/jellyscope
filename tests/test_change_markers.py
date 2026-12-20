@@ -127,8 +127,8 @@ counts = Counter(kind_of(c) for c in cards.ALL_CARDS)
 # Indexer reliability cards and Prowlarr's Indexer availability, all over the stored *Arr history), Latest requests
 # reads Seerr live now and three Seerr cards say whether a requested title was watched - over plays too.
 # A new card changes this - decide its sources, then the counts.
-check(dict(counts) == {"live": 28, "plays": 48, "sync": 124, "mixed": 11} and len(cards.ALL_CARDS) == 211,
-      f"211 cards: 28 live, 48 over plays, 124 over one stored source, 11 mixed ({len(cards.ALL_CARDS)}: {dict(counts)})")
+check(dict(counts) == {"live": 28, "plays": 49, "sync": 125, "mixed": 11} and len(cards.ALL_CARDS) == 213,
+      f"213 cards: 28 live, 49 over plays, 125 over one stored source, 11 mixed ({len(cards.ALL_CARDS)}: {dict(counts)})")
 by_group = Counter((c.group or "core", kind_of(c)) for c in cards.ALL_CARDS)
 check(all(by_group[(app, "live")] == 5 for app in ("Sonarr", "Radarr", "Lidarr", "Readarr"))
       and by_group[("Bazarr", "live")] == 4 and by_group[("Prowlarr", "live")] == 3 and by_group[("Seerr", "live")] == 1,

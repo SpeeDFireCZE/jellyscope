@@ -24,6 +24,10 @@ import re
 from typing import Any
 from urllib.parse import parse_qsl, urlencode
 
+# The placeholder id of a hidden viewer before 18 Dec 2026 (TODO 0b): access.viewer_from_address still reads it, so a
+# bookmark or an API client that kept one finds the same viewer. It goes with the other old Czech addresses (TODO 0).
+OLD_PLACEHOLDER_ID = re.compile(r"skryto-([1-9][0-9]{0,8})")
+
 LEGACY_URLS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     # the menu by sections (16. 11. 2026)
     ("/insights", "/video/insights", ("GET",)),

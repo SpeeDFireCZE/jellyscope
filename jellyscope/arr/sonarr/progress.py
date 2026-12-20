@@ -147,6 +147,36 @@ def _description(episodes: list[tuple[int, int, str]]) -> str:
     return f"S{seasons[0]:02d}"
 
 
+def _release(record: dict[str, Any]) -> dict[str, Any]:
+    """What is downloaded and from where: the quality's name, the languages' names (as Sonarr names them) and the
+    indexer - for the line under the progress (cards_base.release_details)."""
+    model = record.get("quality")                   # {"quality": {"name": "WEBDL-1080p", ...}, "revision": {...}}
+    quality = model.get("quality") if isinstance(model, dict) else None
+    name = quality.get("name") if isinstance(quality, dict) else ""
+    languages = record.get("languages")
+    languages = languages if isinstance(languages, list) else []
+    return {"quality": str(name or ""), "indexer": str(record.get("indexer") or ""),
+            "languages": [str(language["name"]) for language in languages if isinstance(language, dict) and language.get("name")]}
+
+
+def _lacks_indexer(record: Any) -> bool:
+    """A queue record without an indexer that the history can name one for: it has a download id."""
+    return isinstance(record, dict) and not record.get("indexer") and bool(record.get("downloadId"))
+
+
+def _fill_indexers(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The indexer a queue record lacks (an older Sonarr sends none) from the history: the grab with the same
+    download id. One query for the whole queue, run in a thread; Blackhole's grabs have no download id in the history: nothing is found for them."""
+    wanted = sorted({str(r["downloadId"]) for r in records if _lacks_indexer(r)})
+    if not wanted:
+        return records
+    found = {row["download_id"]: row["indexer"] for row in db.query_all_in(
+        "SELECT download_id, indexer FROM sonarr_event WHERE event_type = 'grabbed' AND indexer <> ''"
+        " AND download_id IN ({}) ORDER BY happened_at, arr_id", wanted)}     # the newest grab of an id wins
+    return [dict(r, indexer=found[str(r["downloadId"])]) if _lacks_indexer(r) and str(r["downloadId"]) in found else r
+            for r in records]
+
+
 def _downloads(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Queue records merged into downloads: one `downloadId` of one series = one download."""
     by_key: dict[tuple[Any, ...], dict[str, Any]] = {}
@@ -165,6 +195,7 @@ def _downloads(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 "state": state, "size_bytes": size, "grabbed": min(max(size - left, 0), size),
                 "seconds_left": seconds(record.get("timeleft")) if state == "downloading" else None,
                 "client": str(record.get("downloadClient") or ""), "protocol": str(record.get("protocol") or ""),
+                **_release(record),
             }
         episode = _episode(record)
         if episode and episode not in download["_episodes"]:
@@ -206,6 +237,9 @@ def blocks(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
         size, downloaded = sum(d["size_bytes"] for d in part), sum(d["grabbed"] for d in part)
         times = [d["seconds_left"] for d in part if d["seconds_left"] is not None]
         clients, protocols = {d["client"] for d in part}, {d["protocol"] for d in part}
+        # What downloads and from where: in the block only when all its downloads agree (the window has each).
+        qualities, indexers = {d["quality"] for d in part}, {d["indexer"] for d in part}
+        languages = {tuple(d["languages"]) for d in part}
         result.append({
             "title_id": first["title_id"], "title": first["title"], "tmdb_id": first["tmdb_id"],
             "count": len(part), "episode_count": episodes, "description": first["description"] if len(part) == 1 else "",
@@ -213,6 +247,8 @@ def blocks(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
             "size_bytes": size, "grabbed": downloaded, "percent": int(downloaded * 100 / size) if size else None,
             "seconds_left": max(times) if times else None,
             "client": clients.pop() if len(clients) == 1 else "", "protocol": protocols.pop() if len(protocols) == 1 else "",
+            "quality": qualities.pop() if len(qualities) == 1 else "", "indexer": indexers.pop() if len(indexers) == 1 else "",
+            "languages": list(languages.pop()) if len(languages) == 1 else [],
             "downloads": sorted(part, key=_sort_key),
         })
     return sorted(result, key=_sort_key)
@@ -256,7 +292,7 @@ async def _load(url: str, key: str, fingerprint: str, transport: httpx.AsyncBase
                 if isinstance(answers[0], BaseException):
                     raise answers[0]
                 queue = answers[0]
-                every = blocks(queue["records"])
+                every = blocks(await asyncio.to_thread(_fill_indexers, queue["records"]))
             except SonarrError as exception:
                 error = exception
             except (ValueError, TypeError, AttributeError, ArithmeticError) as exception:
