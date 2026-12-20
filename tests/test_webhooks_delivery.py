@@ -124,6 +124,45 @@ def timing_out(request: httpx.Request) -> httpx.Response:
     raise httpx.ReadTimeout("timed out", request=request)
 
 
+class Endless(httpx.AsyncByteStream):
+    """A receiver's answer that never ends (or a compressed bomb): reading it would never finish."""
+
+    async def __aiter__(self):
+        while True:
+            await asyncio.sleep(0.01)
+            yield b"x" * 65536
+
+
+def endless_answer(request: httpx.Request) -> httpx.Response:
+    return httpx.Response(200, stream=Endless())
+
+
+async def never_answers(request: httpx.Request) -> httpx.Response:
+    await asyncio.sleep(3600)
+    return httpx.Response(200)
+
+
+def bounded(transport) -> dict | None:
+    """One delivery, given five seconds at most (None when it did not finish in them)."""
+    async def run() -> dict:
+        return await asyncio.wait_for(delivery.deliver(HOOK, "arr.health.problem", b"{}", retry=False,
+                                                       transport=transport), 5)
+    try:
+        return asyncio.run(run())
+    except TimeoutError:
+        return None
+
+
+# The security review before 1.10.0: the answer's body is never read, and one try has TIMEOUT seconds as a whole.
+answered = bounded(httpx.MockTransport(endless_answer))
+check(answered is not None and answered["ok"] and answered["status"] == 200,
+      "an answer without end is not read: only its status counts", repr(answered))
+saved_timeout, delivery.TIMEOUT = delivery.TIMEOUT, 0.3
+silent = bounded(httpx.MockTransport(never_answers))
+delivery.TIMEOUT = saved_timeout
+check(silent is not None and not silent["ok"] and silent["status"] is None,
+      "a receiver that never answers ends the try after TIMEOUT", repr(silent))
+
 result = deliver(httpx.MockTransport(timing_out))
 check(not result["ok"] and result["error"] and result["status"] is None, "a timeout is a failure with its error", f"{result}")
 logged = " ".join(records)

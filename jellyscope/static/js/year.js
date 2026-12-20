@@ -14,9 +14,10 @@
    (CSS). With "reduce motion" nothing moves and the story waits for the person - play lets it go on by itself.
 
    The music comes from static/js/year-music.js (Web Audio, pieces of its own - no file, nobody's licence): every
-   start plays one at random, never the one played last time. In dev only (the page lists the pieces' names,
-   jellyscope/devtools.py) ?music=N plays the N-th and the Music button switches to another for this time. The Music switch under the Start ticket and the speaker among the buttons turn
-   it off and on - one choice, kept in this browser (localStorage; without it, on this page only).
+   start plays one at random, never the one played last time. The Music switch under the Start ticket and the
+   speaker among the buttons turn it off and on - one choice, kept in this browser (localStorage; without it, on
+   this page only). In dev only (the page lists the pieces' names, jellyscope/devtools.py) ?music=N plays the N-th
+   and the Music button switches to another for this time.
 
    The summary is a picture (a canvas of 1080 x 1920, the story's shape) drawn from the summary slide's data-* and
    the posters of the top titles (from this server). The last slide shows that very canvas - what is saved and
@@ -132,9 +133,11 @@
         if (!all) {
             return 1;
         }
-        var asked = story.dataset.musicNames ? Number(new URLSearchParams(window.location.search).get("music")) : 0;
-        if (Number.isInteger(asked) && asked >= 1 && asked <= all.pieces) {
-            return asked;
+        if (story.dataset.musicNames) {
+            var asked = Number(new URLSearchParams(window.location.search).get("music"));
+            if (Number.isInteger(asked) && asked >= 1 && asked <= all.pieces) {
+                return asked;
+            }
         }
         var last = "";
         try {

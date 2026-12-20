@@ -23,6 +23,8 @@ NAME_MISSING = "Fill in the webhook's name (at most 100 characters)."
 URL_WRONG = "The webhook's address must start with http:// or https://, have a host and at most 2048 characters."
 TOKEN_FOR_ANOTHER_SERVER = ("The address leads to another server than the saved one. Fill in the token again: the saved "
                             "token is sent only to the server it was saved for.")
+TOKEN_FOR_ANOTHER_ADDRESS = ("The address changed. Fill in the token again: the saved token is sent only to the address it "
+                             "was saved for.")
 TOO_MANY = "There can be at most 20 webhooks."
 TOKEN_WRONG = "The token may hold only visible ASCII characters without spaces, at most 512 of them."
 CREDENTIALS_AND_TOKEN = ("An address with a name and password cannot have a token as well: the name and password "
@@ -125,8 +127,12 @@ def save_webhook(webhook_id: int | None, name: str, url: str, token: str, events
         _write("INSERT INTO webhooks (name, url, token, events, enabled, created_at) VALUES (?, ?, ?, ?, ?, ?)",
                (name, url, token, chosen, switched_on, db.utcnow()))
         return ""
-    if services.key_refused(url, token, saved["url"], saved["token"]):
-        return TOKEN_FOR_ANOTHER_SERVER
+    # Only the very same address keeps the saved token: another path on the same server may be another receiver
+    # (Make, Zapier, a shared n8n or Flowyard - one host, a path for each), whom the token was never meant for.
+    if not token and saved["token"] and url != saved["url"]:
+        if services.key_refused(url, token, saved["url"], saved["token"]):
+            return TOKEN_FOR_ANOTHER_SERVER
+        return TOKEN_FOR_ANOTHER_ADDRESS
     _write("UPDATE webhooks SET name = ?, url = ?, token = ?, events = ?, enabled = ? WHERE id = ?",
            (name, url, token or saved["token"], chosen, switched_on, saved["id"]))
     return ""

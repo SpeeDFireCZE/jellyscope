@@ -193,6 +193,11 @@ first = window(adam, "/users/u-a")
 check('data-open-on-load' in first and 'href="/users/u-a/year/2026"' in first and greeted("adam") == "2026",
       "the first whole page in the window offers the own year - in a session signed in before", first[:300])
 check(adam.get("/users/u-a/year/2026").status_code == 200, "and the link opens it (a viewer has the others' names hidden)")
+forget("adam")                      # (the window was used up above: show it once more to see where it sits)
+page_with_window = adam.get("/users/u-a").text
+check(page_with_window.find('<dialog class="year-greeting"') < page_with_window.find("</main>")
+      and page_with_window.find('<main class="main">') < page_with_window.find('<dialog class="year-greeting"'),
+      "the window sits inside <main> - a screen reader finds it in a landmark (accesslint: region)")
 check(window(adam, "/users/u-a") == "", "the next page asks no more")
 forget("adam")
 check(window(adam, "/users/u-a", **{"X-Requested-With": "fetch"}) == "" and greeted("adam") is None,

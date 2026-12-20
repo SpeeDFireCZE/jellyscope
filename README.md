@@ -1285,9 +1285,10 @@ def genuine(body: bytes, header: str, token: str) -> bool:
 
 The token and the stored address are never shown again (the path of a
 webhook address may itself be a secret); an empty field keeps what is
-stored, and *Forget* removes the token. A token is sent only to the server
-it was saved for: changing the address to another server needs the token
-typed again. It may hold only visible ASCII characters, and an address
+stored, and *Forget* removes the token. A token is sent only to the address
+it was saved for: any change of the address - another server, or another
+path on the same one, which may be another receiver - needs the token typed
+again. It may hold only visible ASCII characters, and an address
 with a name and password (`https://user:pass@…`) cannot have a token too -
 the name and password would be sent instead of it.
 
@@ -1925,7 +1926,7 @@ jellyscope/
     ├── webhooks/           events sent to the webhooks set up in Settings (Flowyard and other automations)
     │   ├── __init__.py     describes the package
     │   ├── catalog.py      the events a webhook can subscribe to, their areas and labels
-    │   ├── store.py        the saved webhooks (table webhooks): checks, the token kept for its own server
+    │   ├── store.py        the saved webhooks (table webhooks): checks, the token kept for its own address
     │   ├── delivery.py     emit() and the delivery loop: signed, at once, a short retry, no redirects, the recent deliveries
     │   ├── sources.py      the data of the events from the collector, syncs, task log, version check and sign-in brakes
     │   └── watch.py        the watcher every 5 min: *Arr health, indexers, Jellyfin, collector, disks, summary - only when wanted

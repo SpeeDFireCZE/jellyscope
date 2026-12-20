@@ -72,10 +72,16 @@ check(store.save_webhook(None, "  ", "https://a.example/", "", [], True) != "", 
 check(len(store.list_webhooks()) == 1, "nothing refused was stored")
 
 # --- the token goes to its own server only ---------------------------------------------------------------------------
-check(store.save_webhook(hook_id, "Flowyard", "https://flow.example/webhook/other", "", ["arr.health.problem"], True)
-      == "" and store.get_webhook(hook_id)["token"] == "s3cret-token", "the same server with an empty field keeps it")
+# Another path on the same server may be another receiver (Make, Zapier, a shared n8n: one host, a path for each),
+# so only the very same address keeps the saved token (the security review before 1.10.0).
+moved = store.save_webhook(hook_id, "Flowyard", "https://flow.example/webhook/other", "", ["arr.health.problem"], True)
+check(moved == store.TOKEN_FOR_ANOTHER_ADDRESS and store.get_webhook(hook_id)["url"] == "https://flow.example/webhook/abc"
+      and store.get_webhook(hook_id)["token"] == "s3cret-token",
+      "another path on the same server with an empty token field is refused and nothing changes", repr(moved))
+check(store.save_webhook(hook_id, "Flowyard", "https://flow.example/webhook/abc", "", ["arr.health.problem"], True) == ""
+      and store.get_webhook(hook_id)["token"] == "s3cret-token", "the very same address with an empty field keeps the token")
 refused = store.save_webhook(hook_id, "Flowyard", "https://evil.example/collect", "", ["arr.health.problem"], True)
-check(refused != "" and store.get_webhook(hook_id)["url"] == "https://flow.example/webhook/other",
+check(refused == store.TOKEN_FOR_ANOTHER_SERVER and store.get_webhook(hook_id)["url"] == "https://flow.example/webhook/abc",
       "another server with an empty token field is refused and nothing changes", repr(refused))
 check(store.save_webhook(hook_id, "Flowyard", "https://new.example/hook", "new-token-123", ["arr.health.problem"], True)
       == "" and store.get_webhook(hook_id)["token"] == "new-token-123", "another server with a new token is fine")

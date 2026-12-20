@@ -251,11 +251,12 @@
         {% endif %}
 
         {% block content %}{% endblock %}
+        {#- The invitation to the Year in review: inside <main>, so a screen reader finds it in a landmark; shown modal
+            it sits above the page anyway. #}
+        {% include "_year_greeting.html" %}
     </main>
 
 </div>
-
-{% include "_year_greeting.html" %}
 
 {% if version_info.is_newer or version_info.new_translations %}
 {# The window with the release notes. The version indicator in the panel's footer opens it.

@@ -86,16 +86,19 @@ check(store.get_webhook(hook_id)["url"] == "https://flow.example/webhook/secret-
       "another server with an empty token field changes nothing")
 check(i18n.translate(store.TOKEN_FOR_ANOTHER_SERVER, "en")[:30] in refused.text, "and says why")
 
+moved = client.post("/settings/webhooks/save", data={
+    "webhook_id": str(hook_id), "name": "Flowyard", "url": "https://flow.example/webhook/other", "token": "",
+    "events": ["arr.health.problem"], "enabled": "1"})
+check(store.get_webhook(hook_id)["url"] == "https://flow.example/webhook/secret-path"
+      and i18n.translate(store.TOKEN_FOR_ANOTHER_ADDRESS, "en")[:30] in moved.text,
+      "another path on the same server with an empty token field changes nothing, and says why")
+
 kept = client.post("/settings/webhooks/save", data={
-    "webhook_id": str(hook_id), "name": "Flowyard 2", "url": "https://flow.example/webhook/other", "token": "",
-    "events": ["library.added"]})
+    "webhook_id": str(hook_id), "name": "Flowyard 2", "url": "", "token": "", "events": ["library.added"]})
 check(store.get_webhook(hook_id)["name"] == "Flowyard 2" and store.get_webhook(hook_id)["token"] == "tok-123456"
       and store.get_webhook(hook_id)["enabled"] is False and store.get_webhook(hook_id)["events"] == ["library.added"],
-      "a change on the same server keeps the token; an unticked box switches it off")
-
-client.post("/settings/webhooks/save", data={"webhook_id": str(hook_id), "name": "Flowyard 2", "url": "", "token": "",
-                                             "events": ["library.added"]})
-check(store.get_webhook(hook_id)["url"] == "https://flow.example/webhook/other",
+      "the same address keeps the token; an unticked box switches it off")
+check(store.get_webhook(hook_id)["url"] == "https://flow.example/webhook/secret-path",
       "an empty address field keeps the stored address")
 
 answers: list[httpx.Request] = []

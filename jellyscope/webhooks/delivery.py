@@ -78,14 +78,20 @@ def _error_text(error: Exception, webhook: dict[str, Any]) -> str:
 
 async def _attempt(client: httpx.AsyncClient, webhook: dict[str, Any], event: str,
                    body: bytes) -> tuple[dict[str, Any], bool]:
-    """One try: (the result, whether another try makes sense)."""
+    """One try: (the result, whether another try makes sense).
+
+    Only the answer's status counts, its body is never read: a receiver could answer without end or with a compressed
+    bomb. And the whole try has TIMEOUT seconds - httpx's timeout counts each read on its own, so a byte now and then
+    would hold it for ever."""
     try:
-        response = await client.post(webhook["url"], content=body, headers=headers(event, body, webhook["token"]))
-    except httpx.HTTPError as error:
+        async with asyncio.timeout(TIMEOUT):
+            async with client.stream("POST", webhook["url"], content=body,
+                                     headers=headers(event, body, webhook["token"])) as response:
+                status = response.status_code
+    except (httpx.HTTPError, TimeoutError) as error:
         return {"ok": False, "status": None, "error": _error_text(error, webhook)}, True
     except Exception as error:  # noqa: BLE001 - a wrong address and the like: no use trying again
         return {"ok": False, "status": None, "error": _error_text(error, webhook)}, False
-    status = response.status_code
     if 200 <= status < 300:
         return {"ok": True, "status": status, "error": ""}, False
     again = status >= 500 or status == 429 or 300 <= status < 400

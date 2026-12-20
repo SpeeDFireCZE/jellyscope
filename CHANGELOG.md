@@ -10,24 +10,35 @@ grows rather than a new one arriving.
 The database migrates itself on start, so upgrading is `git pull` and a
 restart.
 
-## Unreleased
+## 1.10.0
+
+From 15 to 31 December every viewer can open the Year in review, a story of their year with music made in the browser. The release also adds webhooks for automations, genre cards for movies and series, and installing Jellyscope as an app.
 
 ### ✨ Features
 
-- Add webhooks: send events to automations such as Flowyard, with a Bearer token and a signed body
-- Show the quality, languages and indexer of each download in the *Arr Downloading card
-- Add the Year in review, a story of each viewer's year from 15 to 31 December
+- Add the Year in review, each viewer's year told as a story
+- Play original music under the Year in review
+- Invite each account to its Year in review once a year
+- Add a switch for the Year in review in Settings → Interface
+- Add webhooks that send events to automations such as Flowyard
+- Show quality, languages and indexer of downloads in the *Arr Downloading card
 - Add genre cards for movies and series; episodes take their series' genres
-- Install Jellyscope as an app on a phone (web manifest)
+- Support installing Jellyscope as an app on a phone
 
 ### 🔧 Changes
 
 - Update FastAPI to 0.168.0, uvicorn to 0.56.0, psycopg to 3.3.10 and four more
-- Name a hidden viewer hidden-N instead of skryto-N in the API and links; old ids still work for now
+- Name hidden viewers `hidden-N` instead of `skryto-N`; old ids still work
+
+### 📚 Documentation
+
+- Document the Year in review, genres, installing and webhooks
 
 ### 🌍 Translations
 
-- Update German from Weblate
+- Update German from Weblate by @MarcBucher
+
+**Full Changelog**: https://github.com/SpeeDFireCZE/jellyscope/compare/1.9.5...1.10.0
 
 ## 1.9.5
 
