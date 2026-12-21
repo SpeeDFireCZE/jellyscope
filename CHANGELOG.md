@@ -10,9 +10,38 @@ grows rather than a new one arriving.
 The database migrates itself on start, so upgrading is `git pull` and a
 restart.
 
+## 1.10.1
+
+A fix release for the Update button: it now says what stands in the way of an update, and a warning from git no longer counts as a change in the folder. Some tests that failed only on slower machines are fixed as well.
+
+**Before you upgrade:** under supervisord, the Update button of 1.10.0 still says there are local changes over a clean folder when the app has no `HOME` of its own. Add the home of the account it runs as to `[program:jellyscope]`, `environment=HOME="/home/<user>"` (`/opt/jellyscope` for the `jellyscope` account), run `sudo supervisorctl reread && sudo supervisorctl update` and update again. Updating with `bash deploy/update.sh` is not affected.
+
+### 🐛 Fixes
+
+- Stop git's warnings from counting as local changes in the Update button
+- Name what stops an update: the changed files, own commits, files the new version brings, or git's own error
+- Mark a file whose only change is its permissions with `(chmod)`
+- List the changed files in `update.sh` and refuse a change that is only staged
+- Count the 60-day grace of new files in Insights by the app's clock, the same on SQLite and PostgreSQL
+- Fix tests that failed only on slower machines
+
+### 🔧 Changes
+
+- Give the app the home of its account in the supervisord configuration that `install.sh` fills in
+- Leave pip's `.cache/` folder out of git
+
+### 📚 Documentation
+
+- Describe when the Update button stops, what it says and how Docker installations update
+- Add `HOME` to the supervisord settings and to the common problems
+
+**Full Changelog**: https://github.com/SpeeDFireCZE/jellyscope/compare/1.10.0...1.10.1
+
 ## 1.10.0
 
 From 15 to 31 December every viewer can open the Year in review, a story of their year with music made in the browser. The release also adds webhooks for automations, genre cards for movies and series, and installing Jellyscope as an app.
+
+**Before you upgrade:** if the update button of 1.9.5 says there are local changes in the app folder although you changed nothing, check the app's `HOME`. Under supervisor, a program with `user=` keeps supervisord's `HOME` (usually `/root`). Git then warns that it may not read `/root/.config/git/ignore`, and the check that 1.9.5 runs before an update takes the warning for a file in the way. Add the home of the account it runs as to `[program:jellyscope]`, `environment=HOME="/home/<user>"` (`/opt/jellyscope` for the `jellyscope` account), or append `,HOME="..."` to an existing `environment=` line. Then run `sudo supervisorctl reread && sudo supervisorctl update` and update again. Updating with `bash deploy/update.sh` is not affected.
 
 ### ✨ Features
 
