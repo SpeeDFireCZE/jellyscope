@@ -22,7 +22,7 @@ the application (app.include_router):
 * `base` - what every page needs (templates, context, flash messages, the sign-in guard)
 * `settings` - Settings
 * `periods` - the choice of the period and of the kind of content
-* `login` - the first run, sign-in, sign-out
+* `login` - the first run, sign-in, sign-out; `demo_sign_in` - the demo's public account, without a brake
 * `my_account` - my account
 * `dashboards` - custom dashboards (for everyone and My dashboard), shared partials
 * `video` - the Movies & series section (/video/…): overview, comparison, insights, languages

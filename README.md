@@ -357,10 +357,20 @@ half) - never both, as a place with a share would give away how many viewers
 there are ("2nd, more than 50 %" means three). It adds the titles that
 started on the server with them first this year. It never says how many
 viewers there are or who they are - no names, no pictures; plays without a
-viewer (imported history) count for nobody. The administrator gets **the
-server's year in review** on the Users page and on their own page, the same
-story for the whole server without "You and the others" and without any
-viewer's name.
+viewer (imported history) count for nobody.
+
+**A viewer's year is always only theirs.** Every number in it comes from
+their own plays, the longest binge included. Only "You and the others"
+compares them with the rest of the server, and it tells a place or a share,
+never another viewer's numbers or name.
+
+**The administrator sees the server's year uncensored.** On the Users page
+and on their own page they get the same story for the whole server, without
+"You and the others" and with names where someone stands behind a number: who
+played the first and the last title, whose the longest binge is (a binge is
+always one viewer's: the most episodes of one series they watched on one day)
+and who uses the favourite device most (up to three names, the rest as a
+count).
 
 Who may open it: the viewer their own, and accounts that may see what a
 viewer watched (*...including who watched it*). The music and books slides

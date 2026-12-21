@@ -66,7 +66,7 @@ def check(condition: bool, label: str) -> None:
 
 PACKAGE = PROJECT / "jellyscope" / "web"
 # The modules of the package (a subpackage under its folder's name).
-MODULES = ["__init__", "start", "base", "settings", "periods", "login", "my_account", "dashboards",
+MODULES = ["__init__", "start", "base", "settings", "periods", "login", "demo_sign_in", "my_account", "dashboards",
            "library", "users", "history", "network", "status", "disks", "arr", "seerr", "video", "legacy",
            "music", "books", "album", "book", "music_library", "books_library", "library_kinds", "body_limit",
            "busy_pool"]

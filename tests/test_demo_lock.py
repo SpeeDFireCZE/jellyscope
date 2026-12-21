@@ -144,7 +144,8 @@ VISITORS = {"198.51.100.77": "198.51.100.77", "2001:db8:77::5": "2001:db8:77:"} 
 for address in VISITORS:
     stranger = TestClient(web.app, client=(address, 5555))
     for attempt in range(8):
-        stranger.post("/login", data={"username": "demo", "password": f"wrong-{attempt}"}, follow_redirects=False)
+        # (another name than demo: the demo's public account has no brake, see below)
+        stranger.post("/login", data={"username": "intruder", "password": f"wrong-{attempt}"}, follow_redirects=False)
 applog.write_api(1, "key", "-", "/api/v1/summary", "198.51.100.77", 200)
 for handler in logging.getLogger().handlers:
     handler.flush()
@@ -163,13 +164,134 @@ check(blocks_page.count(applog.HIDDEN_ADDRESS) >= 2, "the blocks are listed, wit
 check("198.51.100.77" in applog.log_path().read_text(encoding="utf-8"), "the log file itself keeps the address")
 
 print()
+print("--- nobody locks the demo's public account ---")
+# The owner (21. 12. 2026): in the demo nobody may lock the demo account for the others. Its password stands on the
+# sign-in page, so a brake protects nothing there and would only let one visitor lock it for everybody - behind a
+# proxy that does not pass the visitor's address they all share one, and a block may even be permanent.
+from contextlib import contextmanager  # noqa: E402
+
+shared = "203.0.113.9"
+visitor = TestClient(web.app, client=(shared, 5555))
+
+
+@contextmanager
+def counting_hashes():
+    """The hashes made inside, in their order: "verify" for a password verified, "hash" for one hashed for nothing."""
+    hashes: list[str] = []
+    real_hash, real_verify = accounts.hash_password, accounts.verify_password
+
+    def hash_password(*args, **kwargs):
+        hashes.append("hash")
+        return real_hash(*args, **kwargs)
+
+    def verify_password(*args, **kwargs):
+        hashes.append("verify")
+        return real_verify(*args, **kwargs)
+
+    accounts.hash_password, accounts.verify_password = hash_password, verify_password
+    try:
+        yield hashes
+    finally:
+        accounts.hash_password, accounts.verify_password = real_hash, real_verify
+
+
+with counting_hashes() as hashes:
+    answers = {visitor.post("/login", data={"username": "demo", "password": f"wrong-{n}"}, follow_redirects=False).status_code
+               for n in range(25)}
+check(answers == {401} and accounts.block_remaining(shared) == 0 and not hashes,
+      f"wrong passwords for the demo account block nothing and cost no hashing ({answers}, "
+      f"{accounts.block_remaining(shared)}, hashes {hashes})")
+for n in range(40):
+    visitor.post("/login", data={"username": "intruder", "password": f"x-{n}"}, follow_redirects=False)
+blocked = accounts.block_remaining(shared)
+answer = TestClient(web.app, client=(shared, 6666)).post("/login", data={"username": "DEMO", "password": "demodemo"},
+                                                         follow_redirects=False)
+check(blocked != 0 and answer.status_code == 303,
+      f"an address blocked for guessing other names still lets the demo account in ({blocked}, {answer.status_code})")
+
+print()
+print("--- a burst of sign-ins to the demo account holds nothing up ---")
+# The review of 1.10.2: with no brake, 200 sign-ins at once with the public password queued 200 hashes in the shared
+# thread pool, ahead of every other task. The public password is hashed once while its hash stays the same, and at
+# most demo_sign_in.SIGN_INS_AT_ONCE sign-ins run at once - the rest are refused at once, with nothing stored.
+import asyncio  # noqa: E402
+import threading  # noqa: E402
+import time  # noqa: E402
+
+import httpx  # noqa: E402
+
+accounts._public_demo_hash = ""
+with counting_hashes() as hashes:
+    signed_in = [visitor.post("/login", data={"username": "demo", "password": "demodemo"}, follow_redirects=False).status_code
+                 for _ in range(5)]
+check(signed_in == [303] * 5 and hashes == ["verify"],
+      f"the public password is hashed once, not at every sign-in ({signed_in}, {hashes})")
+
+from jellyscope.web import demo_sign_in  # noqa: E402
+
+running = peak = 0
+running_lock = threading.Lock()
+real_authenticate = accounts.authenticate
+
+
+def slow_authenticate(*args, **kwargs):
+    """The check of the password taking its time; counts how many run at once."""
+    global running, peak
+    with running_lock:
+        running += 1
+        peak = max(peak, running)
+    try:
+        time.sleep(0.2)
+        return real_authenticate(*args, **kwargs)
+    finally:
+        with running_lock:
+            running -= 1
+
+
+async def burst(count: int) -> list[int]:
+    """`count` sign-ins with the public password at once, from one address."""
+    transport = httpx.ASGITransport(app=web.app, client=("198.51.100.200", 5555))
+    async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+        answers = await asyncio.gather(*(client.post("/login", data={"username": "demo", "password": "demodemo"})
+                                         for _ in range(count)))
+    return [answer.status_code for answer in answers]
+
+
+accounts.authenticate = slow_authenticate
+try:
+    statuses = asyncio.run(burst(40))
+finally:
+    accounts.authenticate = real_authenticate
+check(0 < peak <= demo_sign_in.SIGN_INS_AT_ONCE and set(statuses) == {303, 429},
+      f"40 sign-ins at once: a few run, the rest are refused at once (at once {peak}, answers {sorted(set(statuses))}, "
+      f"{statuses.count(429)} refused)")
+after = TestClient(web.app, client=("198.51.100.200", 5556)).post(
+    "/login", data={"username": "demo", "password": "demodemo"}, follow_redirects=False)
+check(after.status_code == 303 and demo_sign_in._signing_in == 0,
+      f"right after the burst the demo account signs in ({after.status_code}, {demo_sign_in._signing_in} still counted)")
+
+print()
 print("--- outside the demo nothing is blocked ---")
 os.environ.pop("JELLYSCOPE_DEMO")
 config.load_config(reload=True)
+# The web package keeps the configuration it started with (web.base.config): without the substitute it stayed in the
+# demo mode here, and a refused form answers 303 as well - the check below passed either way (found 21. 12. 2026).
+from _package import substitute  # noqa: E402
+
+substitute(web, "config", config.load_config())
 response = client.post("/settings/language", data={"ui_language": "cs"},
                        follow_redirects=False)
-check(response.status_code == 303, "ordinary use stays as it was")
+check(response.status_code == 303 and db.get_setting("ui_language", "") == "cs",
+      "ordinary use stays as it was: the form saves")
 check(web._demo_blocks.__doc__ is not None, "and the function is described")
+# The demo's account name on an installation outside the demo: a password with letters outside ASCII is a wrong
+# password, not an error - the comparison with the public password took ASCII text only (500, the code-simplifier's
+# find of 21. 12. 2026). And the public password opens nothing here.
+strict = TestClient(web.app, raise_server_exceptions=False, client=("192.0.2.44", 5555))
+answers = [strict.post("/login", data={"username": "demo", "password": password}, follow_redirects=False).status_code
+           for password in ("heslíčko", "demodemo")]
+check(answers == [401, 401], f"outside the demo a wrong password with diacritics is refused, not an error, and "
+                             f"demo / demodemo does not sign in ({answers})")
 
 print()
 print("--- the demo is prepared even where demo.py does not run ---")

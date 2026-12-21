@@ -15,6 +15,7 @@ from itsdangerous import BadSignature, URLSafeTimedSerializer
 
 from .. import access, accounts, db, i18n, navigation
 from ..jellyfin import JellyfinClient, JellyfinError, QUICK_TIMEOUT
+from . import demo_sign_in
 from .base import (HeldSecretsFull, _flash, config, current_account, end_session, forget_secret, hold_secret,
                    log, peek_secret, start_session, templates)
 
@@ -205,14 +206,11 @@ async def _sign_in_through_jellyfin(name: str, password: str, trusted: bool = Fa
 
 async def _sign_in_locally(name: str, password: str, own_name: str, trusted: bool = False) -> dict[str, Any] | None:
     """A local account's password. The name has a brake of its own (accounts.take_name_try, blocks of at most 15
-    minutes) against guessing from many addresses - not for a browser that signed in to it before (`trusted`), and
-    not for the demo's public account in the demo (its password is public: a brake would only let anybody lock it
-    for everybody). The brake is keyed by the account's own name (`own_name`, _identity): the database finds "ADMİN"
-    as admin too. A blocked name takes as long as a checked one."""
-    from ..demodata import DEMO_USERNAME
-
-    braked = not trusted and not (config.demo_mode and own_name == DEMO_USERNAME)
-    if braked and not accounts.take_name_try("local", own_name):
+    minutes) against guessing from many addresses - not for a browser that signed in to it before (`trusted`). The
+    demo's public account in the demo never comes here (demo_sign_in). The brake is keyed by the account's own
+    name (`own_name`, _identity): the database finds "ADMİN" as admin too. A blocked name takes as long as a checked
+    one."""
+    if not trusted and not accounts.take_name_try("local", own_name):
         log.warning("sign-in refused here: too many wrong passwords for one local account")
         return await _refused_without_asking(password)
     # In a thread: the hash takes a quarter of a second and would hold up every other request.
@@ -313,7 +311,9 @@ async def login_submit(
     # from: by the name alone somebody else's account could easily be locked and its
     # owner pushed out. Each name has a brake of its own beside it, against guessing
     # from many addresses - short for a local account (at most 15 minutes), see
-    # accounts.take_name_try (the owner's decision of 14 Dec 2026).
+    # accounts.take_name_try (the owner's decision of 14 Dec 2026). The demo's public account has none in the demo.
+    if demo_sign_in.is_public_demo(username):
+        return await demo_sign_in.sign_in(request, username, password)
     address = _client_address(request)
     remaining = accounts.block_remaining(address)
     if remaining:

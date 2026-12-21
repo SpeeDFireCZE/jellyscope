@@ -106,7 +106,8 @@ def viewer_year_page(request: Request, user_id: str, year: int,
 
 @router.get("/year/{year}", response_class=HTMLResponse)
 def server_year_page(request: Request, year: int, account: dict[str, Any] = Depends(require_admin)):
-    """The server's Year in review - the administrator's; no viewer's name in it."""
+    """The server's Year in review - the administrator's, uncensored: it names who played the first and the last
+    title, whose the longest binge is and who uses the favourite device most (stats.server_year)."""
     if year != review_year() or not stats.server_has_year(year):
         raise HTTPException(status_code=404, detail="No Year in review.")
     year_greeted(account, year)

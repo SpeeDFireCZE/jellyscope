@@ -717,9 +717,32 @@ def create(username: str, password: str, again: str | None = None, is_admin: boo
 
 
 def _is_public_demo_account(username: str, password: str) -> bool:
-    """The demo's account with its public password (demodata.DEMO_USERNAME / DEMO_PASSWORD)."""
+    """The demo's account with its public password (demodata.DEMO_USERNAME / DEMO_PASSWORD). As bytes: compare_digest
+    refuses text outside ASCII, and a password with diacritics for an account named like the demo's was a 500 (the
+    code-simplifier's find, 21. 12. 2026)."""
     from .demodata import DEMO_PASSWORD, DEMO_USERNAME
-    return username == DEMO_USERNAME and hmac.compare_digest(password or "", DEMO_PASSWORD)
+    return username == DEMO_USERNAME and hmac.compare_digest((password or "").encode("utf-8"),
+                                                             DEMO_PASSWORD.encode("utf-8"))
+
+
+# The demo's public account in the demo: the stored hash its public password was last verified against. The password
+# is public, so a sign-in with it is not hashed again while the hash stays the same: a burst of sign-ins with it kept
+# the server hashing (the review of 1.10.2). Outside the demo mode the account is refused anyway (authenticate).
+_public_demo_hash = ""
+
+
+def _password_fits(account: dict[str, Any], password: str) -> bool:
+    """verify_password; for the demo's public account in the demo once per stored hash (_public_demo_hash)."""
+    global _public_demo_hash
+    stored = str(account["password_hash"])
+    public = _is_public_demo_account(account["username"], password) and load_config().demo_mode
+    if public and stored == _public_demo_hash:
+        return True
+    if not verify_password(password or "", stored):
+        return False
+    if public:
+        _public_demo_hash = stored
+    return True
 
 
 def authenticate(username: str, password: str) -> dict[str, Any] | None:
@@ -733,7 +756,7 @@ def authenticate(username: str, password: str) -> dict[str, Any] | None:
         hash_password(password or "")
         return None
 
-    if not verify_password(password or "", account["password_hash"]):
+    if not _password_fits(account, password):
         return None
     if _is_public_demo_account(account["username"], password) and not load_config().demo_mode:
         # demo/demodemo stands on the demo's sign-in page and in the README: outside the demo mode such an

@@ -11,11 +11,13 @@
    The lines in italics of each slide (year-quip) answer the numbers - a short year gets a different line from a long
    one. The Czech ones never say a past-tense verb of the viewer (they would need a gender).
 
-   `server` = the server's year (the administrator's): the same slides in the third person, without "You and the
-   others" and without any viewer's name. Of the other viewers a viewer's year shows only the place (the top five)
-   or the share of viewers with less (the rest) - stats/year.py never gives both - and the titles the viewer saw
-   first. A number that counts up carries data-count (the value) and data-shown (the value as the page writes it) -
-   the script replaces data-shown in the text while counting, so the word form next to it stays right. -#}
+   `server` = the server's year (the administrator's, uncensored): the same slides in the third person, without "You
+   and the others", and naming who played the first and the last title, whose the longest binge is and who uses the
+   favourite device most (`who`, `more`). A viewer's year counts only their own plays and names nobody. Of the other
+   viewers it shows only the place (the top five) or the share of viewers with less (the rest) - stats/year.py never
+   gives both - and the titles the viewer saw first. A number that counts up carries data-count (the value) and
+   data-shown (the value as the page writes it) - the script replaces data-shown in the text while counting, so the
+   word form next to it stays right. -#}
 {%- from "_macros.html" import head -%}
 {%- set months = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October",
                   "November", "December"] -%}
@@ -141,6 +143,7 @@
     <div class="year-frames" aria-hidden="true">{% for number in range([story.binge.episodes, 12] | min) %}<span class="year-frame" style="--i: {{ number }}"></span>{% endfor %}</div>
     <p class="year-line year-strong">{{ story.binge.title }}</p>
     <p class="year-line">{{ story.binge.day | czech_date }}</p>
+    {% if server and story.binge.who %}<p class="year-line">{{ _("Played by {name}").format(name=story.binge.who) }}</p>{% endif %}
     {% if story.binge.episodes <= 3 %}{% set binge_quip = _("Just one more episode...") %}
     {% elif story.binge.episodes <= 6 %}{% set binge_quip = _("Sleep can wait.") %}
     {% else %}{% set binge_quip = _("One show, one night, no mercy.") %}{% endif %}
@@ -176,11 +179,13 @@
             <p class="year-ticket-label">{{ _("The first title of the year") }}</p>
             <p class="year-ticket-title">{{ story.first.title }}</p>
             <p class="year-ticket-date">{{ story.first.at[:10] | czech_date }}</p>
+            {% if server and story.first.who %}<p class="year-ticket-who">{{ _("Played by {name}").format(name=story.first.who) }}</p>{% endif %}
         </div>
         <div class="year-ticket year-ticket-last">
             <p class="year-ticket-label">{{ _("The last one so far") }}</p>
             <p class="year-ticket-title">{{ story.last.title }}</p>
             <p class="year-ticket-date">{{ story.last.at[:10] | czech_date }}</p>
+            {% if server and story.last.who %}<p class="year-ticket-who">{{ _("Played by {name}").format(name=story.last.who) }}</p>{% endif %}
         </div>
     </div>
 </section>
@@ -194,6 +199,9 @@
         {% if story.device.client %}<p class="year-line">{{ story.device.client }}</p>{% endif %}
     </div>
     <p class="year-line year-strong">{{ story.device.hours | hours }}</p>
+    {% if server and story.device.who %}{# the administrator's: who uses it most (the owner, 21. 12. 2026) #}
+    <p class="year-line">{{ _("Mostly used by {names}").format(names=story.device.who | join(", ") ~ (" +" ~ story.device.more if story.device.more else "")) }}</p>
+    {% endif %}
     <p class="year-quip">{{ _("{device} deserves a present.").format(device=story.device.name) }}</p>
 </section>
 {% endif %}

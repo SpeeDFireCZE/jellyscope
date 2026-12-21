@@ -17,6 +17,7 @@ Run:
 from __future__ import annotations
 
 import os
+import re
 import sys
 import tempfile
 from pathlib import Path
@@ -111,6 +112,20 @@ check('data-skin="classic"' in style, "and it lives whole in style.css")
 # in the dark mode.
 check(style.count(':root[data-skin="classic"]') >= 3,
       f"for the light and the dark mode ({style.count(chr(58) + 'root[data-skin=' + chr(34) + 'classic' + chr(34) + ']')}×)")
+
+print()
+print("--- every typed-in field looks the same ---")
+# Settings → Webhooks had its address as type="url", a type the shared rule of the fields did not list, so the
+# browser drew the field its own way, unlike the rest of the app (the owner, 21. 12. 2026). Every type of a field
+# one types into that a template uses must be in that rule.
+NOT_TYPED_IN = {"hidden", "checkbox", "radio", "submit", "button", "reset", "file", "range", "color", "image"}
+# Comments do not count: several templates explain there why they do not use type="date" or type="time".
+uncommented = [re.sub(r"\{#.*?#\}|<!--.*?-->", "", text, flags=re.S) for text in templates.values()]
+used = {kind for text in uncommented for kind in re.findall(r'<input\b[^>]*?\btype="([a-z-]+)"', text)}
+start = style.index('input[type="text"]')
+shared_rule = style[start:style.index("{", start)]
+missing = sorted(kind for kind in used - NOT_TYPED_IN if f'input[type="{kind}"]' not in shared_rule)
+check(not missing, f"the shared rule of the fields covers every typed-in field of the templates (missing: {missing})")
 
 print()
 print("DONE - failures:", failures)

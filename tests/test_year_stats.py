@@ -152,7 +152,20 @@ server = stats.server_year(2026)
 check(round(server["hours"], 2) == 18.5 and "rank" not in server and "firsts" not in server
       and server.get("top_movies", [{}])[0].get("title") == "Dune", "the server's year: all viewers, no rank and no firsts",
       f"{server['hours']} {sorted(server)}")
-check(not any(name in json.dumps(server) for name in USERS.values()), "no viewer's name in the server's year")
+# The administrator sees who played the first and the last title, who uses the favourite device most and whose the
+# longest binge is (the owner, 21. 12. 2026) - names there and nowhere else; a viewer's own year names nobody.
+NAMING_PARTS = ("first", "last", "device", "binge")
+check(server["first"].get("who") == "Adam" and server["last"].get("who") == "Adam",
+      "the server's year names who played the first and the last title", f"{server['first']} {server['last']}")
+check(server["device"].get("who") == ["Adam", "Beata", "Cyril"] and server["device"].get("more") == 1,
+      "and who uses the favourite device most, the rest as a count", repr(server["device"]))
+check(server["binge"].get("who") == "Adam", "and whose the longest binge is", repr(server["binge"]))
+rest = {key: value for key, value in server.items() if key not in NAMING_PARTS}
+kept = [{k: v for k, v in server[key].items() if k != "who"} for key in NAMING_PARTS]
+check(not any(name in json.dumps([rest, kept]) for name in USERS.values()), "no viewer's name anywhere else in it")
+adam_year = stats.viewer_year("u-a", 2026)
+check(all("who" not in (adam_year[key] or {}) for key in NAMING_PARTS),
+      "a viewer's own year names nobody", f"{adam_year['first']} {adam_year['device']}")
 
 print("--- books without a name ---")
 # A book play may come without a name (NULL) or with an empty one: SQL groups the two apart, the year must still
@@ -260,6 +273,92 @@ started = time.monotonic()
 big_year = stats.viewer_year("u-big", 2026)
 elapsed = time.monotonic() - started
 check(big_year["plays"] == 30_000 and elapsed < 2.0, "30 000 plays in under 2 s", f"{elapsed:.2f} s")
+
+print("--- the server's longest binge is one viewer's ---")
+# Two viewers on the same series the same day were one "binge" of the server: Xena's three episodes and Yan's two
+# made five nobody watched in a row. Now it is per viewer, and the administrator sees whose it is (the owner,
+# 21. 12. 2026).
+with db.connect() as conn:
+    conn.execute("INSERT INTO users (id, name) VALUES ('u-x', 'Xena'), ('u-y', 'Yan')")
+    conn.executemany(INSERT, [raw(f"b-{n}", "u-x", f"sev{n}", f"Episode {n}", "Episode", "Severance", f"2022-05-01 {18 + n}:00", 0.75)
+                              for n in (1, 2, 3)]
+                     + [raw(f"b-{n}", "u-y", f"sev{n}", f"Episode {n}", "Episode", "Severance", f"2022-05-01 {14 + n}:00", 0.75)
+                        for n in (4, 5)])
+    conn.commit()
+binge = stats.server_year(2022)["binge"]
+check(binge == {"title": "Severance", "episodes": 3, "day": "2022-05-01", "who": "Xena"},
+      "the server's longest binge is one viewer's, and names them", repr(binge))
+check("who" not in (stats.viewer_year("u-x", 2022)["binge"] or {}), "a viewer's own binge names nobody")
+
+print("--- a play without a viewer in the server's year ---")
+# Imported plays may come without a viewer. Naming the viewers compared such a play's missing viewer with the others
+# and the server's year crashed (found while adding the names, 21. 12. 2026). Nobody is named for it.
+try:
+    server_2024 = stats.server_year(2024)
+except TypeError as error:
+    server_2024 = {"first": {"error": str(error)}, "device": {}}
+check(server_2024["first"].get("who") == "" and server_2024["device"].get("who") == ["v01", "v02", "v03"]
+      and server_2024["device"].get("more") == 8, "a play without a viewer names nobody and breaks nothing",
+      f"{server_2024['first']} {server_2024['device']}")
+
+print("--- plays without a viewer make no binge ---")
+# Imported plays without a viewer were one viewer "": the episodes of one series different people played on one day
+# added up to a binge nobody watched (the review of 1.10.2). A binge is one viewer's, so such plays make none.
+with db.connect() as conn:
+    conn.executemany(INSERT, [raw(f"x-{n}", None, f"sev{n}", f"Episode {n}", "Episode", "Severance", f"2020-03-05 {18 + n}:00",
+                                  0.75) for n in (1, 2, 3)]
+                     + [raw(f"x-{n}", "u-y", f"sev{n}", f"Episode {n}", "Episode", "Severance", f"2020-04-01 {16 + n}:00", 0.75)
+                        for n in (4, 5)])
+    conn.commit()
+binge_2020 = stats.server_year(2020)["binge"]
+check(binge_2020 == {"title": "Severance", "episodes": 2, "day": "2020-04-01", "who": "Yan"},
+      "plays without a viewer make no binge: the longest is Yan's two episodes", repr(binge_2020))
+
+print("--- a viewer without a name is counted, not listed ---")
+# A viewer with no row in users and no name on their plays left an empty place: "Mostly used by X, , Yan" (the review of
+# 1.10.2). The favourite device names the viewers who have a name, by hours, and counts the others with the rest.
+nameless = list(raw("n-1", "u-nameless", "dune", "Dune", "Movie", None, "2021-02-01 20:00", 9))
+nameless[2] = ""                                                                    # no user_name
+with db.connect() as conn:
+    conn.executemany(INSERT, [tuple(nameless)] + [raw(f"n-{n}", f"w{n}", "dune", "Dune", "Movie", None,
+                                                      f"2021-02-0{n} 20:00", 6 - n) for n in (2, 3, 4, 5)])
+    conn.commit()
+device_2021 = stats.server_year(2021)["device"]
+check(device_2021.get("who") == ["w2", "w3", "w4"] and device_2021.get("more") == 2,
+      "the favourite device lists only viewers with a name and counts the nameless one with the rest", repr(device_2021))
+# A viewer gone from Jellyfin is named after their last play; two plays in the same second go by their order in the
+# table, the same on SQLite and PostgreSQL (the review of 1.10.2).
+gone = [list(raw(f"g-{n}", "u-gone", "dune", "Dune", "Movie", None, "2019-03-01 20:00", 1)) for n in (1, 2)]
+gone[0][2], gone[1][2] = "Old name", "New name"
+with db.connect() as conn:
+    conn.executemany(INSERT, [tuple(row) for row in gone])
+    conn.commit()
+first_2019 = stats.server_year(2019)["first"]
+check(first_2019.get("who") == "New name", "a gone viewer goes by the name of their last play, ties by the table's order",
+      repr(first_2019))
+
+print("--- a viewer's year is theirs ---")
+# The owner asked whether any part of a viewer's year counts the whole server (21. 12. 2026). Another viewer's plays
+# - more hours, an earlier first and a later last title, a longer binge of the same series the same day, music and
+# books - may change only the parts that compare with the others: the place or share and the titles seen first.
+adam_before = stats.viewer_year("u-a", 2026)
+zora = ([raw(f"z-{n}", "u-z", "dune", "Dune", "Movie", None, f"2026-0{1 + n % 8}-0{1 + n % 9} 1{n % 10}:00", 3)
+         for n in range(12)]
+        + [raw(f"z-sev{n}", "u-z", f"sev{n}", f"Episode {n}", "Episode", "Severance", f"2026-03-10 0{n}:00", 0.75)
+           for n in (1, 2, 3, 4, 5)]
+        + [raw("z-first", "u-z", "heat", "Heat", "Movie", None, "2026-01-01 00:30", 1),
+           raw("z-last", "u-z", "amelie", "Amelie", "Movie", None, "2026-12-31 23:50", 0.2),
+           raw("z-song", "u-z", None, "A song", "Audio", None, "2026-05-05 10:00", 4),
+           raw("z-book", "u-z", None, "A book", "Book", None, "2026-05-06 10:00", 4)])
+with db.connect() as conn:
+    conn.executemany(INSERT, zora)
+    conn.commit()
+adam_after = stats.viewer_year("u-a", 2026)
+own_parts = sorted(key for key in adam_before if key not in ("rank", "above_percent", "firsts"))
+changed = [key for key in own_parts if adam_before[key] != adam_after[key]]
+check(not changed and adam_before["rank"] and adam_after["rank"] == adam_before["rank"] + 1,       # Zora watched more
+      "a viewer's year counts only their own plays: another viewer moves only their place",
+      f"changed: {changed}; rank {adam_before['rank']} -> {adam_after['rank']}; checked {own_parts}")
 
 print(f"\nDONE - failures: {failures}")
 sys.exit(1 if failures else 0)

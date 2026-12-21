@@ -2024,7 +2024,7 @@ details.paths pre {
 .webhook-events legend { padding: 0 6px; font-weight: 600; font-size: 13.5px; }
 
 input[type="text"], input[type="number"], input[type="password"], input[type="search"],
-select, textarea {
+input[type="url"], input[type="date"], select, textarea {
     width: 100%;
     padding: 8px 11px;
     border-radius: 8px;
@@ -4560,6 +4560,7 @@ table.forget-table form { display: inline; }
 .year-ticket-title { margin: 2px 0; font-family: var(--y-display); font-weight: 800; font-size: clamp(1.6rem, 7.5vw, 2.6rem);
     line-height: 1; overflow-wrap: anywhere; }
 .year-ticket-date { margin: 0; font-weight: 700; }
+.year-ticket-who { margin: 4px 0 0; font-size: 0.9rem; color: #4a3000; }
 
 /* The device: a glowing screen on a stand. */
 .year-screen {

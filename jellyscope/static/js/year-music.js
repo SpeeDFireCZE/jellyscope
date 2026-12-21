@@ -29,7 +29,16 @@
         if (!Context) {
             return null;
         }
-        var ctx = new Context();
+        // "playback": a larger buffer for the audio thread. The pieces are planned 0.4 s ahead, so the delay costs
+        // nothing, and the heaviest pieces (thousands of nodes a minute) no longer run out of time on a slower device -
+        // one of the causes of the pops the owner heard (21. 12. 2026). A browser that does not know the option gets
+        // the default.
+        var ctx;
+        try {
+            ctx = new Context({latencyHint: "playback"});
+        } catch (error) {
+            ctx = new Context();
+        }
         var BEAT;                               // a beat and a sixteenth in seconds: from the piece's tempo (below)
         var SIXTEENTH;
         var limiter = ctx.createDynamicsCompressor();
@@ -374,6 +383,13 @@
                 route(oscillator, [distortion(), filter, gain], at, total, mix, {room: 0.25, echo: 0.3}, detune / 40);
             });
         }
+        // The kick ducks the bed: down to 0.4 within DUCK_DOWN, back to 1 within DUCK_BACK of a beat. Straight down to
+        // 0.4 it clicked - the bed (a bass note, a chord) dropped by 60 % within one sample, a pop whenever the kick
+        // did not cover it (the owner, 21. 12. 2026). The way back ends before the next ducking kick, half a beat later
+        // at the closest (a neon night, the city at night): a kick that came while the bed was still on its way back
+        // cut the ramp already sounding when the timer scheduled it late - a pop again (the review of 1.10.2).
+        var DUCK_DOWN = 0.008;
+        var DUCK_BACK = 0.45;
         function kick(at, level, still) {
             var oscillator = ctx.createOscillator();
             var gain = ctx.createGain();
@@ -384,8 +400,9 @@
             burst(at, 0.25 * level, 0.012, "highpass", 3000, 0.7);
             if (!still) {
                 breath.gain.cancelScheduledValues(at);
-                breath.gain.setValueAtTime(0.4, at);
-                breath.gain.linearRampToValueAtTime(1, at + BEAT * 0.55);
+                breath.gain.setValueAtTime(1, at);
+                breath.gain.linearRampToValueAtTime(0.4, at + DUCK_DOWN);
+                breath.gain.linearRampToValueAtTime(1, at + BEAT * DUCK_BACK);
             }
         }
         function snare(at, peak, roomy) {
@@ -551,7 +568,7 @@
                          [3, 0, 2, 77], [3, 2, 1, 75], [3, 3, 1, 72],
                          [7, 0, 4, 77]];
         var neon = {
-            tempo: 100, level: 0.85, again: 1,
+            tempo: 100, level: 0.77, again: 1,
             form: [["intro", 4], ["verse", 8], ["chorus", 8], ["bridge", 4], ["chorus", 8]],
             presence: {intro: 0.9, verse: 0.55, chorus: 1, bridge: 0.8},
             play: function (s) {
@@ -615,7 +632,7 @@
                           [2, 0, 0.5, 83], [2, 0.75, 0.25, 81], [2, 1, 0.5, 79], [2, 1.5, 0.5, 76], [2, 2.5, 0.5, 74], [2, 3, 1, 76],
                           [3, 0, 0.5, 79], [3, 0.5, 0.5, 81], [3, 1, 0.5, 83], [3, 1.5, 0.5, 86], [3, 2, 2, 88]];
         var world = {
-            tempo: 120, level: 1, again: 1, room: 3,
+            tempo: 120, level: 0.72, again: 1, room: 3,
             form: [["dawn", 4], ["groove", 8], ["chorus", 8], ["lull", 4], ["build", 4], ["chorus", 8]],
             presence: {dawn: 0.8, groove: 0.65, chorus: 1, lull: 0.7, build: 0.85},
             play: function (s) {
@@ -844,7 +861,7 @@
             return pitch + ([5, 0, 10].indexOf(pitch % 12) >= 0 ? 1 : 0);
         }
         var legend = {
-            tempo: 122, level: 1, again: 1, room: 3,
+            tempo: 122, level: 0.6, again: 1, room: 3,
             form: [["fanfare", 4], ["theme", 8], ["battle", 8], ["lull", 4], ["triumph", 8]],
             presence: {fanfare: 0.9, theme: 0.75, battle: 0.9, lull: 0.6, triumph: 1},
             play: function (s) {

@@ -29,7 +29,7 @@ os.environ["JELLYSCOPE_DEMO"] = "0"
 import httpx  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
-from jellyscope import access, accounts, db, dialect, jellyfin, seasonal, web  # noqa: E402
+from jellyscope import access, accounts, db, dialect, jellyfin, seasonal, stats, web  # noqa: E402
 from jellyscope.web import base as web_base  # noqa: E402
 
 # Viewers sign in through Jellyfin (a fake one, as in test_viewer_scope): an account of a Jellyfin viewer has no
@@ -152,7 +152,40 @@ print("--- the server's year ---")
 server = admin.get("/year/2026")
 check(server.status_code == 200 and 'data-slide="others"' not in server.text, "the administrator opens the server's year",
       str(server.status_code))
-check(not any(name in server.text for name in ("Adam", "Beata", "Cyril")), "with no viewer's name")
+# Who played the first and the last title, who uses the favourite device most and whose the longest binge is - for
+# the administrator only, on those three slides and nowhere else (the summary is the picture that gets shared) - the
+# owner, 21. 12. 2026.
+slides = {m.group(1): m.group(0) for m in re.finditer(r'<section[^>]*data-slide="([a-z_]+)".*?</section>', server.text, re.S)}
+first_last, device, binge = slides.get("first_last", ""), slides.get("device", ""), slides.get("binge", "")
+check("Played by Beata" in first_last and "Played by Cyril" in first_last,
+      "the server's year says who played the first and the last title", first_last[:300])
+check("Mostly used by Adam, Beata, Cyril" in device, "and who uses the favourite device most", device[:300])
+check("Played by Adam" in binge, "and whose the longest binge is", binge[:300])
+# The rest of the page without those four lines: no name in the title, in data for the script or on another slide
+# (the review of 1.10.2: the check looked at the slides only).
+WHO_LINES = re.compile(r'<p class="year-(?:ticket-who|line)">(?:Played by|Mostly used by) [^<]*</p>')
+outside = WHO_LINES.sub("", server.text)
+check(len(WHO_LINES.findall(server.text)) == 4 and not any(name in outside for name in ("Adam", "Beata", "Cyril")),
+      "no viewer's name anywhere else on the page, the shared summary included", repr(WHO_LINES.findall(server.text)))
+# More viewers at the device than WHO_AT_MOST: the rest as a count.
+real_server_year = stats.server_year
+
+
+def server_year_with_two_more(year: int) -> dict:
+    """The server's year, with two more viewers at the favourite device than it names."""
+    review = real_server_year(year)
+    return {**review, "device": {**review["device"], "more": 2}}
+
+
+stats.server_year = server_year_with_two_more
+try:
+    more_page = admin.get("/year/2026").text
+finally:
+    stats.server_year = real_server_year
+check("Mostly used by Adam, Beata, Cyril +2" in more_page, "the rest of the device's viewers as a count",
+      repr(WHO_LINES.findall(more_page)))
+own = adam.get("/users/u-a/year/2026").text
+check("Played by" not in own and "Mostly used by" not in own, "a viewer's own year names nobody")
 server_toast = next_year(server.text)
 check("Here's to 2027!" in server_toast and "more evenings together in 2027" in server_toast,
       "the server's year raises a glass to 2027 without any place", server_toast[-300:])

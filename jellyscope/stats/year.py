@@ -33,6 +33,7 @@ TOP_GENRES = 3
 MAX_FIRSTS = 3
 TOP_RANKS = 5                   # the places told; below them only the share of viewers with less
 SAMPLE = 500                    # plays summed first when asking whether a year has MIN_HOURS
+WHO_AT_MOST = 3                 # viewers named at the server's favourite device; the rest is a count
 POSTER_WIDTH = 300
 # The parts of the day by the strongest hour (the hours outside them are the night).
 PARTS_OF_DAY = ((5, 11, "morning"), (12, 17, "afternoon"), (18, 21, "evening"))
@@ -127,8 +128,10 @@ def _best(values: Mapping[Any, float]) -> Any:
     return min(values, key=lambda key: (-values[key], key)) if values else None
 
 
-def _summary(rows: list[dict[str, Any]]) -> dict[str, Any]:
-    """Everything the story shows of one year's watching (a viewer's or the server's)."""
+def _summary(rows: list[dict[str, Any]], who: bool = False) -> dict[str, Any]:
+    """Everything the story shows of one year's watching (a viewer's or the server's). `who` names the viewers behind
+    the first and the last title, the longest binge and the favourite device - for the server's year, its
+    administrator's (see _name_who)."""
     by_name = _name_map(rows)
     zone = formatting.zone()
     by_title: dict[str, float] = defaultdict(float)
@@ -136,40 +139,47 @@ def _summary(rows: list[dict[str, Any]]) -> dict[str, Any]:
     owners: dict[str, str | None] = {}
     shows: set[str] = set()                                         # the titles that are series
     genres: dict[str, str] = {}
-    episodes: dict[tuple[str, str], set[str]] = defaultdict(set)     # (local day, series) -> its episodes played
+    episodes: dict[tuple[str, str, str], set[str]] = defaultdict(set)    # (local day, series, viewer) -> episodes played
     hours_of_day: dict[int, float] = defaultdict(float)
     months: dict[int, float] = defaultdict(float)
     devices: dict[str, float] = defaultdict(float)
     clients: dict[str, dict[str, float]] = defaultdict(lambda: defaultdict(float))
-    first = last = None                                             # (title, local time) of the first and last play
+    viewers: dict[str, dict[str, float]] = defaultdict(lambda: defaultdict(float))  # device -> viewer -> seconds
+    first = last = None                                     # (title, local time, viewer) of the first and last play
     for row in rows:
         key, name, is_series = title_key(row, by_name)
         if is_series:
             shows.add(key)
         seconds, moment = float(row["watched_seconds"] or 0), local_fast(str(row["started_at"])[:19], zone)
+        viewer = row["user_id"] or ""                               # "" = an imported play without a viewer
         by_title[key] += seconds
         names.setdefault(key, name)
         owners.setdefault(key, _poster_owner(key, row))
         if row["genres"] and key not in genres:
             genres[key] = row["genres"]
-        if is_series:
-            episodes[(moment.date().isoformat(), key)].add(str(row["item_id"] or row["item_name"]))
+        if is_series and viewer:                    # without a viewer nobody is known to have watched them in a row
+            episodes[(moment.date().isoformat(), key, viewer)].add(str(row["item_id"] or row["item_name"]))
         hours_of_day[moment.hour] += seconds
         months[moment.month] += seconds
         if row["device_name"]:
             devices[row["device_name"]] += seconds
             clients[row["device_name"]][row["client"] or ""] += seconds
-        first, last = first or (key, moment), (key, moment)
+            viewers[row["device_name"]][viewer] += seconds
+        first, last = first or (key, moment, viewer), (key, moment, viewer)
     total = sum(by_title.values())
     # Films and shows apart: a show adds up the hours of all its episodes and would always win a mixed list.
     films = {key: seconds for key, seconds in by_title.items() if key not in shows}
     series = {key: seconds for key, seconds in by_title.items() if key in shows}
-    return {"hours": total / 3600, "plays": len(rows), "titles": len(by_title),
-            "top_movies": _top(films, names, owners), "top_series": _top(series, names, owners),
-            "genres": _genres(by_title, genres, total),
-            "binge": _binge(episodes, names), **_when(hours_of_day, months),
-            "first": _moment(first, names), "last": _moment(last, names),
-            "device": _device(devices, clients)}
+    binge, binger = _binge(episodes, names)
+    summary = {"hours": total / 3600, "plays": len(rows), "titles": len(by_title),
+               "top_movies": _top(films, names, owners), "top_series": _top(series, names, owners),
+               "genres": _genres(by_title, genres, total),
+               "binge": binge, **_when(hours_of_day, months),
+               "first": _moment(first, names), "last": _moment(last, names),
+               "device": _device(devices, clients)}
+    if who:
+        _name_who(summary, first, last, viewers, binger)
+    return summary
 
 
 def _top(by_title: dict[str, float], names: dict[str, str], owners: dict[str, str | None]) -> list[dict[str, Any]]:
@@ -189,15 +199,20 @@ def _genres(by_title: dict[str, float], genres: dict[str, str], total: float) ->
     return [{"label": genre, "percent": min(100.0, hours[genre] / total * 100) if total else 0.0} for genre in ordered]
 
 
-def _binge(episodes: dict[tuple[str, str], set[str]], names: dict[str, str]) -> dict[str, Any] | None:
-    """The most different episodes of one series on one local day - at least two (one episode is no binge); a tie
-    goes to the earlier day."""
-    counts = {day_and_series: len(items) for day_and_series, items in episodes.items() if len(items) >= 2}
+def _binge(episodes: dict[tuple[str, str, str], set[str]], names: dict[str, str]) -> tuple[dict[str, Any] | None, str]:
+    """The most different episodes of one series on one local day by one viewer - at least two (one episode is no
+    binge); a tie goes to the earlier day. Returns it and its viewer.
+
+    By one viewer: on the server two viewers on one series the same day were one binge, made of episodes nobody watched
+    in a row (the owner, 21. 12. 2026). Plays without a viewer (imported) make none (_summary): they would be one
+    viewer again (the review of 1.10.2).
+    """
+    counts = {day_series_viewer: len(items) for day_series_viewer, items in episodes.items() if len(items) >= 2}
     best = _best(counts)
     if best is None:
-        return None
-    day, key = best
-    return {"title": names[key], "episodes": counts[best], "day": day}
+        return None, ""
+    day, key, viewer = best
+    return {"title": names[key], "episodes": counts[best], "day": day}, viewer
 
 
 def _when(hours_of_day: dict[int, float], months: dict[int, float]) -> dict[str, Any]:
@@ -205,8 +220,43 @@ def _when(hours_of_day: dict[int, float], months: dict[int, float]) -> dict[str,
     return {"peak_hour": hour, "peak": _part_of_day(hour) if hour is not None else None, "peak_month": _best(months)}
 
 
-def _moment(play: tuple[str, Any] | None, names: dict[str, str]) -> dict[str, Any] | None:
+def _moment(play: tuple[str, Any, str] | None, names: dict[str, str]) -> dict[str, Any] | None:
     return {"title": names[play[0]], "at": play[1].strftime("%Y-%m-%d %H:%M")} if play else None
+
+
+def _viewer_names(ids: set[str]) -> dict[str, str]:
+    """Viewers' names as the Users page has them; a viewer gone from Jellyfin by the name of their last play. A play
+    without a viewer ("") has no name."""
+    viewers = sorted(viewer for viewer in ids if viewer)
+    names = {row["id"]: row["name"] for row in db.query_all_in("SELECT id, name FROM users WHERE id IN ({})", viewers)
+             if row["name"]}
+    missing = [viewer for viewer in viewers if viewer not in names]
+    for row in db.query_all_in("SELECT user_id, user_name FROM playback WHERE user_id IN ({}) ORDER BY started_at, id",
+                               missing):
+        if row["user_name"]:
+            names[row["user_id"]] = row["user_name"]
+    return names
+
+
+def _name_who(summary: dict[str, Any], first: tuple[str, Any, str] | None, last: tuple[str, Any, str] | None,
+              viewers: dict[str, dict[str, float]], binger: str) -> None:
+    """Who played the first and the last title and whose the longest binge is (`who`), and who uses the favourite
+    device most (`who`: up to WHO_AT_MOST names by hours, `more`: the rest as a count; a viewer without a name is
+    one of the rest, not an empty place - the review of 1.10.2) - the administrator may see it (the owner,
+    21. 12. 2026). Only in the server's year: a viewer's year holds only their own plays, so it would name nobody but
+    them."""
+    device = summary["device"]
+    on_device = viewers[device["name"]] if device else {}            # viewer -> seconds on the favourite device
+    ranked = sorted((viewer for viewer in on_device if viewer), key=lambda viewer: (-on_device[viewer], viewer))
+    names = _viewer_names({play[2] for play in (first, last) if play} | set(ranked) | {binger})
+    for key, play in (("first", first), ("last", last)):
+        if play:
+            summary[key]["who"] = names.get(play[2], "")
+    if summary["binge"] and binger:
+        summary["binge"]["who"] = names.get(binger, "")
+    if device:
+        device["who"] = [names[viewer] for viewer in ranked if viewer in names][:WHO_AT_MOST]
+        device["more"] = len(ranked) - len(device["who"])
 
 
 def _device(devices: dict[str, float], clients: dict[str, dict[str, float]]) -> dict[str, Any] | None:
@@ -340,7 +390,9 @@ def viewer_year(user_id: str, year: int) -> dict[str, Any]:
 
 
 def server_year(year: int) -> dict[str, Any]:
-    """The server's year: the same summary over every viewer - with no viewer's name, place nor firsts."""
+    """The server's year: the same summary over every viewer, with no place nor firsts. It is its administrator's, so
+    it names who played the first and the last title, whose the longest binge is and who uses the favourite device
+    most - nothing else."""
     rows = db.query_all(_ROWS.format(who=""), _bounds(year_period(year)))
-    return {**_summary(rows), "music": _music(None, year), "books": _books(None, year),
+    return {**_summary(rows, who=True), "music": _music(None, year), "books": _books(None, year),
             "last_year_hours": _last_year(None, year)}

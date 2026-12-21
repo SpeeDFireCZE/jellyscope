@@ -84,6 +84,7 @@ COUNTS_ALL = {
     "stats/periods.py:first_record": "since when there is any history - the start of \"the whole history\"",
     "stats/seerr.py": "watching a requested title from the library",
     "stats/year.py:year_subject": "whose Year in review it is: the viewer's name from the last play, nothing counted",
+    "stats/year.py:_viewer_names": "the names in the server's Year in review: a viewer's name from the last play, nothing counted",
     "tasks.py:_dump_own": "the own PostgreSQL backup moves every table's id sequence past its rows (audit 14 Dec 2026)",
 }
 
