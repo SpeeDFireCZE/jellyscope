@@ -88,6 +88,9 @@ for needle, why in [
     ("TZ=", "the time zone for the daily sums"),
     ("autorestart=true", "a restart after a crash"),
     ("directory=/opt/jellyscope", "the working directory"),
+    # supervisord keeps its own HOME (/root) for a program with user=: git then warned it may not read its config,
+    # and the update button of 1.9.5 took the warning for local changes (the owner's server, 20. 12. 2026).
+    ('HOME="/opt/jellyscope"', "a home of its own (the system account's), not supervisord's /root"),
 ]:
     check(needle in supervisor, f"supervisord: {why}")
 
@@ -164,6 +167,8 @@ for needle, why in [
     ("supervisorctl reread", "advises how to load supervisord's configuration"),
     ("jellyscope.service.ready", "prepares a filled-in configuration for systemd"),
     ("jellyscope.conf.ready", "prepares a filled-in configuration for supervisord"),
+    ('getent passwd "$APP_USER"', "finds the home of the app's account for supervisord"),
+    ('HOME=\\"$APP_HOME\\"', "and fills it into supervisord's configuration as HOME"),
 ]:
     check(needle in install, f"install.sh: {why}")
 
@@ -749,7 +754,7 @@ check('globals["asset_version"]' in web, "web/__init__.py counts the version and
 
 print("--- .gitignore and .gitattributes ---")
 ignore = (PROJECT / ".gitignore").read_text(encoding="utf-8")
-for needle in (".env", "data/", ".venv"):
+for needle in (".env", "data/", ".venv", ".cache/"):
     check(needle in ignore, f".gitignore leaves out {needle}")
 
 attributes = (PROJECT / ".gitattributes").read_text(encoding="utf-8")
@@ -802,6 +807,9 @@ check('ENTRYPOINT ["/bin/sh", "/app/deploy/docker-entrypoint.sh"]' in dockerfile
       "the image runs it (and through sh, so the executable flag does not matter)")
 check("deploy/" not in (PROJECT / ".dockerignore").read_text(encoding="utf-8"),
       "and does not leave it out of the image")
+# pip caches into the app folder when supervisord gives the app that folder as HOME (the security review of 1.10.1).
+check(".cache/" in (PROJECT / ".dockerignore").read_text(encoding="utf-8").splitlines(),
+      "the image leaves out pip's .cache/ of an installation it is built from")
 check("command -v setpriv" in dockerfile,
       "the build checks that the tool for dropping the rights is in the image")
 

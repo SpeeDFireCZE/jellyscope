@@ -692,6 +692,12 @@ say "Autostart"
 TZ_NOW="$(timedatectl show -p Timezone --value 2>/dev/null || cat /etc/timezone 2>/dev/null || echo 'Europe/Prague')"
 ok "time zone: $TZ_NOW"
 
+# The app's home for supervisord, which keeps its own HOME (/root) for a program with user=: git warned then that
+# it may not read its configuration, and the Update button of 1.9.5 and 1.10.0 took that for local changes. systemd
+# sets HOME by User= itself.
+APP_HOME="$(getent passwd "$APP_USER" 2>/dev/null | cut -d: -f6 || true)"
+[[ -n "$APP_HOME" ]] || APP_HOME="$APP_DIR"
+
 # What does this machine actually have? /run/systemd/system exists only
 # when systemd runs as init - the presence of systemctl is not enough,
 # it is often installed where systemd runs nothing (a container, say).
@@ -739,6 +745,7 @@ sed -e "s|/opt/jellyscope|$APP_DIR|g" \
     -e "s|^user=jellyscope|user=$APP_USER|" \
     -e "s|/var/log/jellyscope|$LOG_DIR|g" \
     -e "s|TZ=\"[^\"]*\"|TZ=\"$TZ_NOW\"|" \
+    -e "s|HOME=\"[^\"]*\"|HOME=\"$APP_HOME\"|" \
     "$APP_DIR/deploy/jellyscope.conf" > "$CONF_READY"
 
 # The configs were written by root too when the script ran through sudo.

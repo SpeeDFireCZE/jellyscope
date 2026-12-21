@@ -48,7 +48,7 @@ os.environ["JELLYFIN_API_KEY"] = "test-key"
 import httpx  # noqa: E402
 
 from _apps import (  # noqa: E402
-    UNFAKED_REQUESTS, bazarr_client, bazarr_handler, no_network, tile, card_html, not_responding, login, connect_bazarr,
+    PERIOD_EVENTS, UNFAKED_REQUESTS, bazarr_client, bazarr_handler, no_network, tile, card_html, not_responding, login, connect_bazarr,
     connect_prowlarr, connect_radarr, connect_sonarr, prowlarr_client, prowlarr_handler, radarr_client, radarr_handler,
     sonarr_client, sonarr_handler, connect_lidarr, lidarr_client, lidarr_handler, connect_readarr, readarr_client, readarr_handler,
 )
@@ -407,7 +407,7 @@ def event_selections(action) -> dict[str, int]:
         action()
     finally:
         db.query_all = original_query_all
-    return {table: sum(f"FROM {table}" in q and "ORDER BY happened_at, arr_id" in q for q in db_queries)
+    return {table: sum(f"FROM {table}" in q and PERIOD_EVENTS in q for q in db_queries)
             for table in ("sonarr_event", "radarr_event")}
 
 
@@ -568,18 +568,22 @@ print("--- F) the live state: only one asks for the same thing at a time ---")
 # A review: an app that accepts the connection and does not answer held every page view up to the timeout and each
 # started its own requests. Now only one asks for the same thing at a time; the others wait and take the result from
 # the function's cache.
-slow = {"running": 0, "most": 0, "volani": 0, "pamet": {}}
+slow = {"volani": 0, "pamet": {}, "meet": None}
 
 
 async def slow_state(app: str) -> dict:
-    """Like an app's live_state: its own cache and a load that takes a while."""
+    """Like an app's live_state: its own cache and a load that takes a while.
+
+    With `meet` (a barrier) the load waits until the other load runs too. A sleep only hoped the other thread would
+    start in time, and on a slow machine it can start later than any sleep (the review of 20. 12. 2026).
+    """
     if app in slow["pamet"]:
         return slow["pamet"][app]
     slow["volani"] += 1
-    slow["running"] += 1
-    slow["most"] = max(slow["most"], slow["running"])
-    await asyncio.sleep(0.3)
-    slow["running"] -= 1
+    if slow["meet"] is None:
+        await asyncio.sleep(0.3)
+    else:
+        await asyncio.to_thread(slow["meet"].wait)
     slow["pamet"][app] = {"app": app}
     return slow["pamet"][app]
 
@@ -597,9 +601,11 @@ def concurrently(*apps: str) -> list[dict]:
 live_results = concurrently("sonarr", "sonarr", "sonarr", "sonarr")
 check(slow["volani"] == 1 and live_results == [{"app": "sonarr"}] * 4,
       f"four concurrent views: the app is asked once, the others take its result ({slow['volani']} loads)")
-slow.update(volani=0, most=0, pamet={})
-concurrently("sonarr", "radarr")
-check(slow["volani"] == 2 and slow["most"] == 2, "two different apps do not wait for each other (both run at once)")
+meet = threading.Barrier(2, timeout=10)
+slow.update(volani=0, pamet={}, meet=meet)
+both = concurrently("sonarr", "radarr")
+check(slow["volani"] == 2 and len(both) == 2 and not meet.broken,
+      "two different apps do not wait for each other (both loads run at once)")
 
 
 async def fails(app: str) -> dict:
@@ -622,12 +628,15 @@ check(not second.is_alive(), "an exception in the load does not leave the reques
 # Code review (14. 11. 2026): the lock was waited for without a limit. A request that got stuck completely would lock the
 # card for every further view; now it waits at most MAX_WAIT and then the view asks by itself.
 stuck = {"volani": 0}
+stuck_inside = threading.Event()        # the first request holds the lock and hangs
+stuck_release = threading.Event()       # lets it finish once the second view has its answer
 
 
 async def got_stuck(app: str) -> dict:
     stuck["volani"] += 1
     if stuck["volani"] == 1:
-        await asyncio.sleep(1.5)            # the first request hangs
+        stuck_inside.set()
+        await asyncio.to_thread(stuck_release.wait, 10)     # the first request hangs
     return {"volani": stuck["volani"]}
 
 
@@ -635,13 +644,17 @@ original_wait = cards_base.MAX_WAIT
 cards_base.MAX_WAIT = 0.2
 first = threading.Thread(target=lambda: cards_base.live(got_stuck, "sonarr"))
 first.start()
-time.sleep(0.1)
+# Waits until the first request really holds the lock: a sleep only guessed it, and on a slow machine the view
+# below then got the lock first and hung itself (the review of 20. 12. 2026).
+stuck_inside.wait(10)
 start = time.monotonic()
 second_result = cards_base.live(got_stuck, "sonarr")
 took = time.monotonic() - start
+still_stuck = first.is_alive()
+stuck_release.set()
 first.join(5)
 cards_base.MAX_WAIT = original_wait
-check(second_result == {"volani": 2} and took < 1.0,
+check(second_result == {"volani": 2} and still_stuck,
       f"a stuck request does not lock the card for the others: after the limit the view asks by itself ({took:.2f} s)")
 check(isinstance(cards_base.MAX_WAIT, float) and cards_base.MAX_WAIT > 1,
       f"the substitution of MAX_WAIT is undone: later live() calls wait the real limit ({cards_base.MAX_WAIT!r})")

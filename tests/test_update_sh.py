@@ -215,6 +215,27 @@ shim.write_bytes(working_shim)
 check(code != 0 and "Python environment" in output and "install.sh" in output and head() == before
       and "Database backup" not in output, f"it stops first, names install.sh, pulls nothing (code {code})")
 
+print("--- a local change in the folder: the refusal names it ---")
+# The owner's server, 20. 12. 2026: "local changes" said nothing about which, so nobody could tell a real edit
+# from a file the system changed. The refusal lists the changed files now and pulls nothing.
+(author / "note.txt").write_bytes(b"a version to refuse\n")
+publish("a version to refuse")
+(app / "run.py").write_bytes(b"print('my own change')\n")
+before = head()
+code, output = run_update()
+check(code != 0 and "run.py" in output and "Not updating" in output and head() == before,
+      f"the refusal names the changed file and pulls nothing (code {code})")
+git("checkout", "--", "run.py", where=app)
+# A change only staged counts too: `git diff --quiet` compared the folder with the index, so it went through and the
+# merge took it along (the review of 20. 12. 2026; the button compares with HEAD since 14. 12.).
+(app / "run.py").write_bytes(b"print('staged')\n")
+git("add", "run.py", where=app)
+before = head()
+code, output = run_update()
+check(code != 0 and "run.py" in output and head() == before,
+      f"a change only staged is refused and named like any other (code {code})")
+git("reset", "--quiet", "--hard", "HEAD", where=app)
+
 print("--- one update at a time, with the app's Update button too ---")
 # The app's lock was per process: update.sh and the Update button could run git and pip at the same time (the final
 # review of 14 Dec 2026). Both take data/update.lock now.

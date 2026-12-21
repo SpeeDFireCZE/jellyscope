@@ -37,6 +37,13 @@ Handler = Callable[[httpx.Request], httpx.Response]
 UNFAKED_REQUESTS: list[str] = []
 _REAL_EXIT = sys.exit         # `sys.exit` from before no_network(), see _exit_with_check
 
+# The period's events of an *Arr app: the query of stats/<app>.py that pairs grabs, imports and upgrades. A test that
+# counts how often a page selects them matches this whole clause, not only the ORDER BY: the download state, which every
+# live card reads (cards_<app>._right_now), looks up the indexer of a queue record that lacks one and has a downloadId
+# (arr/<app>/progress.py `_fill_indexers`) in the same table in the same order. It does so whenever its cache of
+# 4 seconds has run out - on a slow machine in the middle of the counted page (found by a run under load, 20. 12. 2026).
+PERIOD_EVENTS = "WHERE happened_at >= ? AND happened_at < ? ORDER BY happened_at, arr_id"
+
 
 def recorded_response(folder: Path, name: str) -> Any:
     """A recorded answer of an app (JSON from the folder of answers)."""
@@ -73,10 +80,18 @@ def fake_jellyfin_series(series: list[dict[str, Any]], calls: list[str] | None =
 
 
 def not_responding(attempts: list[str] | None = None) -> Handler:
-    """An app that does not accept the connection. `attempts` collects the paths tried."""
+    """An app that does not accept the connection. `attempts` collects the paths tried.
+
+    The whole queue for the Downloading card (`queue` with `pageSize=200`) is named `queue/whole`, as in
+    lidarr_handler: the live cards read it together with the live state (cards_<app>._right_now) and its cache
+    holds a success only 4 seconds. Counted as `queue`, a check of the live state's cache would depend on how
+    long the test ran since the last read (the CI of 1.10.0, 20. 12. 2026).
+    """
     def handler(request: httpx.Request) -> httpx.Response:
         if attempts is not None:
-            attempts.append(request.url.path.rsplit("/api/", 1)[-1].split("/", 1)[-1])
+            path = request.url.path.rsplit("/api/", 1)[-1].split("/", 1)[-1]
+            whole_queue = path == "queue" and request.url.params.get("pageSize") == "200"
+            attempts.append("queue/whole" if whole_queue else path)
         raise httpx.ConnectError("Connection refused", request=request)
     return handler
 
@@ -229,7 +244,7 @@ def sonarr_handler(requests: list[str] | None = None, instead: dict[str, httpx.R
     Every API path gets the real recorded answer. `requests` collects the paths asked for (to count
     how often); `instead` is {path: answer} for paths that should answer otherwise (error 500, empty
     health). The whole queue for the "Stahuje se" card (`queue` with `pageSize=200`) gets the
-    recording with download progress, named `queue/cela` in `requests`.
+    recording with download progress, named `queue/whole` in `requests`.
     """
     def handler(request: httpx.Request) -> httpx.Response:
         path = request.url.path.split("/api/v3/", 1)[-1]
@@ -238,7 +253,7 @@ def sonarr_handler(requests: list[str] | None = None, instead: dict[str, httpx.R
         # its own name in `requests`, so the tests of the live state's cache still count only theirs.
         whole_queue = path == "queue" and request.url.params.get("pageSize") == "200"
         if requests is not None:
-            requests.append("queue/cela" if whole_queue else path)
+            requests.append("queue/whole" if whole_queue else path)
         if instead and path in instead:
             return instead[path]
         if whole_queue:
@@ -301,7 +316,7 @@ def radarr_handler(requests: list[str] | None = None, instead: dict[str, httpx.R
     Every API path gets the real recorded answer. `requests` collects the paths asked for (to count
     how often); `instead` is {path: answer} for paths that should answer otherwise (error 500, empty
     health). The whole queue for the "Stahuje se" card (`queue` with `pageSize=200`) gets the
-    recording with download progress, named `queue/cela` in `requests`.
+    recording with download progress, named `queue/whole` in `requests`.
     """
     def handler(request: httpx.Request) -> httpx.Response:
         path = request.url.path.split("/api/v3/", 1)[-1]
@@ -310,7 +325,7 @@ def radarr_handler(requests: list[str] | None = None, instead: dict[str, httpx.R
         # its own name in `requests`, so the tests of the live state's cache still count only theirs.
         whole_queue = path == "queue" and request.url.params.get("pageSize") == "200"
         if requests is not None:
-            requests.append("queue/cela" if whole_queue else path)
+            requests.append("queue/whole" if whole_queue else path)
         if instead and path in instead:
             return instead[path]
         if whole_queue:

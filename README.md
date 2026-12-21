@@ -2095,6 +2095,7 @@ window, outside Docker; see [DEPLOY.md](DEPLOY.md)).
 | Insights page is empty | Not enough history yet. Let it run for a few days. |
 | Charts and library are both empty | The library sync has not run yet. |
 | Everyone was signed out | The signing key changed; see `SECRET_KEY` in [Configuration](#configuration). |
+| The **Update and restart** button will not update | The message names what is in the way, or quotes git. When 1.9.5 or 1.10.0 under supervisord says there are local changes over a clean folder, the app has no `HOME` of its own; see [DEPLOY.md](DEPLOY.md#when-it-will-not-start). |
 | In Docker, every page says the database cannot be opened | The mounted `data/` folder belongs to somebody else. On the host: `sudo chown -R 10001:10001 ./data && docker compose restart`. Only that folder, never the whole project, or the next `git pull` stops working. |
 | In Docker, a change to the code does nothing | The image was not rebuilt: `docker compose up -d --build`. |
 

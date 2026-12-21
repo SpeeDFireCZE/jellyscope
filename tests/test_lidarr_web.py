@@ -45,7 +45,7 @@ os.environ["JELLYFIN_API_KEY"] = "test-key"
 import httpx  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
-from _apps import lidarr_client, lidarr_handler, no_network, not_responding  # noqa: E402
+from _apps import PERIOD_EVENTS, lidarr_client, lidarr_handler, no_network, not_responding  # noqa: E402
 from _package import substitute  # noqa: E402
 from jellyscope import access, accounts, db, web  # noqa: E402
 from jellyscope.arr import lidarr  # noqa: E402
@@ -135,8 +135,8 @@ original_query_all = db.query_all
 db.query_all = lambda sql, *a, **k: (db_queries.append(sql), original_query_all(sql, *a, **k))[1]
 admin.get("/arr/lidarr?days=365")
 db.query_all = original_query_all
-check(sum("ORDER BY happened_at, arr_id" in d for d in db_queries) == 1,
-      f"the page selects the period's events once ({sum('ORDER BY happened_at, arr_id' in d for d in db_queries)}×)")
+selections = sum(PERIOD_EVENTS in q for q in db_queries)
+check(selections == 1, f"the page selects the period's events once ({selections}×)")
 
 print()
 print("--- D) the live state's cache ---")

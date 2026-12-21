@@ -116,10 +116,20 @@ packages in a dry run (`pip install --dry-run`). When they cannot be
 installed here - for example because the new version needs a newer
 Python - nothing is downloaded, the running version keeps running and the
 message says which Python is needed and what to do. In Docker the button
-is off; there the image is rebuilt. It is off as well where the app may
-not write into its own folder, such as under the system or user service
-made from `deploy/jellyscope.service`, which may write only into `data/`.
-The dialog then says to update with `deploy/update.sh`.
+is off: there the update is a new image (`docker compose pull && docker
+compose up -d` with the image from Docker Hub, or `git pull && docker
+compose up -d --build` when you build it yourself). It is off as well where
+the app may not write into its own folder, such as under the system or user
+service made from `deploy/jellyscope.service`, which may write only into
+`data/`. The dialog then says to update with `deploy/update.sh`.
+
+The button also stops before it downloads anything when the folder is not
+as git left it, and the message names what is in the way: files that differ
+from the running version (a file whose only change is its permissions is
+marked `(chmod)`), own commits the new version does not contain, or files the
+new version brings that already lie in the folder outside git. When git
+itself fails, the message quotes it. The app's log gets the same, with up
+to 50 names. `deploy/update.sh` lists the changed files too and stops.
 
 ---
 
@@ -407,6 +417,7 @@ The app's own log is `data/logs/jellyscope.log`, readable from
 | Signed out after every restart | No `SECRET_KEY` and `data/` is not writable. |
 | Nobody can sign in | `SECURE_COOKIES=1` without working HTTPS. |
 | Daily totals off by hours | Wrong `TZ` in the service config. |
+| The Update button says there are local changes, but `git status` is clean | 1.9.5 or 1.10.0 under supervisord without `HOME`: add the home of the account it runs as to `environment=` (`HOME="/home/<user>"`, or `HOME="/opt/jellyscope"` for the `jellyscope` account) and run `sudo supervisorctl reread && sudo supervisorctl update`. |
 
 ---
 
@@ -434,8 +445,8 @@ sudo cp deploy/jellyscope.conf /etc/supervisor/conf.d/
 ```
 
 Both templates assume `/opt/jellyscope` and a `jellyscope` user. Adjust
-the paths and `user=` if you installed elsewhere. Four settings in them
-are not obvious:
+the paths, `user=` and supervisord's `HOME` if you installed elsewhere.
+Five settings in them are not obvious:
 
 | Setting | Why |
 |---|---|
@@ -443,6 +454,7 @@ are not obvious:
 | `TZ=Europe/Prague` | Daily totals are grouped by local time. |
 | `stopasgroup=true` / `KillMode=control-group` | Stops `ffprobe` and `pg_dump` children too. |
 | `autorestart=true` / `Restart=always` | Comes back after a crash. |
+| `HOME=` in supervisord's `environment=` | supervisord keeps its own `HOME` (`/root`) for a program with `user=`, and git then warns that it may not read its configuration. systemd sets `HOME` from `User=` by itself. |
 
 ---
 

@@ -18,6 +18,8 @@ __pycache__/
 .venv/
 venv/
 *.egg-info/
+# pip's cache, when the app's HOME is its own folder (supervisord with the jellyscope account)
+.cache/
 
 # Editory / OS
 .vscode/

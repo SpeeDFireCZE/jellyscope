@@ -16,6 +16,7 @@ that join.
 
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from . import db, dialect, formatting, stats
@@ -52,11 +53,14 @@ def dead_storage(limit: int = 25, days: int = 365) -> dict[str, Any]:
     The most valuable single number this application can make: how much
     space content nobody cares about takes.
     """
+    # The grace's boundary is counted by the app's clock, not by the database's `date('now')`: SQLite and PostgreSQL
+    # then agree on the day, and a test that stops the clock stops this boundary too (the review of 20. 12. 2026).
+    grace_until = (datetime.now(UTC) - timedelta(days=NEW_ITEM_GRACE_DAYS)).strftime("%Y-%m-%d")
     common_where = f"""
         WHERE i.is_missing = 0
           AND i.size_bytes IS NOT NULL
           AND (i.date_created IS NULL
-               OR substr(i.date_created, 1, 10) < date('now', '-{NEW_ITEM_GRACE_DAYS} days'))
+               OR substr(i.date_created, 1, 10) < ?)
           AND NOT EXISTS (
               SELECT 1 FROM playback p
                WHERE p.item_id = i.id
@@ -72,7 +76,7 @@ def dead_storage(limit: int = 25, days: int = 365) -> dict[str, Any]:
         FROM items i
         {common_where}
         """,
-        (*_bounds(days),),
+        (grace_until, *_bounds(days)),
     ) or {}
 
     rows = db.query_all(
@@ -87,7 +91,7 @@ def dead_storage(limit: int = 25, days: int = 365) -> dict[str, Any]:
         ORDER BY i.size_bytes DESC, i.id
         LIMIT ?
         """,
-        (*_bounds(days), limit),
+        (grace_until, *_bounds(days), limit),
     )
 
     library_total = db.query_value(

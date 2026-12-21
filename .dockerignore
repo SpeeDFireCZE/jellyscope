@@ -8,6 +8,8 @@ data/
 venv/
 __pycache__/
 *.py[cod]
+# pip's cache, when the app's HOME is the folder the image is built from (supervisord)
+.cache/
 
 .git/
 .github/

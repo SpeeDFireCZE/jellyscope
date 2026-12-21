@@ -409,7 +409,106 @@ async def update() -> dict[str, Any]:
             return await _update()
 
 
-LOCAL_CHANGES = "There are local changes in the app folder. The update would lose them, so I did not run it."
+# Why an update does not run. Each message names what is in the way, the first few of it, and the log names up to
+# fifty: a bare "local changes" over a clean folder sent the owner looking for edits nobody made (20. 12. 2026).
+CHANGED_FILES = ("Files in the app folder differ from the version that runs: {files}. The update does not run over local "
+                 "changes, so I did not start it. (chmod) marks a file whose only change is its permissions. See them "
+                 'on the server: git -C "{folder}" status')
+OWN_COMMITS = ("The app folder has commits the new version does not contain: {commits}. The new version cannot simply "
+               "follow them, so I did not start the update.")
+FILES_IN_THE_WAY = ("Files the new version brings already lie in the app folder outside git: {files}. Move them away "
+                    "and update again.")
+GIT_FAILED = "Git could not check the app folder, so I did not run the update. Git says: {error}"
+NAMED_AT_MOST = 5       # names in a message; the rest is a count
+NAME_AT_MOST = 120      # characters of one name in a message: it rides in the session cookie, which has about 4 KB
+NAMES_JSON_AT_MOST = 1000   # bytes of all the names as JSON writes them into that cookie
+LOGGED_AT_MOST = 50     # names in the log
+_CONTROL = re.compile(r"[\x00-\x1f\x7f]")
+
+
+def _printable(name: str) -> str:
+    """The name with each control character as "?". A file name can hold a line break or an escape sequence, and raw
+    in the log it would forge a line or drive the terminal of whoever reads it (the security review of 1.10.1)."""
+    return _CONTROL.sub("?", name)
+
+
+def _json_size(text: str) -> int:
+    """How long the text is in the session cookie: JSON writes a letter with an accent as six bytes, an emoji as twelve."""
+    return len(json.dumps(text))
+
+
+def _named(names: list[str], at_most: int = NAMED_AT_MOST, separator: str = ", ") -> str:
+    """The first names for a message and the rest as a count: "a, b, c +4".
+
+    Each name is printable and cut to NAME_AT_MOST characters, and all of them stay under NAMES_JSON_AT_MOST bytes of
+    JSON: five long names with accents or emoji made a cookie of 5 to 10 KB, and a browser drops one over 4 KB, so the
+    message would be lost (the security review of 1.10.1).
+    """
+    shown = [name if len(name) <= NAME_AT_MOST else name[:NAME_AT_MOST - 1] + "…"
+             for name in map(_printable, names[:at_most])]
+    while len(shown) > 1 and _json_size(separator.join(shown)) > NAMES_JSON_AT_MOST:
+        shown.pop()
+    text = separator.join(shown)
+    if _json_size(text) > NAMES_JSON_AT_MOST:           # a single name is too long even alone
+        while text and _json_size(text + "…") > NAMES_JSON_AT_MOST:
+            text = text[:-1]
+        text += "…"
+    rest = len(names) - len(shown)
+    return f"{text} +{rest}" if rest else text
+
+
+def _git_failed(answer: dict[str, Any]) -> dict[str, Any]:
+    """A git that could not work in the folder, in its own words, not as local changes. The message gets the line
+    that says why - git's fatal: or error:, else the first that is no warning - and the log all git said."""
+    said = (answer.get("errors") or answer.get("output") or "").strip()
+    log.warning("update refused, git failed in %s (exit code %s): %s", ROOT, answer.get("code"), said[:2000])
+    lines = [line.strip() for line in said.splitlines() if line.strip()]
+    reason = next((line for line in lines if line.startswith(("fatal:", "error:"))),
+                  next((line for line in lines if not line.startswith("warning:")), lines[0] if lines else ""))
+    return {"status": "error", "message": GIT_FAILED,
+            "parameters": {"error": reason[:300] or f"exit code {answer.get('code')}"}}
+
+
+def _changed_files(answer: str) -> list[str]:
+    """The files in `git diff HEAD --no-renames --raw --numstat -z`. A file whose only change is its permissions gets
+    "(chmod)": the usual change nobody made by hand (a copy, an editor, a share without the executable bit).
+
+    Only the --raw records name files (":<old mode> <new mode> ...", then the path); the --numstat ones ("<added>\\t
+    <deleted>\\t<path>") only tell whether a line changed. Anything else is not a file.
+    """
+    modes: dict[str, bool] = {}         # path -> its mode changed
+    lines: dict[str, bool] = {}         # path -> a line changed (unknown = changed)
+    tokens = iter(answer.split("\0"))
+    for token in tokens:
+        if token.startswith(":"):
+            fields = token[1:].split()
+            path = next(tokens, None)
+            if path is not None:
+                # Only a modified file (M) can have nothing but its permissions changed: an added or deleted empty
+                # file has a new mode and no line too (the review of 20. 12. 2026).
+                modes[path] = len(fields) >= 5 and fields[4] == "M" and fields[0] != fields[1]
+        else:
+            parts = token.split("\t", 2)
+            if len(parts) == 3:
+                lines[parts[2]] = parts[:2] != ["0", "0"]
+    return [f"{path} (chmod)" if mode_changed and not lines.get(path, True) else path
+            for path, mode_changed in modes.items()]
+
+
+async def _local_changes() -> dict[str, Any] | None:
+    """Tracked files that differ from the running version, staged or not: the update does not run over them.
+
+    None = none. Otherwise the error naming them; a git that fails says so in its own words.
+    """
+    answer = await _git("diff", "HEAD", "--no-renames", "--raw", "--numstat", "-z")
+    if answer["code"] != 0:
+        return _git_failed(answer)
+    files = _changed_files(answer["output"])
+    if not files:
+        return None
+    log.warning("update refused, %d file(s) in %s differ from the running version: %s",
+                len(files), ROOT, ", ".join(map(_printable, files[:LOGGED_AT_MOST])))
+    return {"status": "error", "message": CHANGED_FILES, "parameters": {"files": _named(files), "folder": str(ROOT)}}
 
 
 async def _update() -> dict[str, Any]:
@@ -435,9 +534,9 @@ async def _update() -> dict[str, Any]:
         return {"status": "error", "message": reason}
 
     # Against HEAD: a staged change counts too (the final review of 14 Dec 2026) - `diff --quiet` saw only the rest.
-    changes = await _git("diff", "--quiet", "HEAD")
-    if changes["code"] != 0:
-        return {"status": "error", "message": LOCAL_CHANGES}
+    changed = await _local_changes()
+    if changed:
+        return changed
 
     # One fetch and a remembered commit. On it the translations and the
     # packages are checked and exactly that one is then downloaded
@@ -471,10 +570,8 @@ async def _update() -> dict[str, Any]:
     # Whether the merge will go through, before anything is installed: the packages go first (A5-04), and a merge
     # failing after them left the old code with the new packages (the final review of 14 Dec 2026).
     blocked = await _merge_blocked(verified)
-    if blocked is None:
-        return unavailable
     if blocked:
-        return {"status": "error", "message": LOCAL_CHANGES}
+        return blocked
 
     failed = await _package_check(verified)
     if failed:
@@ -490,7 +587,7 @@ async def _update() -> dict[str, Any]:
 
     pull = await _git("merge", "--ff-only", verified)
     if pull["code"] != 0:
-        return {"status": "error", "message": pull["output"][-400:]}
+        return {"status": "error", "message": (pull.get("errors") or pull["output"]).strip()[-400:]}
 
     log.info("update downloaded: %s", pull["output"].strip().splitlines()[-1:])
     # What was just downloaded is no longer "new". Without this the message
@@ -500,25 +597,40 @@ async def _update() -> dict[str, Any]:
     return {"status": "ok", "output": pull["output"]}
 
 
-async def _merge_blocked(verified: str) -> bool | None:
-    """Would `merge --ff-only <verified>` fail? Own commits in the folder (not a fast-forward) or an untracked file the
-    new version adds - git refuses to overwrite it. None = git could not tell."""
+async def _merge_blocked(verified: str) -> dict[str, Any] | None:
+    """Why `merge --ff-only <verified>` would fail, as the error naming it. None = it goes through.
+
+    Own commits in the folder (not a fast-forward), or untracked files where the new version adds files - git refuses
+    to overwrite them. Only git's answer counts: a warning beside it is no file in the way (see _git).
+    """
     ancestor = await _git("merge-base", "--is-ancestor", "HEAD", verified)
     if ancestor["code"] == 1:
-        return True
+        own = await _git("log", "--format=%h %s", f"{verified}..HEAD")
+        if own["code"] != 0:
+            return _git_failed(own)
+        commits = [line.strip() for line in own["output"].splitlines() if line.strip()]
+        log.warning("update refused, %d commit(s) in %s the new version does not contain: %s",
+                    len(commits), ROOT, "; ".join(map(_printable, commits[:LOGGED_AT_MOST])))
+        return {"status": "error", "message": OWN_COMMITS,
+                "parameters": {"commits": _named(commits, at_most=3, separator="; ")}}
     if ancestor["code"] != 0:
-        return None
+        return _git_failed(ancestor)
     added = await _git("diff", "--name-only", "--diff-filter=A", "-z", "HEAD", verified)
     if added["code"] != 0:
-        return None
+        return _git_failed(added)
     paths = [path for path in added["output"].split("\0") if path.strip()]
     if not paths:
-        return False
+        return None
     untracked = await _git("ls-files", "--others", "--exclude-standard", "-z", "--",
                            *(f":(literal){path}" for path in paths))
     if untracked["code"] != 0:
+        return _git_failed(untracked)
+    in_the_way = [path for path in untracked["output"].split("\0") if path.strip()]
+    if not in_the_way:
         return None
-    return bool(untracked["output"].strip("\0").strip())
+    log.warning("update refused, %d file(s) the new version brings lie in %s outside git: %s",
+                len(in_the_way), ROOT, ", ".join(map(_printable, in_the_way[:LOGGED_AT_MOST])))
+    return {"status": "error", "message": FILES_IN_THE_WAY, "parameters": {"files": _named(in_the_way)}}
 
 
 async def _install_packages(verified: str) -> dict[str, Any] | None:
@@ -693,7 +805,27 @@ PIP_TIMEOUT_SECONDS = 1800
 
 
 async def _git(*args: str) -> dict[str, Any]:
-    return await _run("git", "-C", str(ROOT), *args)
+    """git in the app folder: `output` is its answer (stdout), `errors` what it said besides (stderr).
+
+    Apart on purpose. A warning next to the answer - say that git may not read the HOME it was given, which supervisor
+    leaves at /root for a program with user= - read as part of the answer made a file in the way of it, and the update
+    refused "local changes" over a clean folder (the owner's server, 20. 12. 2026).
+    """
+    process = await asyncio.create_subprocess_exec(
+        "git", "-C", str(ROOT), *args,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+        cwd=str(ROOT),
+        env={**_environment(), "LC_ALL": "C"},      # English words: _git_failed looks for fatal: and error:
+        start_new_session=True,
+    )
+    finished = await _finish(process, GIT_TIMEOUT_SECONDS)
+    if finished is None:
+        return {"code": process.returncode or -1, "output": "",
+                "errors": f"git did not finish within {GIT_TIMEOUT_SECONDS:g} s and was stopped."}
+    output, errors = finished
+    return {"code": process.returncode, "output": output.decode("utf-8", "replace"),
+            "errors": errors.decode("utf-8", "replace")}
 
 
 def _environment() -> dict[str, str]:
@@ -701,14 +833,15 @@ def _environment() -> dict[str, str]:
     return {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
 
 
-async def _finish(process: asyncio.subprocess.Process, limit: float) -> bytes | None:
-    """The command's stdout, waited for at most `limit` seconds. None = it took longer and was killed.
+async def _finish(process: asyncio.subprocess.Process, limit: float) -> tuple[bytes, bytes] | None:
+    """The command's stdout and stderr (empty when not piped), waited for at most `limit` seconds. None = it took
+    longer and was killed.
 
     Killed with what it started (git's helper for the network): left running, that one would keep the output
     open and the wait would not end. The commands run in a session of their own for that (start_new_session).
     """
     try:
-        output, _ = await asyncio.wait_for(process.communicate(), timeout=limit)
+        output, errors = await asyncio.wait_for(process.communicate(), timeout=limit)
     except TimeoutError:
         try:
             if hasattr(os, "killpg"):
@@ -722,28 +855,16 @@ async def _finish(process: asyncio.subprocess.Process, limit: float) -> bytes | 
         except TimeoutError:
             pass
         return None
-    return output
+    return output or b"", errors or b""
 
 
 async def _git_content(*args: str) -> dict[str, Any]:
-    """Git of which only stdout is needed - a file's content, not messages.
+    """Git of which a file's content is read (`git show`) - a seam of its own for the tests.
 
-    `_run` merges stderr into stdout. With `git show` a warning (say
-    "unable to access ...") would thus be written into requirements.txt as a
-    requirement and the package trial would fail on something unrelated to them.
+    Like every _git call it keeps the warnings apart: one (say "unable to access ...") written into
+    requirements.txt as a requirement would fail the package trial on something unrelated to them.
     """
-    process = await asyncio.create_subprocess_exec(
-        "git", "-C", str(ROOT), *args,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.DEVNULL,
-        cwd=str(ROOT),
-        env=_environment(),
-        start_new_session=True,
-    )
-    output = await _finish(process, GIT_TIMEOUT_SECONDS)
-    if output is None:
-        return {"code": process.returncode or -1, "output": ""}
-    return {"code": process.returncode, "output": output.decode("utf-8", "replace")}
+    return await _git(*args)
 
 
 async def _pip(*args: str, limit: float | None = None) -> dict[str, Any]:
@@ -767,9 +888,9 @@ async def _run(*command: str, limit: float | None = None) -> dict[str, Any]:
         env=_environment(),
         start_new_session=True,
     )
-    output = await _finish(process, wait)
-    if output is None:
+    finished = await _finish(process, wait)
+    if finished is None:
         return {"code": process.returncode or -1,
                 "output": f"{pathlib.Path(command[0]).name} did not finish within {wait:g} s and was stopped."}
     return {"code": process.returncode,
-            "output": output.decode("utf-8", "replace")}
+            "output": finished[0].decode("utf-8", "replace")}

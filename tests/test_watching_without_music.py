@@ -30,6 +30,8 @@ from datetime import UTC, datetime, timedelta
 import re
 import sys
 import tempfile
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -154,31 +156,73 @@ def results() -> dict[str, Any]:
     colours = langstats.colour_map()
     v: dict[str, Any] = {"prvni_zaznam": stats.first_record(), "coverage": langstats.coverage(), "barvy": colours,
                          "imported_plays": langstats.imported_plays()}
-    for days in (1, 7, 30, 365, 0):
+    # The whole history as the pages make it of days=0 (web/periods.py). A bare 0 is the default 30 days
+    # (stats.periods._as_period), so the keys "(0)" used to repeat "(30)" (the review of 20. 12. 2026).
+    for label, days in (("1", 1), ("7", 7), ("30", 30), ("365", 365), ("whole", stats.whole_history_period())):
         for name in ("overview", "previous_overview", "others_breakdown", "daily_activity_split", "play_method_breakdown",
                      "client_breakdown", "hourly_heatmap", "top_users"):
-            v[f"{name}({days})"] = getattr(stats, name)(days)
+            v[f"{name}({label})"] = getattr(stats, name)(days)
         for kind in ("both", "movies", "series"):
-            v[f"top_items({days},{kind})"] = stats.top_items(days, limit=50, kind=kind)
+            v[f"top_items({label},{kind})"] = stats.top_items(days, limit=50, kind=kind)
         for user in USERS:
-            v[f"user_detail({user},{days})"] = stats.user_detail(user, days)
-            v[f"user_genres({user},{days})"] = stats.user_genres(user, days)
+            v[f"user_detail({user},{label})"] = stats.user_detail(user, days)
+            v[f"user_genres({user},{label})"] = stats.user_genres(user, days)
         for library in LIBRARIES:
-            v[f"library_activity({library},{days})"] = stats.library_activity(library, days)
+            v[f"library_activity({library},{label})"] = stats.library_activity(library, days)
         for name in ("transcode_speeds", "transcode_offenders", "transcode_reasons", "upgrade_candidates",
                      "oversized_rarely_watched", "storage_efficiency", "never_finished"):
-            v[f"insights.{name}({days})"] = getattr(insights, name)(days)
-        v[f"dead_storage({days})"] = insights.dead_storage(days=days or 365)
+            v[f"insights.{name}({label})"] = getattr(insights, name)(days)
+        v[f"dead_storage({label})"] = insights.dead_storage(days=days)
         for name in ("short_plays", "subtitle_usage", "dubbed_vs_original"):
-            v[f"langstats.{name}({days})"] = getattr(langstats, name)(days)
-        v[f"imported_plays({days})"] = langstats.imported_plays(days)
-        v[f"watched_languages({days})"] = langstats.watched_languages(days, colours)
-        v[f"languages_by_user({days})"] = langstats.languages_by_user(days, colours)
-        v[f"missing_preferred({days})"] = langstats.missing_preferred(days, "cs")
+            v[f"langstats.{name}({label})"] = getattr(langstats, name)(days)
+        v[f"imported_plays({label})"] = langstats.imported_plays(days)
+        v[f"watched_languages({label})"] = langstats.watched_languages(days, colours)
+        v[f"languages_by_user({label})"] = langstats.languages_by_user(days, colours)
+        v[f"missing_preferred({label})"] = langstats.missing_preferred(days, "cs")
     return v
 
 
-before = results()
+class StoppedClock(datetime):
+    """The one moment both readings of the statistics are taken at.
+
+    "The last day" is today since midnight and its previous window ends at this clock time a day ago. Read at two
+    moments, that window moves on in between and a demo play of yesterday can enter it: the numbers then differ
+    without any listening (the CI of 1.10.0, 20. 12. 2026: `previous_overview(1)`).
+    """
+    moment = datetime.now(UTC).replace(microsecond=0)
+
+    @classmethod
+    def now(cls, tz=None):  # type: ignore[override]
+        return cls.moment.astimezone(tz) if tz is not None else cls.moment.astimezone().replace(tzinfo=None)
+
+
+def rounded(value: Any) -> Any:
+    """The value with its floats rounded to 9 places. PostgreSQL sums floats in the order its plan reads the rows, and
+    rows of other kinds in the table change that order: 83.85083333333334 against ...33 is the same number (the run on
+    PostgreSQL of 20. 12. 2026)."""
+    if isinstance(value, float):
+        return round(value, 9)
+    if isinstance(value, Mapping):
+        return {key: rounded(item) for key, item in value.items()}
+    if isinstance(value, list | tuple):
+        return [rounded(item) for item in value]
+    return value
+
+
+@contextmanager
+def stopped_clock() -> Iterator[None]:
+    """The clocks of the periods and of the insights stopped at StoppedClock.moment - for the statistics and the pages
+    alike: the Overview's arrows and the Comparison read the previous window too (the review of 20. 12. 2026)."""
+    stats.periods.datetime = stats.overview_page.datetime = insights.datetime = StoppedClock
+    try:
+        yield
+    finally:
+        stats.periods.datetime = stats.overview_page.datetime = insights.datetime = datetime
+
+
+with stopped_clock():
+    before = results()
+check(before["overview(whole)"] != before["overview(30)"], "the whole history reaches further back than the last 30 days")
 
 # The pages (Overview, Users, a viewer, Comparison, the API summary) read before any book is added; the numbers of
 # the music listening on the viewer's page are its own, so the pages are compared only for books.
@@ -207,7 +251,8 @@ def pages_snapshot() -> dict[str, Any]:
 
 # The demo has audiobook listening and reading of its own (books, 23. 11. 2026) - it is in the history already.
 DEMO_BOOK_ROWS = db.query_value("SELECT COUNT(*) FROM playback WHERE item_type IN ('AudioBook', 'Book')")
-pages_before = pages_snapshot()
+with stopped_clock():
+    pages_before = pages_snapshot()
 check(all(pages_before[p] for p in PAGES), "the pages answer before the listening")
 with db.connect() as conn:
     # An audiobook and a read book: same shapes, other kinds. Watching must not count them (books in the Books section).
@@ -222,7 +267,8 @@ with db.connect() as conn:
             " ?, ?, ?, ?, 0, 0, 0, '10.0.0.8')",
             (f"kniha-{i}", USERS[who], f"kniha-{i}", f"Kniha {i}", kind, when, when, when, seconds))
     conn.commit()
-pages_after = pages_snapshot()
+with stopped_clock():
+    pages_after = pages_snapshot()
 for page in pages_before:
     check(pages_before[page] == pages_after[page], f"{page} is the same with the audiobooks and the reading in the history")
 
@@ -245,9 +291,39 @@ check(db.query_value("SELECT COUNT(*) FROM playback WHERE item_type = 'Audio'") 
 BOOK_ROWS = DEMO_BOOK_ROWS + 4
 check(db.query_value("SELECT COUNT(*) FROM playback WHERE item_type IN ('AudioBook', 'Book')") == BOOK_ROWS,
       "the audiobook and the reading are in the history")
-after = results()
-different = sorted(k for k in before if before[k] != after[k])
+
+# The last day and the day before it hold a listening and a book at any hour. The rows above are hours before now, so
+# between midnight and about 2 a.m. neither window of "(1)" had any and its comparison proved nothing (the review of
+# 20. 12. 2026). These lie at the windows' starts, the local midnights, and are gone again before the History checks
+# (C), which count the rows above.
+with stopped_clock():
+    DAY_WINDOWS = [window for window in (stats._bounds(stats.period_of_days(1)), stats._bounds(stats.previous_period(1)))
+                   if window[0] < window[1]]       # (an empty window - the moment exactly at midnight - has nothing)
+with db.connect() as conn:
+    for w, (start, _end) in enumerate(DAY_WINDOWS):
+        for kind in ("Audio", "AudioBook"):
+            conn.execute(
+                "INSERT INTO playback (session_key, user_id, user_name, item_id, item_name, item_type, client, device_name, device_id,"
+                " play_method, audio_codec, audio_language, media_runtime_ticks, started_at, last_seen_at, ended_at,"
+                " watched_seconds, paused_seconds, is_paused, is_active, remote_address)"
+                " VALUES (?, ?, 'edge', ?, ?, ?, 'Jellyfin Web', 'Telefon', 'dev-edge', 'DirectPlay', 'aac', 'en', 36000000000,"
+                " ?, ?, ?, 600, 0, 0, 0, '10.0.0.7')",
+                (f"edge-{w}-{kind}", USERS[0], f"edge-{w}-{kind}", f"Edge {w}", kind, start, start, start))
+    conn.commit()
+INSERTED = "(session_key LIKE 'hudba-%' OR session_key LIKE 'kniha-%' OR session_key LIKE 'edge-%')"
+in_windows: list[set[str]] = []
+for window in DAY_WINDOWS:
+    rows = db.query_all(f"SELECT item_type FROM playback WHERE {INSERTED} AND started_at >= ? AND started_at < ?", window)
+    in_windows.append({r["item_type"] for r in rows})
+check(bool(in_windows) and all("Audio" in kinds and kinds & {"AudioBook", "Book"} for kinds in in_windows),
+      f"the last day and the day before it hold a listening and a book ({in_windows})")
+with stopped_clock():
+    after = results()
+different = sorted(k for k in before if rounded(before[k]) != rounded(after[k]))
 check(not different, f"the watching statistics are the same with listening and books as without them ({len(different)} different: {different[:6]})")
+with db.connect() as conn:
+    conn.execute("DELETE FROM playback WHERE session_key LIKE 'edge-%'")
+    conn.commit()
 
 print()
 print("--- C) kinds in the History and in the API ---")

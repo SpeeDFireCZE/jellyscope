@@ -300,8 +300,11 @@ if [[ "${JELLYSCOPE_UPDATE_ZNOVU:-}" == "1" ]]; then
 else
     BEFORE="$(git_ rev-parse --short HEAD)"
 
-    if ! git_ diff --quiet; then
-        warn "There are local changes in the folder. Show them with:"
+    if ! git_ diff --quiet HEAD; then
+        # The files are listed: "local changes" alone sent the owner looking for edits nobody made (20. 12. 2026).
+        warn "There are local changes in the folder:"
+        git_ status --short --untracked-files=no 2>/dev/null | head -n 20 | sed 's/^/      /' || true
+        warn "Show them in full with:"
         warn "  git -C $APP_DIR diff"
         die "Not updating, so you do not lose them."
     fi

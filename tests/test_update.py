@@ -556,8 +556,12 @@ def fake_git(*arguments):
     async def run():
         CALLS.append(("git",) + arguments)
         # What decides whether the merge can go through, asked before pip (the final review of 14 Dec 2026).
-        if arguments == ("diff", "--quiet", "HEAD"):
-            return {"code": 1 if GIT.get("dirty") else 0, "output": ""}
+        if arguments[:2] == ("diff", "HEAD"):
+            # The tracked files that differ from the running version (`--raw --numstat -z`).
+            changed = ":100644 100644 aaaaaaa 0000000 M\0run.py\0" "1\t1\trun.py\0"
+            return {"code": 0, "output": changed if GIT.get("dirty") else ""}
+        if arguments[0] == "log":
+            return {"code": 0, "output": "abc1234 An own change\n"}
         if arguments[:2] == ("merge-base", "--is-ancestor"):
             return {"code": 1 if GIT.get("diverged") else 0, "output": ""}
         if arguments[:2] == ("diff", "--name-only"):
@@ -574,6 +578,11 @@ def fake_git(*arguments):
             return {"code": 0, "output": VERIFIED + "\n"}
         if arguments[0] == "reset" and GIT.get("reset_fails"):
             return {"code": 128, "output": "error: Entry 'run.py' not uptodate. Cannot merge."}
+        if arguments[0] == "merge" and GIT.get("merge_fails"):
+            # git says why on stderr; stdout has only the line it started with.
+            return {"code": 1, "output": "Updating 0123456..abcdef0\n",
+                    "errors": "error: Your local changes to the following files would be overwritten by merge:\n"
+                              "\trun.py\nAborting\n"}
         return {"code": 0, "output": "Already up to date."}
     return run()
 
@@ -843,23 +852,30 @@ print("--- the merge is checked before the packages are installed ---")
 # The packages go first since A5-04, so a merge that fails afterwards left the old code with the new packages and no
 # way back: own commits in the folder (not a fast-forward), a staged change, or an untracked file the new version
 # adds (the final review of 14 Dec 2026). Each is refused before pip now.
-for label, state in (("own commits in the folder", {"diverged": True}),
-                     ("a staged change", {"dirty": True}),
-                     ("an untracked file the new version adds", {"added": "jellyscope/new.py\0",
-                                                                    "untracked": "jellyscope/new.py\0"})):
+for label, state, message in (("own commits in the folder", {"diverged": True}, updates.OWN_COMMITS),
+                              ("a staged change", {"dirty": True}, updates.CHANGED_FILES),
+                              ("an untracked file the new version adds", {"added": "jellyscope/new.py\0",
+                                                                             "untracked": "jellyscope/new.py\0"},
+                               updates.FILES_IN_THE_WAY)):
     GIT.update(state)
     CALLS.clear()
     result = asyncio.run(updates.update())
     for key in state:
         GIT.pop(key, None)
-    check(result["status"] == "error" and "local changes" in result.get("message", "") and not installed()
-          and not downloaded(), f"{label}: refused before pip, nothing installed or downloaded ({result})")
+    check(result["status"] == "error" and result.get("message") == message and not installed() and not downloaded(),
+          f"{label}: refused before pip with its own message, nothing installed or downloaded ({result})")
 GIT.update({"added": "jellyscope/new.py\0", "untracked": ""})
 CALLS.clear()
 result = asyncio.run(updates.update())
 GIT.pop("added", None)
 GIT.pop("untracked", None)
 check(result["status"] == "ok" and downloaded(), f"a new file nobody has in the way: the update goes on ({result['status']})")
+GIT["merge_fails"] = True
+CALLS.clear()
+result = asyncio.run(updates.update())
+GIT.pop("merge_fails", None)
+check(result["status"] == "error" and "would be overwritten" in result.get("message", ""),
+      f"a merge git refuses says git's reason, which comes on stderr ({result.get('message', '')[:70]!r})")
 
 print("--- a re-created release tag ---")
 # A maintainer re-creating an annotated tag (to fix its subject): a plain `fetch --tags` refuses to clobber the
@@ -968,6 +984,172 @@ prompt = asyncio.run(updates._git_content("-c", "alias.envcheck=!printenv GIT_TE
 prompt_run = asyncio.run(updates._run(sys.executable, "-c", "import os; print(os.environ.get('GIT_TERMINAL_PROMPT'))"))
 check(prompt["output"].strip() == "0" and prompt_run["output"].strip() == "0",
       f"git never asks for a password nobody can type ({prompt['output'].strip()!r}, {prompt_run['output'].strip()!r})")
+
+print()
+print("--- what blocks the update is named (a real git) ---")
+# The owner's server, 20. 12. 2026: the button said "local changes" over a clean folder. Under supervisor the app had
+# HOME=/root, git warned that it may not read /root/.config/git/ignore, and the warning, mixed into git's output, was
+# taken for an untracked file in the new version's way. Git's warnings stay apart now, and whatever blocks the update
+# is named - in the message and in the log.
+import subprocess  # noqa: E402
+
+REPO = Path(_tmp) / "app"
+
+
+def in_repo(*arguments: str) -> str:
+    return subprocess.run(["git", "-C", str(REPO), *arguments], check=True, capture_output=True, text=True).stdout.strip()
+
+
+REPO.mkdir()
+in_repo("init", "-q")
+in_repo("symbolic-ref", "HEAD", "refs/heads/main")          # `init -b` needs git 2.28
+in_repo("config", "user.name", "Test")
+in_repo("config", "user.email", "test@example.invalid")
+in_repo("config", "commit.gpgsign", "false")                 # a developer's global signing must not stop the test
+(REPO / "code.py").write_text("x = 1\n", encoding="utf-8")
+(REPO / "script.sh").write_text("echo hello\n", encoding="utf-8")
+(REPO / "both.sh").write_text("echo both\n", encoding="utf-8")
+(REPO / "empty.txt").write_text("", encoding="utf-8")
+(REPO / "ctl\x1bname.txt").write_text("a\n", encoding="utf-8")         # a control character in a file name
+in_repo("add", ".")
+in_repo("commit", "-q", "-m", "The running version")
+(REPO / "jellyscope").mkdir()
+(REPO / "jellyscope" / "new.py").write_text("y = 2\n", encoding="utf-8")
+in_repo("add", ".")
+in_repo("commit", "-q", "-m", "The new version")
+NEW = in_repo("rev-parse", "HEAD")
+in_repo("reset", "-q", "--hard", "HEAD~1")
+MODES_TRACKED = in_repo("config", "--get", "core.fileMode") == "true"
+refusals: list[str] = []
+
+
+class _Refusals(logging.Handler):
+    def emit(self, record: logging.LogRecord) -> None:
+        if record.levelno >= logging.WARNING:
+            refusals.append(record.getMessage())
+
+
+def set_env(name: str, value: str | None) -> None:
+    if value is None:
+        os.environ.pop(name, None)
+    else:
+        os.environ[name] = value
+
+
+real_root = updates.ROOT
+real_env = {name: os.environ.get(name) for name in ("HOME", "XDG_CONFIG_HOME", "GIT_CONFIG_NOSYSTEM")}
+updates.ROOT = REPO
+_refusals = _Refusals()
+updates.log.addHandler(_refusals)
+locked = Path(_tmp) / "locked-home"
+(locked / ".config").mkdir(parents=True)
+try:
+    # git looks for its ignore file in XDG_CONFIG_HOME first, and /etc/gitconfig may name another one: without both
+    # it reads the home's, so the warning comes and the check runs instead of being skipped (the review of 20. 12.).
+    os.chmod(locked / ".config", 0)
+    set_env("HOME", str(locked))
+    set_env("XDG_CONFIG_HOME", None)
+    set_env("GIT_CONFIG_NOSYSTEM", "1")
+    warned = subprocess.run(["git", "-C", str(REPO), "ls-files", "--others", "--exclude-standard"],
+                            capture_output=True, text=True).stderr
+    if "unable to access" not in warned:
+        print("SKIPPED  git does not warn about a home it may not read here (running as root, or another git)")
+    else:
+        blocked = asyncio.run(updates._merge_blocked(NEW))
+        check(not blocked, f"git's warning about a home it may not read does not block the update ({blocked})")
+    for name, value in real_env.items():
+        set_env(name, value)
+    os.chmod(locked / ".config", 0o700)
+
+    lc_all = asyncio.run(updates._git("-c", "alias.envcheck=!printenv LC_ALL", "envcheck"))["output"].strip()
+    check(lc_all == "C", f"git runs in the C locale, so its words are the ones the code looks for ({lc_all!r})")
+    picked = [updates._git_failed({"code": 128, "output": "", "errors": said})["parameters"]["error"]
+              for said in ("warning: unable to access 'x': Permission denied\nsomething went wrong",
+                           "something first\nfatal: the reason")]
+    check(picked == ["something went wrong", "fatal: the reason"],
+          f"git's reason is its fatal or error line, never a warning ({picked})")
+    check(len(updates._named(["x" * 5000])) <= 130 and len(updates._named(["y" * 300] * 9, at_most=5)) <= 700,
+          "a name in a message is cut short: the message rides in the session cookie, which has about 4 KB")
+    # The cookie keeps the message as JSON, which writes a letter with an accent as six bytes and an emoji as twelve:
+    # five names of 120 such characters made 5 to 10 KB, and a browser drops a cookie over 4 KB (the security review
+    # of 1.10.1).
+    import base64  # noqa: E402
+    import json  # noqa: E402
+
+    from jellyscope import i18n  # noqa: E402
+
+    worst = [("😀" if i % 2 else "ž") * 120 for i in range(5)]
+    filled = i18n.translate(updates.CHANGED_FILES, "cs").format(files=updates._named(worst), folder=str(REPO))
+    cookie = base64.b64encode(json.dumps({"flash": {"message": filled, "level": "error"}}).encode())
+    check(len(cookie) < 3000 and "ž" in filled,
+          f"names JSON writes long (accents, emoji) still fit into the session cookie ({len(cookie)} bytes)")
+    check('git -C "{folder}" status' in updates.CHANGED_FILES and "overwrite" not in updates.CHANGED_FILES
+          and "lose" not in updates.OWN_COMMITS,
+          "the messages do not claim the update would overwrite or lose anything, and quote the folder")
+
+    (REPO / "jellyscope").mkdir()
+    (REPO / "jellyscope" / "new.py").write_text("mine\n", encoding="utf-8")
+    blocked = asyncio.run(updates._merge_blocked(NEW))
+    check(isinstance(blocked, dict) and blocked.get("message") == updates.FILES_IN_THE_WAY
+          and "jellyscope/new.py" in blocked.get("parameters", {}).get("files", ""),
+          f"a file the new version brings, lying in the folder outside git, is named ({blocked})")
+    (REPO / "jellyscope" / "new.py").unlink()
+
+    (REPO / "own.txt").write_text("mine\n", encoding="utf-8")
+    in_repo("add", "own.txt")
+    in_repo("commit", "-q", "-m", "My own change " + "x" * 3000)
+    blocked = asyncio.run(updates._merge_blocked(NEW))
+    commits = blocked.get("parameters", {}).get("commits", "") if isinstance(blocked, dict) else ""
+    check(isinstance(blocked, dict) and blocked.get("message") == updates.OWN_COMMITS
+          and "My own change" in commits and len(commits) <= 400,
+          f"an own commit the new version does not contain is named, its long subject cut ({len(commits)} chars)")
+    in_repo("reset", "-q", "--hard", "HEAD~1")
+
+    (REPO / "code.py").write_text("x = 2\n", encoding="utf-8")                 # content
+    os.chmod(REPO / "script.sh", 0o755)                                        # permissions only
+    (REPO / "both.sh").write_text("echo changed\n", encoding="utf-8")         # content and permissions
+    os.chmod(REPO / "both.sh", 0o755)
+    (REPO / "empty.txt").unlink()                                              # an empty file deleted
+    (REPO / "added.txt").write_text("", encoding="utf-8")                      # an empty file added
+    in_repo("add", "added.txt")
+    refusals.clear()
+    result = asyncio.run(updates.update())
+    files = result.get("parameters", {}).get("files", "")
+    named = all(name in files for name in ("added.txt", "both.sh", "code.py", "empty.txt", "script.sh"))
+    marked = ("script.sh (chmod)" in files and files.count("(chmod)") == 1) if MODES_TRACKED else "(chmod)" not in files
+    check(result["status"] == "error" and result.get("message") == updates.CHANGED_FILES and named and marked,
+          f"changed files are named, only the one whose only change is its permissions marked ({files})")
+    check(any("code.py" in line for line in refusals), f"the log names them too ({refusals})")
+    in_repo("reset", "-q")
+    in_repo("checkout", "-q", "--", ".")
+    (REPO / "added.txt").unlink()
+    os.chmod(REPO / "script.sh", 0o644)
+    os.chmod(REPO / "both.sh", 0o644)
+
+    # A file name with a control character: neither the message nor the log gets it raw (a forged log line, or an
+    # escape sequence in a terminal reading the log - the security review of 1.10.1).
+    (REPO / "ctl\x1bname.txt").write_text("b\n", encoding="utf-8")
+    refusals.clear()
+    result = asyncio.run(updates.update())
+    files = result.get("parameters", {}).get("files", "")
+    check("ctl" in files and "\x1b" not in files and refusals and not any("\x1b" in line for line in refusals),
+          f"a control character in a file name reaches neither the message nor the log ({files!r})")
+    in_repo("checkout", "-q", "--", ".")
+
+    (REPO / ".git" / "HEAD").write_text("ref: refs/heads/gone\n", encoding="utf-8")       # a HEAD git cannot find
+    refusals.clear()
+    result = asyncio.run(updates.update())
+    said = result.get("parameters", {}).get("error", "")
+    check(result["status"] == "error" and result.get("message") == updates.GIT_FAILED and "HEAD" in said,
+          f"a git that fails says why in its own words, not \"local changes\" ({result})")
+    check(any("HEAD" in line for line in refusals), f"and the log has git's words ({refusals})")
+    (REPO / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+finally:
+    for name, value in real_env.items():
+        set_env(name, value)
+    os.chmod(locked / ".config", 0o700)
+    updates.ROOT = real_root
+    updates.log.removeHandler(_refusals)
 
 db.set_setting(updates.FOUND_VERSION_KEY, "")
 db.forget_settings()

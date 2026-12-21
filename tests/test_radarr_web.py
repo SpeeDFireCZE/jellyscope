@@ -45,7 +45,7 @@ os.environ["JELLYFIN_API_KEY"] = "test-key"
 import httpx  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
-from _apps import no_network, radarr_client  # noqa: E402
+from _apps import PERIOD_EVENTS, no_network, radarr_client  # noqa: E402
 from _package import substitute  # noqa: E402
 from jellyscope import accounts, db, web  # noqa: E402
 from jellyscope.arr import radarr  # noqa: E402
@@ -79,7 +79,7 @@ def recorded_radarr(request: httpx.Request) -> httpx.Response:
     # The whole queue for the live card "Stahuje se" (pageSize=200) has a name and a recording of its own
     # with progress: the tests of the live state's cache below count only its request for the queue.
     if path == "queue" and request.url.params.get("pageSize") == "200":
-        asked.append("queue/cela")
+        asked.append("queue/whole")
         return httpx.Response(200, json=recorded("queue_stahuje"))
     asked.append(path)
     names = {"history/since": "history_since", "queue": "queue", "wanted/missing": "wanted_missing",
@@ -183,8 +183,8 @@ original_query_all = db.query_all
 db.query_all = lambda sql, *a, **k: (db_queries.append(sql), original_query_all(sql, *a, **k))[1]
 admin.get("/arr/radarr?days=365")
 db.query_all = original_query_all
-check(sum("ORDER BY happened_at, arr_id" in d for d in db_queries) == 1,
-      f"the page selects the period's events once ({sum('ORDER BY happened_at, arr_id' in d for d in db_queries)}×)")
+selections = sum(PERIOD_EVENTS in q for q in db_queries)
+check(selections == 1, f"the page selects the period's events once ({selections}×)")
 
 print()
 print("--- D) the live state's cache ---")

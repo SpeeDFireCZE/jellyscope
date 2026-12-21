@@ -806,7 +806,6 @@
     "The list of changes could not be downloaded. It is on the release page.": "Die Liste der Änderungen konnte nicht heruntergeladen werden. Sie steht auf der Release-Seite.",
     "Updating from the browser only works where the app came from git. Otherwise deploy/update.sh is the way.": "Das Aktualisieren aus dem Browser funktioniert nur, wenn die App aus git stammt. Sonst ist deploy/update.sh der Weg.",
     "The update did not go through.": "Das Update hat nicht geklappt.",
-    "There are local changes in the app folder. The update would lose them, so I did not run it.": "Im App-Ordner gibt es lokale Änderungen. Das Update würde sie verlieren, deshalb habe ich es nicht ausgeführt.",
     "Version": "Version",
     "Filter": "Filter",
     "History filter": "Verlaufsfilter",

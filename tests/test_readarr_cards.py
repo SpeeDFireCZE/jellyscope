@@ -52,7 +52,7 @@ os.environ["JELLYFIN_API_KEY"] = "test-key"
 import httpx  # noqa: E402
 
 from _apps import (  # noqa: E402
-    card_html, connect_readarr, fill_readarr, readarr_client, readarr_handler, login, no_network, not_responding, tile,
+    PERIOD_EVENTS, card_html, connect_readarr, fill_readarr, readarr_client, readarr_handler, login, no_network, not_responding, tile,
 )
 from _package import substitute  # noqa: E402
 from jellyscope import access, accounts, books, cards, cards_books, cards_readarr, db, i18n, stats  # noqa: E402
@@ -258,7 +258,7 @@ def event_selections(action) -> int:
         action()
     finally:
         db.query_all = original_query_all
-    return sum("FROM readarr_event" in q and "ORDER BY happened_at, arr_id" in q for q in db_queries)
+    return sum("FROM readarr_event" in q and PERIOD_EVENTS in q for q in db_queries)
 
 
 count = event_selections(lambda: admin.get("/arr/readarr?days=365"))

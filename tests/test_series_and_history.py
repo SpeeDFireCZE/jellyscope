@@ -28,8 +28,10 @@ import asyncio
 import os
 import sys
 import tempfile
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
+from unittest import mock
 
 PROJECT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT))
@@ -993,6 +995,30 @@ for name, rows in (
     row = rows[0] if rows else {}
     check(row.get("width") == 3840 and row.get("height") == 1608,
           f"{name}: both dimensions arrive ({row.get('width')}x{row.get('height')})")
+
+# A new item waits out its grace (NEW_ITEM_GRACE_DAYS) by the app's clock, not by the database's: a test that stops the
+# clock stops this boundary too, and SQLite and PostgreSQL agree on the day (the review of 20. 12. 2026).
+added_59_days_ago = (datetime.now(timezone.utc) - timedelta(days=59)).strftime("%Y-%m-%d %H:%M:%S")
+with db.connect() as conn:
+    conn.execute(
+        """INSERT INTO items (id, name, type, library_id, size_bytes, date_created, is_missing, synced_at)
+           VALUES ('grace-new', 'Prave pridany', 'Movie', 'lz', 1000, ?, 0, ?)""", (added_59_days_ago, now))
+
+
+class TwoDaysLater(datetime):
+    @classmethod
+    def now(cls, tz=None):  # type: ignore[override]
+        return datetime.now(tz) + timedelta(days=2)
+
+
+counted_today = "grace-new" in {r["id"] for r in insights.dead_storage(days=1)["rows"]}
+with mock.patch.object(insights, "datetime", TwoDaysLater):
+    counted_later = "grace-new" in {r["id"] for r in insights.dead_storage(days=1)["rows"]}
+check(not counted_today and counted_later,
+      f"an item added 59 days ago counts as unwatched only once the app's clock says 61 "
+      f"({counted_today}, {counted_later})")
+with db.connect() as conn:
+    conn.execute("DELETE FROM items WHERE id = 'grace-new'")
 
 # The variant's label for duplicates must use the same rule.
 with db.connect() as conn:

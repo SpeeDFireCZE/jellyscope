@@ -52,7 +52,7 @@ os.environ["JELLYFIN_API_KEY"] = "test-key"
 import httpx  # noqa: E402
 
 from _apps import (  # noqa: E402
-    no_network, tile, card_html, fill_sonarr, not_responding, login, connect_sonarr, sonarr_client, sonarr_handler,
+    PERIOD_EVENTS, no_network, tile, card_html, fill_sonarr, not_responding, login, connect_sonarr, sonarr_client, sonarr_handler,
 )
 from _package import substitute  # noqa: E402
 from jellyscope import access, accounts, cards, cards_sonarr, db, i18n, stats  # noqa: E402
@@ -222,7 +222,7 @@ def event_selections(action) -> int:
         action()
     finally:
         db.query_all = original_query_all
-    return sum("FROM sonarr_event" in q and "ORDER BY happened_at, arr_id" in q for q in db_queries)
+    return sum("FROM sonarr_event" in q and PERIOD_EVENTS in q for q in db_queries)
 
 
 count = event_selections(lambda: admin.get("/arr/sonarr?days=365"))

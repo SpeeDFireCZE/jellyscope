@@ -52,7 +52,7 @@ import httpx  # noqa: E402
 
 from _apps import (  # noqa: E402
     LIDARR_RESPONSES, card_html, connect_lidarr, fill_lidarr, lidarr_client, lidarr_handler, login, no_network, not_responding,
-    recorded_response, tile,
+    PERIOD_EVENTS, recorded_response, tile,
 )
 from _package import substitute  # noqa: E402
 from jellyscope import access, accounts, cards, cards_lidarr, cards_music, db, i18n, stats  # noqa: E402
@@ -254,7 +254,7 @@ def event_selections(action) -> int:
         action()
     finally:
         db.query_all = original_query_all
-    return sum("FROM lidarr_event" in q and "ORDER BY happened_at, arr_id" in q for q in db_queries)
+    return sum("FROM lidarr_event" in q and PERIOD_EVENTS in q for q in db_queries)
 
 
 count = event_selections(lambda: admin.get("/arr/lidarr?days=365"))
