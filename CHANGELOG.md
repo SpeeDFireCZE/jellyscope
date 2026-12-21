@@ -10,6 +10,31 @@ grows rather than a new one arriving.
 The database migrates itself on start, so upgrading is `git pull` and a
 restart.
 
+## 1.10.2
+
+A fix release for the Year in review: its music no longer pops, and the server's Year in review now shows its administrator the viewers behind a few of its numbers. Wrong passwords can no longer lock the account of a public demo.
+
+**Before you upgrade:** under supervisord, the Update button of 1.9.5 and 1.10.0 says there are local changes over a clean folder when the app has no `HOME` of its own. Add the home of the account it runs as to `[program:jellyscope]`, `environment=HOME="/home/<user>"` (`/opt/jellyscope` for the `jellyscope` account), run `sudo supervisorctl reread && sudo supervisorctl update` and update again. Updating with `bash deploy/update.sh` is not affected, and from 1.10.1 on the button names what stands in the way.
+
+### ✨ Features
+
+- Name who played the first and the last title, whose the longest binge is and who uses the favourite device most in the server's Year in review (administrator only)
+
+### 🐛 Fixes
+
+- Stop the Year in review music from popping on a kick, also when a busy phone schedules it late
+- Keep "Another world" and "An epic saga" from clipping, and give the music a larger audio buffer
+- Count the server's longest binge per viewer: two viewers of one series on the same day, or imported plays without a viewer, no longer make one binge
+- Keep wrong passwords from locking the demo account of a public demo
+- Show the webhook address field like every other field
+
+### 📚 Documentation
+
+- Say that a viewer's Year in review counts only their own plays and that the administrator sees the server's uncensored
+- Describe the demo account in the demo mode
+
+**Full Changelog**: https://github.com/SpeeDFireCZE/jellyscope/compare/1.10.1...1.10.2
+
 ## 1.10.1
 
 A fix release for the Update button: it now says what stands in the way of an update, and a warning from git no longer counts as a change in the folder. Some tests that failed only on slower machines are fixed as well.
