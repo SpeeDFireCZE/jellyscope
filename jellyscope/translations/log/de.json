@@ -241,5 +241,18 @@
     "sign-in through Jellyfin refused here: one more wrong password would lock the account %s": "Anmeldung über Jellyfin hier abgelehnt: ein weiteres falsches Passwort würde das Konto %s sperren",
     "sign-in through Jellyfin refused here: too many wrong passwords for one name": "Anmeldung über Jellyfin hier abgelehnt: zu viele falsche Passwörter für einen Namen",
     "account %s signed out its other devices (%d sessions)": "Konto %s hat seine anderen Geräte abgemeldet (%d Sitzungen)",
-    "the enabled state cannot be written": "der Aktivierungsstatus kann nicht geschrieben werden"
+    "the enabled state cannot be written": "der Aktivierungsstatus kann nicht geschrieben werden",
+    "webhook to %s: %s not delivered (%s)": "Webhook an %s: %s nicht zugestellt (%s)",
+    "webhook to %s: delivering %s failed": "Webhook an %s: Zustellung von %s fehlgeschlagen",
+    "webhook event %s was not handed over": "Webhook-Ereignis %s wurde nicht übergeben",
+    "webhooks: %s - %s more history records not sent": "Webhooks: %s – %s weitere Verlaufseinträge nicht gesendet",
+    "webhooks: watching %s failed": "Webhooks: Überwachung von %s fehlgeschlagen",
+    "webhook to %s: %s dropped (%s)": "Webhook an %s: %s verworfen (%s)",
+    "webhooks: %s failed": "Webhooks: %s fehlgeschlagen",
+    "the genres of the series in library %s could not be read: %s": "die Genres der Serien in Bibliothek %s konnten nicht gelesen werden: %s",
+    "the genres of %s series could not be read: %s": "die Genres von %s Serien konnten nicht gelesen werden: %s",
+    "update refused, git failed in %s (exit code %s): %s": "Update abgelehnt, git ist in %s fehlgeschlagen (Exit-Code %s): %s",
+    "update refused, %d file(s) in %s differ from the running version: %s": "Update abgelehnt, %d Datei(en) in %s weichen von der laufenden Version ab: %s",
+    "update refused, %d commit(s) in %s the new version does not contain: %s": "Update abgelehnt, %d Commit(s) in %s, die die neue Version nicht enthält: %s",
+    "update refused, %d file(s) the new version brings lie in %s outside git: %s": "Update abgelehnt, %d Datei(en), die die neue Version mitbringt, liegen in %s außerhalb von git: %s"
 }
