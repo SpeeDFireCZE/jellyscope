@@ -2,10 +2,10 @@
 the collector, the disks and the summary. Every 5 minutes, and only the sources a switched-on webhook wants - without
 webhooks it asks nothing.
 
-What was seen last is kept in the settings (`webhook_state_<source>`, JSON), so a restart sends nothing again. The
-first look at a source is only the baseline: a new webhook does not get everything that is going on right now. A
-source nobody wants has its state forgotten - a webhook made a month later would otherwise get "resolved" for a
-problem of the past.
+What was seen last is kept in the settings (`webhook_state_<source>`, JSON), so a restart sends nothing again and,
+however long it took, leaves nothing out: the receiver still thinks what the last message told it. The first look at a
+source is only the baseline: a new webhook does not get everything that is going on right now. A source nobody wants
+has its state forgotten - a webhook made a month later would otherwise get "resolved" for a problem of the past.
 """
 from __future__ import annotations
 
@@ -29,41 +29,31 @@ START_DELAY_SECONDS = 30          # let the application start
 JELLYFIN_TIMEOUT = 10
 STATE_PREFIX = "webhook_state_"
 SUMMARY_SENT_KEY = "webhook_summary_sent"
-STALE = timedelta(minutes=30)     # a state not looked at for longer (Jellyscope was down) is only a baseline again
-REFRESH = timedelta(minutes=15)   # an unchanged state is written again only this often (its time stays fresh)
-TIME = "%Y-%m-%dT%H:%M:%SZ"
 
 
 def _key(source: str) -> str:
     return STATE_PREFIX + source
 
 
-def _stored(source: str, now: datetime) -> tuple[dict[str, Any] | None, datetime | None]:
-    """The stored items and when they were looked at; (None, None) when there are none or they are too old to compare
-    with (Jellyscope did not run for a while - what changed meanwhile is no news)."""
-    try:
-        stored = json.loads(db.get_setting(_key(source), "") or "null")
-        at = datetime.strptime(stored["at"], TIME).replace(tzinfo=UTC)
-    except (ValueError, TypeError, KeyError):
-        return None, None
-    if now - at > STALE or not isinstance(stored.get("items"), dict):
-        return None, None
-    return stored["items"], at
+def _stored(source: str) -> dict[str, dict[str, Any]] | None:
+    """The stored items; None when there are none. 1.10.0-1.10.2 stored a time beside them and other keys: such a
+    state is no use for comparing (once, after the update)."""
+    stored = db.get_json(_key(source), {})
+    return stored["items"] if set(stored) == {"items"} else None
 
 
 def changes(source: str, now_items: dict[str, dict[str, Any]]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """(added, gone) against the stored state of the source, by their keys. Without a usable stored state it only
-    stores this one and returns nothing - the first look is the baseline. Written only when the keys change or the
-    time needs refreshing, not on every pass (the values of an item may vary - minutes, a list in a message)."""
-    now = datetime.now(UTC)
-    stored, at = _stored(source, now)
-    if stored is None or at is None or set(stored) != set(now_items) or now - at > REFRESH:
-        db.set_setting(_key(source), json.dumps({"at": now.strftime(TIME), "items": now_items}, ensure_ascii=False,
-                                                sort_keys=True, default=str))
-    if stored is None:
-        return [], []
-    return ([item for key, item in now_items.items() if key not in stored],
-            [item for key, item in stored.items() if key not in now_items])
+    """(added, gone) against the stored state of the source, by their keys. An item whose `type` changed (a warning
+    that became an error) is added again and not gone. Without a stored state it only stores this one and returns
+    nothing - the first look is the baseline. Written only when something changes, not on every pass (the other values
+    of an item may vary - minutes, a list in a message)."""
+    stored = _stored(source)
+    known = stored or {}
+    added = [item for key, item in now_items.items() if key not in known or item.get("type") != known[key].get("type")]
+    gone = [item for key, item in known.items() if key not in now_items]
+    if stored is None or added or gone:
+        db.set_setting(_key(source), json.dumps({"items": now_items}, ensure_ascii=False, sort_keys=True, default=str))
+    return ([], []) if stored is None else (added, gone)
 
 
 def forget(source: str) -> None:
@@ -101,12 +91,12 @@ def _health_items(app: str, health: list[dict[str, Any]]) -> dict[str, dict[str,
         # Bazarr says what and what is wrong, the others a message.
         message = str(problem.get("message") or "") or ": ".join(
             str(problem.get(part) or "") for part in ("what", "problem") if problem.get(part))
-        kind, source = str(problem.get("type") or ""), str(problem.get("source") or "")
+        source = str(problem.get("source") or "")
         # By the check, not the sentence: Sonarr's message lists the indexers, and a change of the list is no new
-        # problem. Bazarr names no check: its sentence is the key.
-        items[f"{source}|{kind}" if source else f"{kind}|{message}"] = {"app": app, "type": kind, "message": message,
-                                     "source": source,
-                                     "wiki_url": str(problem.get("wiki_url") or "")}
+        # problem. Nor by the type: a warning that becomes an error would be a new problem and an old one resolved.
+        # Bazarr names no check: its sentence is the key.
+        items[source or message] = {"app": app, "type": str(problem.get("type") or ""), "message": message,
+                                    "source": source, "wiki_url": str(problem.get("wiki_url") or "")}
     return items
 
 
@@ -132,15 +122,20 @@ async def _indexers(now: datetime) -> None:
         await asyncio.to_thread(forget, "indexers")
         return
     state = await app.live_state()
-    if not state.get("available") or state.get("indexers") is None:
+    # The count is unknown when Prowlarr's answer about the blocks or its warnings did not come (each has 3 seconds):
+    # its indexers then look as if they worked again.
+    if not state.get("available") or state.get("indexers") is None or state.get("unavailable_count") is None:
         return
-    items = {str(row["id"]): {"indexer": row["name"], "since": row.get("failing_since"), "until": row.get("blocked_until")}
-             for row in state["indexers"] if row.get("enabled") and (row.get("blocked_until") or row.get("reported"))}
+    enabled = {str(row["id"]): row for row in state["indexers"] if row.get("enabled")}
+    items = {key: {"id": key, "indexer": row["name"], "since": delivery.iso(row.get("failing_since")),
+                   "until": delivery.iso(row.get("blocked_until"))}
+             for key, row in enabled.items() if row.get("blocked_until") or row.get("reported")}
     added, gone = await asyncio.to_thread(changes, "indexers", items)
     for item in added:
-        delivery.emit("prowlarr.indexer.down", item)
+        delivery.emit("prowlarr.indexer.down", {key: value for key, value in item.items() if key != "id"})
     for item in gone:
-        delivery.emit("prowlarr.indexer.up", {"indexer": item["indexer"]})
+        if item["id"] in enabled:       # one switched off by hand or deleted does not work again
+            delivery.emit("prowlarr.indexer.up", {"indexer": item["indexer"]})
 
 
 def _collector_error() -> str:
@@ -153,11 +148,13 @@ def _collector_error() -> str:
 
 async def _collector(now: datetime) -> None:
     state = await asyncio.to_thread(notifications.collector_state)
+    if state["bad"] is None:
+        return                          # the app has just started: nothing is known yet
     items: dict[str, dict[str, Any]] = {}
     if state["bad"]:
         values = state["values"]
         minutes = int(values["minutes"]) if str(values["minutes"]).isdigit() else 0
-        since = (datetime.now(UTC) - timedelta(minutes=minutes)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        since = delivery.iso((datetime.now(UTC) - timedelta(minutes=minutes)).strftime(db.TIME_FORMAT))
         items["silent"] = {"since": since, "minutes": minutes, "error": await asyncio.to_thread(_collector_error)}
     added, gone = await asyncio.to_thread(changes, "collector", items)
     for item in added:
@@ -167,13 +164,12 @@ async def _collector(now: datetime) -> None:
 
 
 async def _disk(now: datetime) -> None:
-    state = await asyncio.to_thread(notifications.space_state)
-    failing, _reason = notifications.space_running_out(state)
-    items: dict[str, dict[str, Any]] = {}
-    if failing:
-        growth = state["growth"]
-        items["low"] = {"disk": state["values"]["disk"], "days": int(growth.get("days_left") or 0),
-                        "free_bytes": growth.get("free_space")}
+    def look() -> list[dict[str, Any]]:
+        told = {key: item.get("free_bytes") for key, item in (_stored("disk") or {}).items()}
+        return notifications.disks_running_out(told)
+
+    low = await asyncio.to_thread(look)
+    items = {disk["key"]: {key: disk[key] for key in ("disk", "days", "free_bytes")} for disk in low}
     added, _gone = await asyncio.to_thread(changes, "disk", items)
     for item in added:
         delivery.emit("jellyscope.disk.running_out", item)
@@ -184,7 +180,7 @@ async def _summary(now: datetime) -> None:
         return
     values = await asyncio.to_thread(notifications.summary_values)
     delivery.emit("jellyscope.summary", values)
-    db.set_setting(SUMMARY_SENT_KEY, now.date().isoformat())
+    await asyncio.to_thread(db.set_setting, SUMMARY_SENT_KEY, now.date().isoformat())
 
 
 SOURCES: dict[str, Callable[[datetime], Awaitable[None]]] = {
@@ -206,12 +202,10 @@ async def watch_once(now: datetime | None = None) -> None:
     moment = now or datetime.now()
     for source, look in SOURCES.items():
         try:
-            if not store.any_subscriber(POLLED[source]):
+            if not await asyncio.to_thread(store.any_subscriber, POLLED[source]):
                 await asyncio.to_thread(_forget_source, source)
                 continue
             await look(moment)
-        except asyncio.CancelledError:
-            raise
         except Exception:  # noqa: BLE001 - one source must not stop the others
             log.exception("webhooks: watching %s failed", source)
 

@@ -190,7 +190,7 @@ check(bazarr.event_count() == RECORDED + 1, "history Bazarr deleted meanwhile st
 
 print()
 print("--- C) a big history ---")
-check(bazarr.delete_data() == RECORDED + 1 and bazarr.event_count() == 0 and not db.get_setting("arr_bazarr_last_sync")
+check(asyncio.run(bazarr.delete_downloaded_data()) == RECORDED + 1 and bazarr.event_count() == 0 and not db.get_setting("arr_bazarr_last_sync")
       and bazarr.sync_state()["result"] == "", "deleting the data deletes the rows, the mark and the state")
 sync.PAGE_SIZE = 100
 BIG = [make(i) for i in range(250)]
@@ -228,7 +228,7 @@ check(increment["new_count"] == 5 and bazarr.event_count() == 255 and pages("epi
 # An interrupted increment: 150 records were added (two pages of news), Bazarr fails on the second. The first
 # page is stored already - if the next run ended at the first page without news, the other 50 would never
 # arrive. So after an interruption the whole history is read again.
-bazarr.delete_data()
+asyncio.run(bazarr.delete_downloaded_data())
 answers["episodes/history"] = {"data": list(BIG), "total": 250}
 synchronize()
 answers["episodes/history"] = {"data": [*(make(-1 - i) for i in reversed(range(150))), *BIG], "total": 400}
@@ -252,7 +252,7 @@ requests.clear()
 synchronize()
 check(pages("episodes") == 1, "and the next one only the first page again")
 # Pages moving during the first run: a new record arrives between pages and pushes the rows further.
-bazarr.delete_data()
+asyncio.run(bazarr.delete_downloaded_data())
 answers["episodes/history"] = {"data": list(BIG), "total": 250}
 added = {"yet": False}
 
@@ -273,7 +273,7 @@ check(bazarr.event_count() == 251, "and the record added during the read arrives
 # A move the other way: Bazarr shortens the history between pages (a deleted series takes its records with
 # it) and the rest moves up. Without the pages' overlap the same number of records would be skipped and
 # further runs, which end early, would never read them.
-bazarr.delete_data()
+asyncio.run(bazarr.delete_downloaded_data())
 answers["episodes/history"] = {"data": list(BIG), "total": 250}
 shortened = {"yet": False}
 
@@ -291,13 +291,13 @@ stored_fingerprints = {x["fingerprint"] for x in rows()}
 check(bazarr_fingerprints() <= stored_fingerprints and len(stored_fingerprints) == 250,
       f"Bazarr deleted five records during the read: nothing of what it has left is missing ({len(bazarr_fingerprints() - stored_fingerprints)} missing, stored {len(stored_fingerprints)})")
 # An answer without `total`: it reads as long as pages come - not only the first.
-bazarr.delete_data()
+asyncio.run(bazarr.delete_downloaded_data())
 answers["episodes/history"] = {"data": list(BIG), "total": 250}
 without_total["on"] = True
 synchronize()
 check(bazarr.event_count() == 250, f"a Bazarr that sends no count of records: the history is read whole ({bazarr.event_count()})")
 # ... and when on top of that it does not page (it keeps returning the same page), the read does not loop.
-bazarr.delete_data()
+asyncio.run(bazarr.delete_downloaded_data())
 same_page = {"on": True}
 
 
@@ -316,7 +316,7 @@ check(pages("episodes") <= 3 and bazarr.event_count() == 100,
       f"a server that does not page and sends no count: the read ends at the repeated page ({pages('episodes')} requests, not ten thousand)")
 # Two really different events with the same data in the same second (two timing syncs of the same episode):
 # Bazarr keeps them as two records, it gives them no number. In the history they are to be twice too.
-bazarr.delete_data()
+asyncio.run(bazarr.delete_downloaded_data())
 extra_action = datetime(2026, 11, 2, 9, 0)
 TWINS = {**make(0, extra_action, action=5, provider=None, score=None), "subs_id": None}
 answers["episodes/history"] = {"data": [make(1, extra_action), TWINS, dict(TWINS), make(3, extra_action)], "total": 4}
@@ -329,7 +329,7 @@ sync.PAGE_SIZE = 500
 
 print()
 print("--- D) time: the zone and an unknown format ---")
-bazarr.delete_data()
+asyncio.run(bazarr.delete_downloaded_data())
 answers["system/status"] = {"data": {**STATUS["data"], "timezone": "Europe/Prague"}}
 answers["episodes/history"] = {"data": [make(0, datetime(2026, 11, 14, 8, 31, 35))], "total": 1}
 synchronize()
@@ -343,7 +343,7 @@ for zone in ("Etc/UTC", "Undefined", "America/New_York"):
     check(after_change["new_count"] == 0 and [x["happened_at"] for x in rows()] == ["2026-11-14 07:31:35"],
           f"a change of Bazarr's zone to {zone} does not double the history and does not rewrite the stored time ({after_change}, {[x['happened_at'] for x in rows()]})")
 # One unreadable record among readable ones: only it loses the date, not the whole page.
-bazarr.delete_data()
+asyncio.run(bazarr.delete_downloaded_data())
 answers["system/status"] = STATUS
 answers["episodes/history"] = {"data": [make(0), make(1, parsed_timestamp=""), make(2, parsed_timestamp="kdoví kdy"), make(3)], "total": 4}
 log_lines.clear()
@@ -353,7 +353,7 @@ check(sorted(x["happened_at"] is None for x in rows()) == [False, False, True, T
       f"two unreadable times on a page: only those two records are without a date ({[x['happened_at'] for x in rows()]})")
 # A format recognised on one page holds where the page itself does not decide: the episodes have a day
 # greater than twelve (day/month), the movies could be read either way.
-bazarr.delete_data()
+asyncio.run(bazarr.delete_downloaded_data())
 answers["episodes/history"] = {"data": [make(0, parsed_timestamp="14/11/26 10:00:00"), make(1, parsed_timestamp="13/11/26 10:00:00")], "total": 2}
 answers["movies/history"] = {"data": [{**MOVIES["data"][0], "parsed_timestamp": "05/06/26 08:00:00"},
                                       {**MOVIES["data"][1], "parsed_timestamp": "04/06/26 09:00:00"}], "total": 2}
@@ -363,14 +363,14 @@ check(sorted(x["happened_at"] for x in rows("WHERE kind = 'movie'")) == ["2026-0
       "the movies are read in the format recognised for the episodes - the 5th of June, not the 6th of May")
 check(not any("time format" in line for line in log_lines), "and when everything was read, there is no warning in the log")
 # The format inherited from the episodes, but the movies come garbled: none is read and the log must say so.
-bazarr.delete_data()
+asyncio.run(bazarr.delete_downloaded_data())
 answers["movies/history"] = {"data": [{**MOVIES["data"][0], "parsed_timestamp": "kdoví"}, {**MOVIES["data"][1], "parsed_timestamp": "kdysi"}], "total": 2}
 log_lines.clear()
 synchronize()
 check(sum("time format" in line for line in log_lines) == 1 and all(x["happened_at"] is None for x in rows("WHERE kind = 'movie'")),
       "a page on which nothing can be read with the inherited format: records without a date and a warning in the log")
 answers["movies/history"] = {"data": [], "total": 0}
-bazarr.delete_data()
+asyncio.run(bazarr.delete_downloaded_data())
 answers["system/status"] = STATUS
 UNKNOWN = [make(i, parsed_timestamp=f"14 listopadu 2026, {17 - i}:00") for i in range(3)]
 answers["episodes/history"] = {"data": list(UNKNOWN), "total": 3}
@@ -389,7 +389,7 @@ check([x["happened_at"] for x in rows() if x["happened_at"] is not None] == [new
 
 print()
 print("--- E) errors, concurrency, deleting ---")
-bazarr.delete_data()
+asyncio.run(bazarr.delete_downloaded_data())
 answers.clear()
 synchronize()
 mark, count = db.get_setting("arr_bazarr_last_sync"), bazarr.event_count()
@@ -440,17 +440,14 @@ except bazarr.BazarrError as error:
 check(bool(without_connection), "a Bazarr without an address is not synced")
 
 print()
-print("--- after the conversion to English names (database step 2) ---")
-# The fingerprint is the primary key and was computed from the Czech kind ("episode"/"film") before 1.9.0. The stored
-# kind is "episode"/"movie" now, but the fingerprint's input stays the old word - otherwise the next sync after
-# the conversion would store every event again under a new fingerprint.
+print("--- the fingerprint of the stored events ---")
+# The primary key of the table, computed from the Czech word of the kind since the first event: another input would
+# store every event again under a new one at the next sync.
 import hashlib  # noqa: E402
-
-from jellyscope import schema_names  # noqa: E402
 
 
 def old_fingerprint(czech_kind: str, event: dict[str, Any]) -> str:
-    """The fingerprint as the code before 1.9.0 made it."""
+    """The fingerprint as it is stored in every database."""
     by = (czech_kind, event["item_id"], event["action"], event["language"], event["hi"], event["forced"],
           event["provider"], event["subs_id"], event["time_text"])
     return hashlib.sha1("|".join(str(c) for c in by).encode(), usedforsecurity=False).hexdigest()
@@ -459,27 +456,6 @@ def old_fingerprint(czech_kind: str, event: dict[str, Any]) -> str:
 episode, movie = bazarr.event_from_history("episode", TEMPLATE), bazarr.event_from_history("movie", TEMPLATE)
 check(bazarr.fingerprint(episode) == old_fingerprint("dil", episode) and bazarr.fingerprint(movie) == old_fingerprint("film", movie),
       "the fingerprint is computed from the old word of the kind")
-answers.clear()
-answers.update({"episodes/history": dict(EPISODES), "movies/history": dict(MOVIES)})
-connect_bazarr(KEY)
-db.set_setting(sync.MARK_KEY, "")
-synchronize()
-stored = int(db.query_value("SELECT COUNT(*) FROM bazarr_event") or 0)
-table = next(t for t in schema_names.TABLES if t.new == "bazarr_event")
-with db.connect() as conn:                 # the table as 1.8.x / the dev before step 2 had it
-    for index in table.indexes.values():
-        conn.execute(f"DROP INDEX IF EXISTS {index}")
-    conn.execute("UPDATE bazarr_event SET kind = CASE kind WHEN 'episode' THEN 'dil' ELSE 'film' END")
-    conn.execute("ALTER TABLE bazarr_event RENAME TO bazarr_udalost")
-    for old, new in table.columns.items():
-        conn.execute(f"ALTER TABLE bazarr_udalost RENAME COLUMN {new} TO {old}")
-    conn.commit()
-db.init_db()
-again = synchronize()
-check(stored > 0 and again["new_count"] == 0 and int(db.query_value("SELECT COUNT(*) FROM bazarr_event") or 0) == stored
-      and db.query_value("SELECT COUNT(*) FROM bazarr_event WHERE kind NOT IN ('episode', 'movie')") == 0,
-      f"the sync right after the conversion stores no event twice ({stored} stored, {again['new_count']} new)")
-
 print()
 print(f"DONE - failures: {failures}")
 sys.exit(1 if failures else 0)

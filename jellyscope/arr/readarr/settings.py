@@ -16,6 +16,7 @@ from __future__ import annotations
 
 from typing import Any
 
+import asyncio
 import httpx
 
 from ... import db, services
@@ -85,5 +86,5 @@ async def check_connection(url: str, key: str,
                                    other=str(state.get("appName") or "") or "?", name=NAME).translated()
     # Only the saved address names the app of the tab: trying another address (not saved) changes nothing stored.
     if url.rstrip("/") == str(db.get_setting(f"{SETTINGS_PREFIX}_url", "")).rstrip("/"):
-        store_app_name(name)
+        await asyncio.to_thread(store_app_name, name)
     return True, str(state.get("version") or "?")

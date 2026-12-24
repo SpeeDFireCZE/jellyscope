@@ -112,18 +112,6 @@ check(images.save_title("movie", "603", JPEG) and images.load_title("movie", "60
 check([p.name for p in FOLDER.iterdir() if not p.name.endswith(".img")] == [], "no temporary file is left after writing")
 
 print()
-print("--- C2) a poster stored before 1.9.0 (titul-<type>-<tmdb id>.img) ---")
-OLD_POSTER = FOLDER / "titul-movie-1891.img"
-OLD_POSTER.write_bytes(PNG)
-check(images.load_title("movie", "1891") == (PNG, "image/png") and ("movie", "1891") in images.titles_on_disk(),
-      "is found under its old name - nothing is downloaded again")
-check(images.save_title("movie", "1891", JPEG) and images.load_title("movie", "1891") == (JPEG, "image/jpeg")
-      and not OLD_POSTER.exists() and (FOLDER / "title-movie-1891.img").exists()
-      and images.titles_on_disk().count(("movie", "1891")) == 1, "a new one replaces it under the new name, one per title")
-OLD_POSTER.write_bytes(PNG)
-check(images.forget_title("movie", "1891") is True and not OLD_POSTER.exists()
-      and not (FOLDER / "title-movie-1891.img").exists(), "forgetting deletes both names")
-
 print("--- D) tidying ---")
 for name in ("abc-Primary-300.img", "abc-Primary-300-t1.img", "abc-Backdrop-800.img", "abcd-Primary-300.img"):
     (FOLDER / name).write_bytes(JPEG)
@@ -138,7 +126,7 @@ check(scanner_writing._forget_images(["abc"]) == 1 and not (FOLDER / "abc-Primar
 check(images.forget_title("tv", "70523") is True and images.forget_title("tv", "70523") is False
       and images.titles_on_disk() == [("movie", "603")], "deleting one provisional poster")
 images.save_title("tv", "1", PNG)
-check(images.forget_titles() == 2 and images.titles_on_disk() == [] and (FOLDER / "abcd-Primary-300.img").exists(),
+check(images.forget_kind("tv") == 1 and images.forget_kind("movie") == 1 and images.titles_on_disk() == [] and (FOLDER / "abcd-Primary-300.img").exists(),
       "deleting all provisional posters leaves the images from Jellyfin")
 
 print()

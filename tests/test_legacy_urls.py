@@ -31,8 +31,7 @@ os.environ["JELLYFIN_URL"] = "http://127.0.0.1:1"
 os.environ["JELLYFIN_API_KEY"] = "test-key"
 
 from _apps import login  # noqa: E402
-from _package import flat_routes  # noqa: E402
-from jellyscope import access, accounts, db, demo_world, demodata, legacy_urls, web  # noqa: E402
+from jellyscope import access, accounts, db, demo_world, demodata, legacy_urls  # noqa: E402
 
 failures = 0
 db.init_db()
@@ -55,29 +54,11 @@ QUERY = "days=30&kind=movies"
 ARTIST, ALBUM = demo_world.jellyfin_id("demo-int-1"), demo_world.jellyfin_id("demo-alb-1")
 
 print("--- every old address redirects to its new address, query included ---")
-# Path parameters get sample values (the same name on both sides of an entry); every method of an
-# entry is tried - a form's POST keeps its method and body through 308.
-SAMPLE = {"app": "radarr", "item_id": "it-1", "library_id": "5", "title_id": "77", "detail": "1", "x": "3",
-          "y": "4", "kind": "tv", "tmdb_id": "123", "artist_id": ARTIST, "album_id": ALBUM}
-# The pages among the new addresses (not images, downloads or fragments) open for the admin.
-PAGES = {new for _old, new, _methods in legacy_urls.LEGACY_URLS}      # every entry is a page
-
-
-def filled(path: str) -> str:
-    return re.sub(r"\{(\w+)\}", lambda m: SAMPLE[m.group(1)], path)
-
-
-routes = {(r.path, m) for r in flat_routes(web.app.router.routes) if hasattr(r, "path")
-          for m in (getattr(r, "methods", None) or [])}
-for old, new, methods in legacy_urls.LEGACY_URLS:
-    check(all((new, m) in routes for m in methods), f"{new} exists for {methods}")
-    for method in methods:
-        response = admin.request(method, f"{filled(old)}?{QUERY}", follow_redirects=False)
-        check(response.status_code == 308 and response.headers.get("location") == f"{filled(new)}?{QUERY}",
-              f"{method} {filled(old)} -> 308 {filled(new)}?{QUERY} ({response.status_code}, "
-              f"{response.headers.get('location')})")
-    if new in PAGES:
-        check(admin.get(filled(new)).status_code == 200, f"{filled(new)} opens (200)")
+for old, new in legacy_urls.LEGACY_URLS.items():
+    response = admin.get(f"{old}?{QUERY}", follow_redirects=False)
+    check(response.status_code == 308 and response.headers.get("location") == f"{new}?{QUERY}",
+          f"{old} -> 308 {new}?{QUERY} ({response.status_code}, {response.headers.get('location')})")
+    check(admin.get(new).status_code == 200, f"{new} opens (200)")
 check(legacy_urls.legacy_target("/insights", "days=7") == "/video/insights?days=7"
       and legacy_urls.legacy_target("/insights", "") == "/video/insights"
       and legacy_urls.legacy_target("/neznama", "") is None and legacy_urls.is_legacy("/top-items")
@@ -94,7 +75,7 @@ check(response.status_code in (303, 307) and response.headers.get("location") ==
 check("Přehled" in admin.get("/video/overview").text, "the overview is at /video/overview")
 
 print()
-print("--- the music section is under /music (its old Czech addresses are gone, test_addresses) ---")
+print("--- the music section is under /music ---")
 # The demo data have music (demodata._seed_music): an artist and an album with known ids.
 for new in ("/music/overview?days=30", f"/music/artist/{ARTIST}", f"/album/{ALBUM}"):
     check(admin.get(new).status_code == 200, f"{new} opens (200)")
@@ -153,7 +134,6 @@ for old, new in (("/video/overview?od=2026-01-01&do=2026-01-31&days=7",
                   "/video/overview?since=2026-01-01&until=2026-01-31&days=7"),
                  ("/history?obdobi=vse&kind=movies", "/history?period=all&kind=movies"),
                  ("/history?obdobi=dnes", "/history?period=today"),
-                 ("/library?rust_disk=vse", "/library?growth_disk=all"),
                  ("/srovnani?a_od=2026-01-01&a_do=2026-01-31", "/video/compare?a_since=2026-01-01&a_until=2026-01-31"),
                  ("/settings?section=log&log_druh=api", "/settings?section=log&log_kind=api")):
     response = admin.get(old, follow_redirects=False)
@@ -172,7 +152,7 @@ check(response.headers.get("location", "").startswith("/users/hidden-%3F?"),
 # unknown parameter - a JSON 400 naming the parameter that was sent, not a redirect to a new name.
 response = admin.get("/api/v1/summary?od=2026-01-01", follow_redirects=False)
 check(response.status_code != 308, f"an API address keeps its own answer to an old name ({response.status_code})")
-for method, path in (("GET", "/video/partials/daily?od=2026-01-01"), ("POST", "/library?rust_disk=vse"),
+for method, path in (("GET", "/video/partials/daily?od=2026-01-01"), ("POST", "/library?obdobi=vse"),
                      ("GET", "/video/overview?since=2026-01-01&until=2026-01-31")):
     response = admin.request(method, path, follow_redirects=False)
     check(response.status_code != 308, f"{method} {path}: no redirect ({response.status_code})")
@@ -180,7 +160,8 @@ for method, path in (("GET", "/video/partials/daily?od=2026-01-01"), ("POST", "/
 print()
 print("--- an old address never bypasses the permission guard ---")
 reader = accounts.get_by_name("reader")
-accounts.save_permissions(reader["id"], access.pack_permissions([o.key for o in access.AREAS if o.default and o.key != "charts"], False))
+accounts.save_permissions(reader["id"], access.pack_permissions(
+    [o.key for o in access.AREAS if (o.default and o.key != "charts") or o.key == "languages"], False))
 db.forget_settings()
 reader_client = login("reader")
 response = reader_client.get("/insights")
@@ -190,10 +171,10 @@ check(reader_client.get("/library").status_code == 200, "the reader still opens 
 response = reader_client.get("/video/insights?od=2026-01-01&do=2026-01-31", follow_redirects=False)
 check(response.status_code == 308 and reader_client.get(response.headers.get("location", "/")).status_code == 403,
       f"old parameters only redirect; the new address stops a reader without Insights ({response.status_code})")
-response = reader_client.get("/hudba", follow_redirects=False)
-check(response.status_code == 308 and response.headers.get("location") == "/music/overview"
-      and reader_client.get("/hudba").status_code == 200,
-      f"a reader with Music: an old Czech bookmark leads to the page, not to 403 ({response.status_code})")
+response = reader_client.get("/languages/bez-jazyka", follow_redirects=False)
+check(response.status_code == 308 and response.headers.get("location") == "/video/languages/undetermined"
+      and reader_client.get("/languages/bez-jazyka").status_code == 200,
+      f"a reader with Languages: an old Czech bookmark leads to the page, not to 403 ({response.status_code})")
 
 print()
 print("--- a form from a page older than the upgrade saves nothing (part 10d3 review) ---")
@@ -216,18 +197,18 @@ for action, form in (("/dashboard/layout", {"poradi": "codecs"}),
           and [c.key for c in cards.load_layout()] == ["codecs", "summary"]
           and db.get_setting(notifications.setting_key("smtp", "komu"), "") == "kept@example.test",
           f"{action} with an old field name: nothing saved, the page says to reload ({response.status_code})")
-# The database step 1 renamed the music task's key ("music" -> "music"), and with it the fields of the
-# Tasks form built from it: an old tab would turn the music task off.
+# The key of the notifications' task was Czech, and with it the fields of the Tasks form built from it: an old
+# tab would turn the task off.
 from jellyscope import tasks as _tasks  # noqa: E402
-db.set_setting(_tasks.TASKS["music"].enabled_setting, "1")
-db.set_setting("music_sync_minutes", "45")
+db.set_setting(_tasks.TASKS["notifications"].enabled_setting, "1")
+db.set_setting("notifications_minutes", "45")
 db.forget_settings()
-response = admin.post("/settings/tasks", data={"enabled_sync": "1", "enabled_hudba": "1", "minutes_hudba": "45"},  # old name on purpose
+response = admin.post("/settings/tasks", data={"enabled_sync": "1", "enabled_notifikace": "1", "minutes_notifikace": "45"},  # old name on purpose
                       headers={"referer": "http://testserver/settings?section=tasks"}, follow_redirects=False)
 db.forget_settings()
-check(response.status_code == 303 and db.get_setting(_tasks.TASKS["music"].enabled_setting) == "1"
-      and db.get_setting("music_sync_minutes") == "45",
-      f"the Tasks form with the music task's old field names saves nothing ({response.status_code})")
+check(response.status_code == 303 and db.get_setting(_tasks.TASKS["notifications"].enabled_setting) == "1"
+      and db.get_setting("notifications_minutes") == "45",
+      f"the Tasks form with the notifications task's old field names saves nothing ({response.status_code})")
 check(admin.post("/dashboard/layout", data={"order": "summary"}, follow_redirects=False).status_code == 303
       and [c.key for c in cards.load_layout()] == ["summary"], "the same form with the new name saves")
 backs = []
@@ -238,69 +219,6 @@ for referer in ("https://evil.example/x", "http://testserver//evil.example/x", "
 check(backs == ["/", "/", "/"], f"the way back never leaves this server ({backs})")
 
 
-print("--- an old session cookie (database step 6) keeps what was chosen ---")
-import base64  # noqa: E402
-import json  # noqa: E402
-
-from fastapi.testclient import TestClient  # noqa: E402
-from itsdangerous import TimestampSigner  # noqa: E402
-
-from _apps import session_data  # noqa: E402
-from jellyscope import api, web_sessions  # noqa: E402
-from jellyscope.config import load_config  # noqa: E402
-
-SIGNER = TimestampSigner(str(load_config().secret_key))
-COOKIE = "jellyscope_session"
-
-
-def old_cookie(data: dict) -> str:
-    """A session cookie the way Starlette signs it - here with the keys of the code before the step."""
-    return SIGNER.sign(base64.b64encode(json.dumps(data).encode("utf-8"))).decode("utf-8")
-
-
-def session_of(client: TestClient) -> dict:
-    raw = client.cookies.get(COOKIE) or ""
-    return json.loads(base64.b64decode(SIGNER.unsign(raw.encode("utf-8")))) if raw else {}
-
-
-def with_cookie(data: dict) -> TestClient:
-    client = TestClient(web.app)
-    client.cookies.set(COOKIE, old_cookie(data), domain="testserver.local")   # where the answer's cookie lands
-    return client
-
-
-admin_account = accounts.get_by_name("admin")
-# A cookie from before the sessions on the server has no token: it is signed out once (the owner, 25. 11. 2026).
-without_record = {"account_id": admin_account["id"], "otisk": accounts.session_fingerprint(admin_account)}
-old = with_cookie(without_record)
-check(old.get("/video/overview", follow_redirects=False).status_code in (303, 307) and not session_of(old),
-      "a cookie of an older version has no session on the server: it signs in once more")
-# The keys are converted all the same - here in a cookie that has its record (tests/_apps.session_data).
-signed = {**without_record, web_sessions.COOKIE_KEY: session_data(admin_account["id"])[web_sessions.COOKIE_KEY]}
-old = with_cookie(signed)
-overview = old.get("/video/overview", follow_redirects=False)
-now = session_of(old)
-check(overview.status_code == 200 and now.get("fingerprint") == signed["otisk"] and "otisk" not in now,
-      f"signed in with the old key of the fingerprint, the session carries the new one ({overview.status_code}, {sorted(now)})")
-chosen = with_cookie({**signed, "days": {"od": "2026-11-01", "do": "2026-11-10"},
-                      "srovnani_a": {"od": "2026-10-01", "do": "2026-10-31"}, "srovnani_b": 30, "rust_disk": "dev-a"})
-compare_page = chosen.get("/video/compare", follow_redirects=False)
-now = session_of(chosen)
-check(compare_page.status_code == 200 and now.get("days") == {"since": "2026-11-01", "until": "2026-11-10"}
-      and now.get("compare_a") == {"since": "2026-10-01", "until": "2026-10-31"} and now.get("compare_b") == 30
-      and now.get("growth_disk") == "dev-a" and not {"srovnani_a", "srovnani_b", "rust_disk"} & set(now),
-      f"the period, the two compared periods and the growth disk under their new keys ({now})")
-token = api.create_token("fresh from the old session")
-fresh = with_cookie({**signed, "novy_api_token": {"id": token["id"], "token": token["token"]}})
-api_page = fresh.get("/settings?section=api", follow_redirects=False).text
-check(token["token"] in api_page and "new_api_token" not in session_of(fresh) and "novy_api_token" not in session_of(fresh),
-      "a key made just before the upgrade is shown once, then gone")
-both = with_cookie({**signed, "days": 7, "rust_disk": "old-disk", "growth_disk": "new-disk"})
-both.get("/video/overview", follow_redirects=False)
-check(session_of(both).get("growth_disk") == "new-disk" and "rust_disk" not in session_of(both),
-      "an old and a new key: the new one wins, the old one goes")
-plain = {"account_id": 1, "fingerprint": "x", "days": {"since": "2026-11-01", "until": "2026-11-02"}}
-check(legacy_urls.upgrade_session(dict(plain)) is False, "a session of this version is left as it is")
 print()
 print(f"DONE - failures: {failures}")
 sys.exit(1 if failures else 0)

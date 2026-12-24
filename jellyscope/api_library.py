@@ -9,18 +9,16 @@ from __future__ import annotations
 from datetime import date, timedelta
 from typing import Any
 
-from fastapi import Depends
-
-from . import api_query, langstats, stats
+from . import api, api_query, langstats, stats
 from . import languages as languages_names
 
 _T, _N = api_query.TEXT, api_query.NUMBER
 
-PARAMS: dict[str, set[str]] = {
+api.KNOWN_PARAMS |= {
     "/api/v1/languages": {"days", "limit"},
-    "/api/v1/disks": {"days"},
+    "/api/v1/disks": {"days", "limit"},
 }
-LISTS: dict[str, dict[str, dict[str, str]]] = {
+api.LISTS |= {
     "/api/v1/languages": {"audio": {"language": _T, "name": _T, "plays": _N, "watched_seconds": _N, "viewers": _N,
                                     "titles": _N, "share": _N}},
     "/api/v1/disks": {"disks": {"id": _T, "name": _T, "kind": _T, "capacity_bytes": _N, "free_bytes": _N,
@@ -37,7 +35,8 @@ def _share(percent: Any) -> float:
     return round(float(percent or 0) / 100, 6)
 
 
-def languages(api, query: api_query.Query) -> dict[str, Any]:
+@api.router.get("/languages", name="audio_languages")
+def languages(query: api.Question) -> dict[str, Any]:
     days = api._query_days(query)
     limit = api._query_limit(query, None, 500)
     watched = langstats.watched_languages(days, langstats.colour_map())
@@ -81,18 +80,9 @@ def _full_at(days_left: Any) -> str | None:
     return None if int(days_left) > (date.max - today).days else (today + timedelta(days=int(days_left))).isoformat()
 
 
-def disks(api, query: api_query.Query) -> dict[str, Any]:
+@api.router.get("/disks", name="disks")
+def disks(query: api.Question) -> dict[str, Any]:
     days = api._query_days(query)
-    rows = stats.disks_overview(days, stats.library_growth, stats.disk_growth).get("disks") or []
-    return {"days": days, "disks": api_query.apply([_disk(row) for row in rows], *query.for_list("disks"), None)}
-
-
-def install(api) -> None:
-    """Puts the routes straight on the API's router with its dependencies (see api_music.install)."""
-    @api.router.get("/languages", name="audio_languages")
-    def _languages(query: api_query.Query = Depends(api.request_query)) -> dict[str, Any]:
-        return languages(api, query)
-
-    @api.router.get("/disks", name="disks")
-    def _disks(query: api_query.Query = Depends(api.request_query)) -> dict[str, Any]:
-        return disks(api, query)
+    limit = api._query_limit(query, None, 500)
+    rows = stats.disks_overview(days).get("disks") or []
+    return {"days": days, "disks": api_query.apply([_disk(row) for row in rows], *query.for_list("disks"), limit)}

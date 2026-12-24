@@ -175,9 +175,7 @@ check(arr_only == {"ui_max_rows_arr": "10", "ui_max_rows_arr_mobile": "5", "ui_m
       and form_values() == {"ui_max_rows_arr": "10", "ui_max_rows_arr_mobile": "5", "ui_max_rows_seerr": "10", "ui_max_rows_seerr_mobile": "5"},
       f"the fields only with a connected application, with their own default value - the Insights (17 and 4) do not affect them ({arr_only}, {form_values()})")
 form_page = client.get("/settings?section=interface").text
-check('name="ui_rows_arr" value="1"' in form_page and 'name="ui_rows_seerr" value="1"' in form_page,
-      "the form with the fields sends a mark that they were in it too (an empty field could not be told from a missing one otherwise)")
-client.post("/settings/interface", data={"ui_max_rows": "17", "ui_max_rows_mobile": "4", "ui_rows_arr": "1", "ui_rows_seerr": "1",
+client.post("/settings/interface", data={"ui_max_rows": "17", "ui_max_rows_mobile": "4",
                                          "ui_max_rows_arr": "7", "ui_max_rows_arr_mobile": "3",
                                          "ui_max_rows_seerr": "99999", "ui_max_rows_seerr_mobile": "0"})
 db.forget_settings()
@@ -189,7 +187,7 @@ client.post("/settings/interface", data={"ui_max_rows": "12", "ui_max_rows_mobil
 db.forget_settings()
 check(web._limits()["table_limits"]["arr"] == (7, 3) and web._limits()["table_limits"]["insights"] == (12, 6),
       "a form that did not send the fields (the application is not connected) does not overwrite their values")
-client.post("/settings/interface", data={"ui_max_rows": "12", "ui_max_rows_mobile": "6", "ui_rows_arr": "1",
+client.post("/settings/interface", data={"ui_max_rows": "12", "ui_max_rows_mobile": "6",
                                          "ui_max_rows_arr": "", "ui_max_rows_arr_mobile": "abc"})
 db.forget_settings()
 check(web._limits()["table_limits"]["arr"] == (10, 5) and form_values()["ui_max_rows_arr"] == "10",

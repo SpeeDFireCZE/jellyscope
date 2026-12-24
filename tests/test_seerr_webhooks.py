@@ -29,7 +29,8 @@ os.environ["JELLYSCOPE_DEMO"] = "0"
 
 import httpx  # noqa: E402
 
-from jellyscope import db, seerr  # noqa: E402
+from jellyscope import db, seerr, stats  # noqa: E402
+from jellyscope.seerr import SeerrError  # noqa: E402
 from jellyscope.webhooks import delivery, sources  # noqa: E402
 
 failures = 0
@@ -54,6 +55,8 @@ def events(name: str) -> list[dict[str, Any]]:
 
 
 def request(request_id: int, tmdb: int, status: int, media_status: int, hours_ago: float) -> dict[str, Any]:
+    """The states are Seerr's: the request's 1 waiting, 2 approved, 3 declined, 4 failed, 5 completed; the media's
+    2 waiting, 3 processing, 4 partly available, 5 available, 7 deleted."""
     record = copy.deepcopy(RECORDED[0])
     when = (datetime.now(UTC) - timedelta(hours=hours_ago)).strftime("%Y-%m-%dT%H:%M:%S.000Z")
     record.update(id=request_id, status=status, createdAt=when, updatedAt=when)
@@ -61,11 +64,14 @@ def request(request_id: int, tmdb: int, status: int, media_status: int, hours_ag
     return record
 
 
-def fake(requests: list[dict[str, Any]]) -> httpx.MockTransport:
+def fake(requests: list[dict[str, Any]], last_page: int | None = None) -> httpx.MockTransport:
+    """An invented Seerr; its pages of requests after `last_page` do not come."""
     def handler(http: httpx.Request) -> httpx.Response:
         path = http.url.path.split("/api/v1/", 1)[-1]
         if path == "request":
             take, skip = int(http.url.params["take"]), int(http.url.params["skip"])
+            if last_page is not None and skip // take > last_page:
+                raise httpx.ReadTimeout("no answer in time", request=http)
             return httpx.Response(200, json={"pageInfo": {"pages": 1, "pageSize": take, "results": len(requests), "page": 1},
                                              "results": requests[skip:skip + take]})
         if path.startswith("request/"):
@@ -77,9 +83,12 @@ def fake(requests: list[dict[str, Any]]) -> httpx.MockTransport:
     return httpx.MockTransport(handler)
 
 
-def sync(requests: list[dict[str, Any]]) -> None:
+def sync(requests: list[dict[str, Any]], last_page: int | None = None) -> None:
     sent.clear()
-    asyncio.run(seerr.synchronize(transport=fake(requests)))
+    try:
+        asyncio.run(seerr.synchronize(transport=fake(requests, last_page)))
+    except SeerrError:
+        check(last_page is not None, "(only a page that does not come fails the sync)")
 
 
 old = [request(100 + n, 5000 + n, 5, 5, 24 * 30) for n in range(30)]
@@ -112,6 +121,43 @@ many = [request(300 + n, 8000 + n, 1, 2, 0.1) for n in range(25)]
 sync(old + [dict(fresh, status=2, media={**fresh["media"], "status": 5})] + many)
 check(len(events("seerr.request.new")) == sources.MAX_PER_RUN, "25 fresh requests at once: at most 20 messages",
       f"{len(events('seerr.request.new'))}")
+
+# --- the states are those of the Seerr page (the audit of 22 Dec 2026, A1-04) ------------------------------------------------
+# A season of a series that goes on (its title is "partly available"), a new season of a complete series, a declined one
+# of a title being processed, a title deleted from the library: the messages said "completed", "available" or nothing.
+def moved(before: tuple[int, int], after: tuple[int, int]) -> list[tuple[str, str]]:
+    moved.number += 1
+    number = moved.number
+    requests = [request(number, number, *before, 0.2)]
+    sync(requests)
+    sync([request(number, number, *after, 0.2)])
+    return [(d["from"], d["to"]) for d in events("seerr.request.status")]
+
+
+moved.number = 9000
+check(moved((2, 3), (5, 4)) == [("approved", "available")], "the requested season of a longer series arrived")
+check(moved((2, 3), (2, 4)) == [("approved", "available")], "the same on a Seerr without the state completed")
+check(moved((1, 3), (3, 3)) == [("pending", "declined")], "a request declined while its title is being processed")
+check(moved((5, 5), (5, 7)) == [("available", "removed")], "the title was deleted from the library")
+sync([request(9100, 9100, 1, 5, 0.1)])
+check([d["status"] for d in events("seerr.request.new")] == ["pending"], "a new season of a complete series waits for an approval",
+      repr(events("seerr.request.new")))
+groups = {(status, media): stats.seerr_group(status, media) for status in range(1, 6) for media in range(1, 8)}
+check(all(sources.seerr_state(*key) == {"waiting": "pending"}.get(group, group) for key, group in groups.items()),
+      "every combination is told as the Seerr page groups it")
+
+# --- a sync that fails half-way (A1-06) ----------------------------------------------------------------------------------
+# The first page stored a new request, the second did not come: nobody told it and the next sync knew it already.
+crowd = [request(10_000 + n, 10_000 + n, 5, 5, 24 * 20) for n in range(150)]
+sync(crowd)
+late = request(20_000, 20_000, 1, 2, 0.1)
+sync([late, *crowd], last_page=0)
+check(events("seerr.request.new") == [], "the second page does not come: the sync fails, nothing is told yet")
+sync([late, *crowd])
+check([d["title"] for d in events("seerr.request.new")] == ["Film 20000"], "the next sync tells it, with its title",
+      repr(events("seerr.request.new")))
+sync([late, *crowd])
+check(sent == [], "and only once")
 
 print(f"\nDONE - failures: {failures}")
 sys.exit(1 if failures else 0)

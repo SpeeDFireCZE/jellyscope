@@ -2,13 +2,12 @@
 r"""Lidarr: the live state, the live downloads (the card "Stahuje se") and the provisional covers.
 
 Lidarr does not run here: the answers are put together by hand after Lidarr's API v1
-(tests/lidarr_responses/*.json). Guarded:
+(tests/lidarr_responses/*.json). How the queue is read and remembered is shared (arr/download_queue.py) and
+guarded by tests/test_download_queue.py. Here, of Lidarr's own:
 
 A) the client: the whole queue in one page with only the fields used, the refresh command, the cover;
-B) grouping: queue records into downloads, downloads into blocks by album; progress, tracks, state,
-   the order of blocks;
-C) liveness: the rhythm 5 s / 60 s, the command only while downloading, the cache, an unavailable
-   app, the live state (queue, missing, cutoff, the calendar, health);
+B) grouping: queue records into downloads, downloads into blocks by album; the tracks;
+C) the live state (queue, missing, cutoff, the calendar, health);
 D) the library and the covers of albums in the queue: a cover is stored and deleted once the album
    is in the library, an album in the library uses Jellyfin's cover.
 
@@ -157,7 +156,7 @@ print()
 print("--- B) grouping: downloads and blocks by album ---")
 progress = lidarr.progress
 records = queue["records"]
-b = progress.blocks(records)
+b = progress.QUEUE.blocks(records)
 by_title = {x["title"]: x for x in b}
 check([x["title"] for x in b] == ["Unknown.Artist-Mystery-FLAC-2020", "Nightingale Quartet - Blue Hour", "Nightingale Quartet - Silver Lining",
                                   "Paper Lanterns - Dawn Chorus", "Marlow - Lost Tapes", "Kryštof - Šípková Růžena", "Kryštof - Hvězdy"],
@@ -194,160 +193,31 @@ def record(**changes: Any) -> dict[str, Any]:
     return {**TEMPLATE, **changes}
 
 
-finished = {s: progress.blocks([record(status="completed", trackedDownloadState="importPending", trackedDownloadStatus=s, sizeleft=0)])[0]["state"]
-            for s in ("ok", "warning", "error", None)}
-check(finished == {"ok": "waiting_import", "warning": "stuck", "error": "stuck", None: "waiting_import"}
-      and progress.blocks([record(trackedDownloadStatus="warning")])[0]["state"] == "downloading",
-      f"finished with a warning or an error at the import is stuck, without them it waits ({finished})")
-other = {(s, t): progress.blocks([record(status=s, trackedDownloadState=t)])[0]["state"]
-         for s, t in (("delay", "downloading"), ("downloadClientUnavailable", "downloading"), ("completed", "importing"),
-                      ("completed", "failedPending"), ("failed", "failed"), ("divny", "x"))}
-check(list(other.values()) == ["postponed", "client_not_responding", "importing", "stuck", "failed", "divny"],
-      f"the other states; an unknown one as the app sent it ({list(other.values())})")
-for size, left in ((0, 0), (100, 500), (100, -5), (None, None), ("x", "y"), (float("inf"), float("-inf"))):
-    percent = progress.blocks([record(size=size, sizeleft=left)])[0]["percent"]
-    check(percent is None or 0 <= percent <= 100, f"size {size!r}, left {left!r}: the progress within bounds ({percent})")
 # Lidarr has ONE queue record per album per download: a discography of three albums is three records with the same
 # downloadId (and the same size of the whole release). They are three blocks (one per album, nothing to merge), and each
 # knows it is a part of a download of three albums - so the size shown is understood. The same album twice in one
 # download is merged into one download (a duplicate record).
-shared = progress.blocks([record(downloadId="D", albumId=a, album={"id": a, "title": f"Album {a}"}) for a in (71, 72, 73)]
-                         + [record(downloadId="E", albumId=74, album={"id": 74, "title": "Album 74"}),
-                            record(downloadId="E", albumId=74, album={"id": 74, "title": "Album 74"})])
+shared = progress.QUEUE.blocks([record(downloadId="D", albumId=a, album={"id": a, "title": f"Album {a}"}) for a in (71, 72, 73)]
+                               + [record(downloadId="E", albumId=74, album={"id": 74, "title": "Album 74"}),
+                                  record(downloadId="E", albumId=74, album={"id": 74, "title": "Album 74"})])
 by_id = {b["title_id"]: b for b in shared}
 check(len(shared) == 4 and [by_id[a]["download_albums"] for a in (71, 72, 73, 74)] == [3, 3, 3, 1],
       f"a download of three albums: three blocks, each says 3; a duplicate record of one album is merged, says 1 ({[b['download_albums'] for b in shared]})")
 check(by_id[74]["count"] == 1, "the duplicate record of one album in one download is one download, not two")
-check(progress.blocks([record(downloadId="")])[0]["download_albums"] == 1 and progress.blocks([record(downloadId="")] * 2)[0]["download_albums"] == 1,
+check(progress.QUEUE.blocks([record(downloadId="")])[0]["download_albums"] == 1 and progress.QUEUE.blocks([record(downloadId="")] * 2)[0]["download_albums"] == 1,
       "records without a downloadId share nothing")
-old = progress.blocks([{k: v for k, v in TEMPLATE.items() if k not in ("trackFileCount", "trackHasFileCount")}])[0]
+old = progress.QUEUE.blocks([{k: v for k, v in TEMPLATE.items() if k not in ("trackFileCount", "trackHasFileCount")}])[0]
 check((old["track_has_file_count"], old["track_file_count"]) == (None, None), "a record without the track counts (an older Lidarr): unknown, not zero")
-check([progress.seconds(x) for x in ("00:12:34", "1.02:03:04", "", None, "x", 5)] == [754, 93784, None, None, None, None],
-      "the time left in every shape")
-check(len(progress.blocks([record(downloadId="M", albumId=1), record(downloadId="M", albumId=2)])) == 2, "one download for two albums: two blocks")
+odd = progress.QUEUE.blocks([record(albumId=4, album="not-a-dict", artist=["x"])])[0]
+check((odd["title"], odd["title_id"]) == (TEMPLATE["title"], 4), f"a record of an odd shape is named by its release ({odd['title']})")
 
 print()
-print("--- C) liveness: rhythm, the command only while downloading, the cache; the live state ---")
-from jellyscope import cards_base  # noqa: E402
-
-clock = {"now": 1000.0}
-progress._now = lambda: clock["now"]
-live_queues: dict[str, Any] = {"queue": RECORDED, "command_fails": False, "down": False}
-
-
-def live_lidarr(request: httpx.Request) -> httpx.Response:
-    path = request.url.path.split("/api/v1/", 1)[-1]
-    requests.append((request.method, path, dict(request.url.params), None, request.headers.get("X-Api-Key", ""), request.url.host))
-    if live_queues["down"]:
-        raise httpx.ConnectError("Connection refused", request=request)
-    if request.method == "POST":
-        return httpx.Response(500, text="nejde") if live_queues["command_fails"] else httpx.Response(201, json={"id": 1})
-    return httpx.Response(200, json=live_queues["queue"])
-
-
-def move(seconds: float) -> None:
-    clock["now"] += seconds
-
-
-def commands() -> int:
-    return sum(r[0] == "POST" and r[1] == "command" for r in requests)
-
-
-def queue_reads() -> int:
-    return sum(r[0] == "GET" and r[1] == "queue" for r in requests)
-
-
-def read() -> dict[str, Any]:
-    return asyncio.run(lidarr.download_state())
-
-
-restore_client = substitute(lidarr, "LidarrClient", lidarr_client(live_lidarr))
-connect_lidarr()
-requests.clear()
-s1 = read()
-check(s1["available"] and s1["live"] and s1["refresh"] == 5 and commands() == 0 and len(s1["blocks"]) == 7 and s1["more_count"] == 0
-      and s1["error"] == "", f"the first read: something downloads, rhythm 5 s, no command is sent ({s1['refresh']}, {commands()})")
-move(5)
-read()
-# Since 23. 11. 2026 the command goes beside the read (a hung app must not cost two time limits): both in this read.
-check(commands() == 1 and queue_reads() == 2 and sorted(method for method, *_rest in requests[-2:]) == ["GET", "POST"],
-      "downloading: the next read sends the refresh command beside reading the queue")
-move(4.99)
-read()
-check(commands() == 2 and queue_reads() == 3, f"a request a hair under 5 s: the queue is read and the command goes with it ({commands()})")
-move(1)
-read()
-read()
-check(commands() == 2 and queue_reads() == 3, "within 4 s it reads from the cache and sends no command")
-move(5)
-import threading  # noqa: E402
-
-threads = [threading.Thread(target=lambda: cards_base.live(lidarr.download_state)) for _ in range(3)]
-for thread in threads:
-    thread.start()
-for thread in threads:
-    thread.join(10)
-check(commands() == 3 and queue_reads() == 4, f"three viewers' cards at once: one request and one command ({queue_reads()}, {commands()})")
-before_end = commands()
-live_queues["queue"] = {**RECORDED, "records": [], "totalRecords": 0}
-move(5)
-s = read()
-check(s["blocks"] == [] and not s["live"] and s["refresh"] == 60 and commands() == before_end + 1,
-      "a cancelled download disappears at the next refresh, rhythm a minute")
-move(60)
-read()
-check(commands() == before_end + 1, "after a calm (an empty queue) no command is sent")
-live_queues.update(queue=RECORDED, command_fails=True)
-move(60)
-read()
-move(5)
-s = read()
-check(s["available"] and len(s["blocks"]) == 7 and commands() == before_end + 2, f"an error of the command does not stop reading the queue ({commands()})")
-live_queues.update(command_fails=False, down=True)
-move(5)
-s = read()
-# Since 23. 11. 2026 the first error during a download is retried at the fast rhythm: a single answer slower than the
-# short limit must not stop the live card for a minute. A second error in a row is calm.
-check(not s["available"] and s["refresh"] == progress.FAST_REFRESH,
-      f"the first error during a download: one more try at the fast rhythm ({s['refresh']})")
-move(progress.FAST_REFRESH)
-s = read()
-attempts = commands()
-move(60)
-read()
-check(not s["available"] and s["refresh"] == 60 and s["blocks"] == [] and "Connection refused" in s["error"] and KEY not in s["error"]
-      and commands() == attempts, f"the app does not answer: unavailable, a minute's rhythm, an error without the key ({s['error']})")
-live_queues["down"] = False
-db.set_setting("arr_lidarr_url", "http://jinde.test")
-db.forget_settings()
-read()
-check(requests[-1][5] == "jinde.test", f"a change of the address in Settings: it reads from the new one at once ({requests[-1][5]})")
-db.set_setting("arr_lidarr_url", "http://lidarr.test")
-db.forget_settings()
-many = [record(downloadId=str(i), albumId=100 + i, album={"id": 100 + i, "title": f"Album {i:02d}"}) for i in range(70)]
-live_queues["queue"] = {"records": many, "totalRecords": 250}
-move(10)
-s = read()
-check(len(s["blocks"]) == 60 and s["more_count"] == 10 and s["incomplete"], f"at most 60 blocks, the rest as a count ({len(s['blocks'])}, {s['more_count']})")
-live_queues["queue"] = {"records": [record(albumId=4, album="not-a-dict", artist=["x"], size="big")], "totalRecords": 1}
-move(10)
-s = read()
-check(s["available"] and s["blocks"][0]["percent"] is None, "a record of an odd shape does not bring the page down")
-live_queues["queue"] = {"records": 5, "totalRecords": "x"}
-move(10)
-s = read()
-check(s["available"] and s["blocks"] == [], "a queue of an unexpected shape is an empty queue, not an exception")
-live_queues["queue"] = RECORDED
-move(10)
-read()
-check(progress.in_queue(31) and progress.in_queue(22) and not progress.in_queue(999), "the albums of the queue read last are known")
-restore_client()
-
+print("--- C) the live state ---")
 # The live state: the queue with a problem, missing, cutoff, the calendar, health.
 live_requests: list[str] = []
 live_instead: dict[str, httpx.Response] = {}
 restore_client = substitute(lidarr, "LidarrClient", lidarr_client(lidarr_handler(live_requests, live_instead)))
-lidarr.live.CACHE.clear()
+connect_lidarr()
 state = asyncio.run(lidarr.live_state())
 # Missing and cutoff come from the sync since 23. 11. 2026 (none ran here): not part of the live state.
 check(state["available"] and state["error"] == "" and state["queue"]["count"] == 3 and state["missing"] is None and state["cutoff"] is None,
@@ -460,15 +330,14 @@ def db_exec(sql: str, params: tuple = ()) -> None:
 
 
 substitute(lidarr, "LidarrClient", lidarr_client(with_covers))
-move(10)
-progress._memory = None
 now = db.utcnow()
 # Dawn Chorus (31) is not in the library, Hvezdy (11) is, Silver Lining (21) is too but has no cover in Jellyfin.
 for album_id, name, jellyfin_id in ((31, "Dawn Chorus", ""), (11, "Hvězdy", "alb-hvezdy"), (21, "Silver Lining", "alb-silver")):
     db_exec("INSERT INTO lidarr_title (title_id, name, jellyfin_id) VALUES (?, ?, ?)", (album_id, name, jellyfin_id))
 for jellyfin_id, tag in (("alb-hvezdy", "otisk-obalu"), ("alb-silver", "")):
     db_exec("INSERT INTO music_album (id, name, cover_tag, missing, synced_at) VALUES (?, ?, ?, 0, ?)", (jellyfin_id, jellyfin_id, tag, now))
-read()
+asyncio.run(lidarr.download_state())
+check(progress.in_queue(31) and progress.in_queue(22) and not progress.in_queue(999), "the albums of the queue read last are known")
 # The cards pair an album with the library through stats.lidarr_library (one query for all of them).
 check(stats.lidarr_library([11, 21, 31, 999]) == {11: {"album_id": "alb-hvezdy", "cover_tag": "otisk-obalu", "artist_id": ""},
                                                    21: {"album_id": "alb-silver", "cover_tag": "", "artist_id": ""}},
@@ -506,7 +375,8 @@ check(asyncio.run(posters.provisional_poster(31)) is None, "and the album no lon
 images.save_title("movie", "31", JPEG)
 db_exec("UPDATE lidarr_title SET jellyfin_id = 'alb-dawn' WHERE title_id = 41 OR title_id = 12")
 check(posters.clean_up_posters() == 0 and ("movie", "31") in images.titles_on_disk(), "a movie's cover with the same number is never touched")
-images.forget_titles()
+for poster in images.titles_on_disk():
+    images.forget_title(*poster)
 check(images.titles_on_disk() == [], "the provisional covers can all be forgotten")
 
 # Deleting the downloaded data forgets that app's provisional covers (and only its kind): once the app is
@@ -514,10 +384,11 @@ check(images.titles_on_disk() == [], "the provisional covers can all be forgotte
 images.save_title("album", "31", JPEG)
 images.save_title("album", "41", JPEG)
 images.save_title("movie", "31", JPEG)
-lidarr.delete_data()
+asyncio.run(lidarr.delete_downloaded_data())
 check(images.titles_on_disk() == [("movie", "31")],
       f"deleting the downloaded data deletes the album covers and leaves a movie's with the same number ({images.titles_on_disk()})")
-images.forget_titles()
+for poster in images.titles_on_disk():
+    images.forget_title(*poster)
 
 lidarr.save_settings(False, "http://lidarr.test", KEY)
 db.forget_settings()
@@ -532,50 +403,12 @@ except ValueError as error:
 print()
 print("--- the quality and indexer of a download (19 Dec 2026) ---")
 from jellyscope import cards_lidarr  # noqa: E402
-from jellyscope.arr.lidarr import sync as lidarr_sync  # noqa: E402
 
-web = {"quality": {"id": 3, "name": "FLAC"}, "revision": {"version": 1}}
-other = {"quality": {"id": 7, "name": "MP3-320"}, "revision": {"version": 1}}
-one = progress.blocks([record(downloadId="A", indexer="TorrentLeech", quality=web)])[0]
-check((one["quality"], one["indexer"], one["languages"]) == ("FLAC", "TorrentLeech", []),
-      f"a download: its quality, indexer ({one.get('quality')}, {one.get('indexer')}, {one.get('languages')})")
-bare = progress.blocks([record(downloadId="", indexer=None, languages=None, quality=None)])[0]
-check((bare["quality"], bare["languages"], bare["indexer"]) == ("", [], ""), "a record without any of it: empty")
-numbers = {"item_id", "title_id", "resolution", "artist_id", "author_id", "size_bytes", "cf_score"}
-columns = {c: None if c in numbers else "" for c in lidarr_sync.COLUMNS}
-lidarr_sync._write([{**columns, "arr_id": 777001, "event_type": "grabbed", "happened_at": "2026-12-19 08:00:00",
-                    "title": "x", "indexer": "NZBgeek", "download_id": "DL-HISTORY"}])
-filled = progress._fill_indexers([record(downloadId="DL-HISTORY", indexer=None), record(downloadId="", indexer=None),
-                                  record(downloadId="DL-OTHER", indexer="Own")])
-check([r.get("indexer") for r in filled] == ["NZBgeek", None, "Own"],
-      f"an indexer missing in the queue is found in the history by the download's id ({[r.get('indexer') for r in filled]})")
+one = progress.QUEUE.blocks([record(downloadId="A", indexer="TorrentLeech", quality={"quality": {"id": 3, "name": "FLAC"}, "revision": {"version": 1}})])[0]
 card_blocks = cards_lidarr.downloading({"available": True, "error": "", "blocks": [one], "more_count": 0, "incomplete": False,
                                        "refresh": 5}, True)["blocks"]
 check(card_blocks and card_blocks[0]["release"] == ["FLAC", "from TorrentLeech"],
       f"the card's line under the progress ({card_blocks[0].get('release') if card_blocks else None})")
-
-# Review fixes (19 Dec 2026): the newest grab wins, the queue's read really looks the indexer up, a block of two
-# different downloads says neither.
-lidarr_sync._write([{**columns, "arr_id": 777101, "event_type": "grabbed", "happened_at": "2026-12-19 09:00:00",
-                    "title": "x", "indexer": "Newer", "download_id": "DL-TWICE"},
-                   {**columns, "arr_id": 777102, "event_type": "grabbed", "happened_at": "2026-12-01 09:00:00",
-                    "title": "x", "indexer": "Older", "download_id": "DL-TWICE"}])
-check(progress._fill_indexers([record(downloadId="DL-TWICE", indexer=None)])[0]["indexer"] == "Newer",
-      "one download id grabbed twice: the newest grab's indexer")
-two = progress.blocks([record(downloadId="A", indexer="TorrentLeech", quality=web),
-                       record(downloadId="B", indexer="NZBgeek", quality=other)])[0]
-check(two["quality"] == "" and two["indexer"] == "" and sorted(d["indexer"] for d in two["downloads"]) == ["NZBgeek", "TorrentLeech"],
-      "two downloads of different quality and indexer: the block says neither, each download its own")
-
-saved_records = RECORDED["records"]
-RECORDED["records"] = [dict(r, indexer=None, downloadId="DL-LOAD") for r in saved_records]
-lidarr_sync._write([{**columns, "arr_id": 777201, "event_type": "grabbed", "happened_at": "2026-12-19 09:00:00",
-                    "title": "x", "indexer": "LoadIndexer", "download_id": "DL-LOAD"}])
-progress._memory = None
-check(any(block["indexer"] == "LoadIndexer" for block in read()["blocks"]),
-      "the queue's read looks up an indexer the queue does not name")
-RECORDED["records"] = saved_records
-progress._memory = None
 
 print()
 print(f"DONE - failures: {failures}")

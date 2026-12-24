@@ -67,8 +67,6 @@ COUNTS_ALL = {
     "db.py": "managing the tables (the bin of the forgotten)",
     "demodata.py": "the demo data",
     "importers/": "importing and fixing imported history",
-    "music/sync.py": "imported history without a kind with a track is marked as listening",
-    "books/sync.py": "imported history without a kind with a book is marked as listening / reading",
     "purge.py": "clearing out the history and forgetting a viewer concern everything",
     "access.py": "the order of devices for anonymising",
     "scanner/": "merging and archiving the library's items",
@@ -85,6 +83,7 @@ COUNTS_ALL = {
     "stats/seerr.py": "watching a requested title from the library",
     "stats/year.py:year_subject": "whose Year in review it is: the viewer's name from the last play, nothing counted",
     "stats/year.py:_viewer_names": "the names in the server's Year in review: a viewer's name from the last play, nothing counted",
+    "web/settings/common.py:_tidy_counts": "Data tidy-up: how many plays of any kind there are tells whether to count anew",
     "tasks.py:_dump_own": "the own PostgreSQL backup moves every table's id sequence past its rows (audit 14 Dec 2026)",
 }
 
@@ -140,7 +139,7 @@ check(all(exception_for(m) is None and not any(r in z for r in DECISIONS) for m,
 
 print()
 print("--- B) the watching statistics: the same with listening and without it ---")
-from jellyscope import db, demodata, insights, langstats, stats  # noqa: E402
+from jellyscope import db, demodata, formatting, insights, langstats, stats  # noqa: E402
 
 db.init_db()
 demodata.seed()
@@ -156,7 +155,7 @@ LIBRARIES = [r["id"] for r in db.query_all("SELECT id FROM libraries ORDER BY id
 def results() -> dict[str, Any]:
     colours = langstats.colour_map()
     v: dict[str, Any] = {"prvni_zaznam": stats.first_record(), "coverage": langstats.coverage(), "barvy": colours,
-                         "imported_plays": langstats.imported_plays()}
+                         "imported_plays": langstats.imported_plays(36500)}
     # The whole history as the pages make it of days=0 (web/periods.py). A bare 0 is the default 30 days
     # (stats.periods._as_period), so the keys "(0)" used to repeat "(30)" (the review of 20. 12. 2026).
     for label, days in (("1", 1), ("7", 7), ("30", 30), ("365", 365), ("whole", stats.whole_history_period())):
@@ -167,7 +166,6 @@ def results() -> dict[str, Any]:
             v[f"top_items({label},{kind})"] = stats.top_items(days, limit=50, kind=kind)
         for user in USERS:
             v[f"user_detail({user},{label})"] = stats.user_detail(user, days)
-            v[f"user_genres({user},{label})"] = stats.user_genres(user, days)
         for library in LIBRARIES:
             v[f"library_activity({library},{label})"] = stats.library_activity(library, days)
         for name in ("transcode_speeds", "transcode_offenders", "transcode_reasons", "upgrade_candidates",
@@ -213,12 +211,16 @@ def rounded(value: Any) -> Any:
 @contextmanager
 def stopped_clock() -> Iterator[None]:
     """The clocks of the periods and of the insights stopped at StoppedClock.moment - for the statistics and the pages
-    alike: the Overview's arrows and the Comparison read the previous window too (the review of 20. 12. 2026)."""
-    stats.periods.datetime = stats.overview_page.datetime = insights.datetime = StoppedClock
+    alike: the Overview's arrows and the Comparison read the previous window too (the review of 20. 12. 2026), and
+    "5 min ago" on the viewers' page is six on a busy machine (the audit of 22. 12. 2026)."""
+    clocks = (stats.periods, insights, formatting)
+    for module in clocks:
+        module.datetime = StoppedClock
     try:
         yield
     finally:
-        stats.periods.datetime = stats.overview_page.datetime = insights.datetime = datetime
+        for module in clocks:
+            module.datetime = datetime
 
 
 with stopped_clock():

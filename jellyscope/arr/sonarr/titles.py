@@ -31,7 +31,7 @@ from typing import Any
 
 from ... import db
 from ...jellyfin import QUICK_TIMEOUT, JellyfinClient, JellyfinError, id_without_dashes, digits_only
-from ...services import utc_time, integer
+from ...services import integer, numbers_below_zero, utc_time
 from .client import NAME, SETTINGS_PREFIX, SonarrClient, SonarrError
 
 log = logging.getLogger("jellyscope.arr")
@@ -121,11 +121,22 @@ def title_rows(records: Any) -> list[dict[str, Any]]:
 
 
 def _store(rows: list[dict[str, Any]]) -> None:
-    """Upsert the series. A series Sonarr no longer has stays in the table - the history still points at it."""
+    """Upsert the series. A series Sonarr no longer has stays in the table - the history still points at it.
+
+    Another series under a known number (another `tvdb_id`): Sonarr was installed anew, or restored from
+    its older backup, and counts from a smaller number again. The old series gets a number below zero and takes along
+    the history from before the series came to Sonarr - its rows would otherwise lead to the new one.
+    """
     now = db.utcnow()
+    stored = {r["title_id"]: r["tvdb_id"] for r in db.query_all(
+        "SELECT title_id, tvdb_id FROM sonarr_title WHERE tvdb_id <> ''")}
+    others = {r["title_id"]: r["added_at"] for r in rows
+              if r["tvdb_id"] and r["added_at"] and stored.get(r["title_id"], r["tvdb_id"]) != r["tvdb_id"]}
     with db.connect() as conn:
+        for number, old in numbers_below_zero(conn, "sonarr_title", "title_id", list(others)):
+            conn.execute("UPDATE sonarr_title SET title_id = ? WHERE title_id = ?", (number, old))
+            conn.execute("UPDATE sonarr_event SET title_id = ? WHERE title_id = ? AND happened_at < ?", (number, old, others[old]))
         conn.executemany(UPSERT, [tuple({**r, "synced_at": now}[s] for s in COLUMNS) for r in rows])
-        conn.commit()
 
 
 async def _jellyfin_series() -> dict[str, dict[str, str]] | None:
@@ -177,7 +188,6 @@ def _pair_series(by: dict[str, dict[str, str]]) -> int:
     if changes:
         with db.connect() as conn:
             conn.executemany("UPDATE sonarr_title SET jellyfin_id = ? WHERE title_id = ?", changes)
-            conn.commit()
     return paired
 
 
@@ -195,8 +205,7 @@ async def _fetch_list(client: SonarrClient) -> int | None:
     rows = await asyncio.to_thread(title_rows, records)
     del records
     await asyncio.to_thread(_store, rows)
-    db.set_setting(MARK_KEY, db.utcnow())
-    db.set_setting(MARK_KEY + "_version", LIST_VERSION)
+    await asyncio.to_thread(db.set_settings, {MARK_KEY: db.utcnow(), MARK_KEY + "_version": LIST_VERSION})
     return len(rows)
 
 
@@ -220,8 +229,6 @@ async def sync_titles(client: SonarrClient, seen: Iterable[Any] = ()) -> int:
 
 def delete_titles() -> None:
     """Delete Sonarr's stored series (together with the downloaded history)."""
+    db.set_settings({MARK_KEY: "", MARK_KEY + "_version": ""})
     with db.connect() as conn:
         conn.execute("DELETE FROM sonarr_title")
-        conn.commit()
-    db.set_setting(MARK_KEY, "")
-    db.set_setting(MARK_KEY + "_version", "")

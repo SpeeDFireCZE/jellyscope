@@ -64,7 +64,9 @@ hook_id = int(first.get("id") or 0)
 check(store.get_webhook(hook_id) is not None and store.get_webhook(hook_id)["token"] == "s3cret-token"
       and store.get_webhook(hook_id)["url"] == "https://flow.example/webhook/abc", "the delivery reads it whole")
 
-for url in ("ftp://flow.example/x", "javascript:alert(1)", "", "https://", "https://flow.example/" + "a" * 2030):
+for url in ("ftp://flow.example/x", "javascript:alert(1)", "", "https://", "https://flow.example/" + "a" * 2030,
+            # What could never be sent to: the Try button then said "ExceptionGroup: unhandled errors in a TaskGroup".
+            "http://127.0.0.1:99999/", "http://flow.example:port/", "http://flow example/x", "https://flow.example/a b", "flow.example/x"):
     check(store.save_webhook(None, "Other", url, "", ["playback.started"], True) != "",
           "a wrong address is refused", repr(url[:40]))
 check(store.save_webhook(None, "x" * 101, "https://a.example/", "", [], True) != "", "a name over 100 characters is refused")

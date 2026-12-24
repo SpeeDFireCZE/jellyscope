@@ -1,7 +1,4 @@
-{# The card "Conversion speed" of the Insights page.
-
-   Included by the Insights page (video/insights.html) and by dashboards (cards.py,
-   key `insight_speed`) - one template, so the two places do not drift apart.
+{# The card "Conversion speed" of the Insights page (video/insights.html; cards.py, key `insight_speed`).
    Expects `speed (insights.transcode_speeds)`. #}
 {% from "_macros.html" import tile, link with context %}
 <div class="card" id="transcode-speed">
@@ -12,7 +9,7 @@
     {% if speed.playbacks %}
     <div class="kpi-row">
         {{ tile(_("Average"), speed.average ~ " fps",
-                note=speed.playbacks | number ~ " " ~ _("playbacks with the picture converted")) }}
+                note=_n("{n} playbacks with the picture converted", speed.playbacks)) }}
         {# The note under the number is the title it is about - with a link to its
            detail. The {% set %} block hands the macro tile ready HTML (a link only where
            the account may go, and only for a title the library knows). #}

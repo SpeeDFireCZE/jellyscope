@@ -1,9 +1,8 @@
 # -*- coding: utf-8 -*-
 r"""Restoring a backup after the conversion to English names: either names land alone and convert.
 
-Before any restore every table Jellyscope has had - today's names, the old ones of the map, the bin
-and the older shared *Arr tables - is dropped, so the restored content is the only one in the
-database; the restart after a restore converts it. Here the old backup is the one the conversion
+Before any restore every table Jellyscope has had - today's names, the old ones of the map and the bin -
+is dropped, so the restored content is the only one in the database; the restart after a restore converts it. Here the old backup is the one the conversion
 made before it renamed (on PostgreSQL an own export from the catalog with the header 1.8.x knows).
 
 Run:
@@ -119,7 +118,7 @@ else:
 print()
 print("--- the tables dropped before a restore ---")
 names = tasks._jellyscope_tables()
-check({"new_tab", "stara_tab", db.PLAYBACK_BIN, "arr_event", "arr_titul", "api_pouziti"} <= names
+check({"new_tab", "stara_tab", db.PLAYBACK_BIN} <= names
       and set(db.TABLES) <= names, "every name Jellyscope has had, and only those")
 
 if db.database_config().is_postgres:

@@ -432,7 +432,7 @@ slipped_shapes = {(stats, "music_analysis"): {"rows": [{}], "since": "", "until"
                   (stats, "books_works"): [{}],
                   (langstats, "watched_languages"): {"rows": [{}]}, (langstats, "subtitle_usage"): {"rows": []},
                   (stats, "disks_overview"): {"disks": [{}]},
-                  (stats, "seerr_latest"): [{}], (seerr, "is_connected"): True}
+                  (stats, "seerr_requests"): [{}], (seerr, "is_connected"): True}
 original.update({key: getattr(*key) for key in slipped_shapes})
 for (module, name), answer in slipped_shapes.items():
     setattr(module, name, lambda *a, _answer=answer, **k: _answer)    # (is_connected: a function that says True)

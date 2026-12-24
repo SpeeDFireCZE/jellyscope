@@ -13,7 +13,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, Form, Request
 from fastapi.responses import RedirectResponse
 
-from .. import scanner
+from .. import i18n, scanner
 from .base import CAPACITY_UNITS, _flash, log, require_admin
 
 router = APIRouter()
@@ -24,9 +24,13 @@ MAX_UNITS = 10 ** 6
 
 
 def _capacity(number: str, unit: str) -> int:
-    """The capacity from the form in bytes. 0 = empty, not a number or nonsense."""
+    """The capacity from the form in bytes. 0 = empty, not a number or nonsense. A unit typed behind the number holds."""
+    text = "".join(str(number or "").split()).upper().replace(",", ".")
+    for name in CAPACITY_UNITS:
+        if text.endswith(name):
+            text, unit = text.removesuffix(name), name
     try:
-        value = float(str(number or "").replace(",", ".").replace(" ", "").strip())
+        value = float(text)
     except ValueError:
         return 0
     if not 0 < value <= MAX_UNITS:
@@ -41,6 +45,22 @@ def _rounding(number: int, unit: str) -> int:
     shown digit either way. Saving the window unchanged must not change the capacity (see _kept in scanner/disk_settings.py).
     """
     return max(CAPACITY_UNITS.get(unit, CAPACITY_UNITS["GB"]) // 20000, int(number) // 100000)
+
+
+# {account id: a virtual disk's form that was refused, as it was typed, with the reason}.
+_REFUSED: dict[int, dict[str, Any]] = {}
+
+
+def _refuse(account: dict[str, Any], error: str, values: dict[str, Any], **typed: Any) -> RedirectResponse:
+    """The page opens the form's window again with what was typed: a wrong path used to take the name and the other
+    paths with it."""
+    _REFUSED[int(account["id"])] = {**typed, "problem": i18n.translate_with(error, None, **values)}
+    return RedirectResponse(BACK, status_code=303)
+
+
+def refused_form(account: dict[str, Any]) -> dict[str, Any] | None:
+    """The refused form for the page that is opened now - once (web/library.py, _card_disks.html)."""
+    return _REFUSED.pop(int(account["id"]), None)
 
 
 def _back_after_change() -> RedirectResponse:
@@ -78,10 +98,10 @@ def disks_virtual_add(request: Request, name: str = Form(""), path: list[str] = 
                       capacity: str = Form(""), unit: str = Form("GB"),
                       account: dict[str, Any] = Depends(require_admin)):
     """Adds a virtual disk: the files under the path belong to it, not to the physical disk."""
-    error, values = scanner.add_virtual(name, path, _capacity(capacity, unit))
+    number = _capacity(capacity, unit)
+    error, values = scanner.add_virtual(name, path, number)
     if error:
-        _flash(request, error, "error", **values)
-        return RedirectResponse(BACK, status_code=303)
+        return _refuse(account, error, values, id="", name=name, paths=path, total=number)
     _flash(request, "Virtual disk “{name}” added.", "success", name=name.strip()[:60])
     return _back_after_change()
 
@@ -128,7 +148,9 @@ def disks_virtual_edit(request: Request, id: str = Form(""), name: str = Form(""
     number = _capacity(capacity, unit)
     error, values = scanner.edit_virtual(id, name, path, number, _rounding(number, unit))
     if error:
-        _flash(request, error, "error", **values)
-        return RedirectResponse(BACK, status_code=303)
+        if all(disk["id"] != id for disk in scanner.virtual_disks()):
+            _flash(request, error, "error")         # deleted in another tab: there is no window of it to open again
+            return RedirectResponse(BACK, status_code=303)
+        return _refuse(account, error, values, id=id, name=name, paths=path, total=number)
     _flash(request, "Virtual disk “{name}” saved.", "success", name=name.strip()[:60])
     return _back_after_change()

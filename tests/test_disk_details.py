@@ -47,7 +47,6 @@ os.environ["JELLYFIN_API_KEY"] = "test-key"
 
 from fastapi.testclient import TestClient  # noqa: E402
 
-from _package import substitute  # noqa: E402
 from jellyscope import accounts, db, formatting, scanner, stats, web  # noqa: E402
 
 failures = 0
@@ -107,7 +106,7 @@ def clean_state() -> None:
         conn.execute("DELETE FROM library_snapshot")
         conn.commit()
     for key in (scanner.FOLDERS_KEY, scanner.FOLDERS_TIME_KEY, scanner.DISK_CAPACITY_KEY, scanner.SAME_KEY,
-                scanner.DIFFERENT_KEY, scanner.VIRTUAL_KEY, scanner.free_space.JF_FREE_KEY):
+                scanner.DIFFERENT_KEY, scanner.VIRTUAL_KEY):
         put_setting(key, "")
     put_setting(scanner.CONVERTED_KEY, "1")
     put_setting(scanner.CAPACITY_KEY, "0")
@@ -186,7 +185,7 @@ growth = stats.library_growth(90)
 expected = int((TB - 80 * GB) / (2 * GB))                                  # from the library's growth: 20 GB in 10 days
 check(growth.get("days_left") == expected,
       f"10.x: the forecast from the library's growth as before ({growth.get('days_left')}, expected {expected})")
-single = stats.disks_overview(90, stats.library_growth)["disks"][0]
+single = stats.disks_overview(90)["disks"][0]
 check(single["days_left"] == growth.get("days_left"), f"and the card shows the same ({single['days_left']})")
 
 
@@ -363,7 +362,7 @@ check(db.get_int_setting(scanner.CAPACITY_KEY, 0, 10 ** 18, 0) == 0,
 
 clean_state()
 jellyfin(Filmy=MOVIES, Serialy=SERIES)
-original_json = scanner.disks._json
+original_json = db.get_json
 
 
 def slow_json(key: str, default: Any) -> Any:
@@ -373,14 +372,14 @@ def slow_json(key: str, default: Any) -> Any:
     return value
 
 
-restore = substitute(scanner, "_json", slow_json)
+db.get_json = slow_json                  # type: ignore[assignment]
 threads = [threading.Thread(target=scanner.add_virtual, args=(disk_name, path, TB))
            for disk_name, path in (("A", "/media/filmy/a"), ("B", "/media/serialy/b"))]
 for thread in threads:
     thread.start()
 for thread in threads:
     thread.join()
-restore()
+db.get_json = original_json              # type: ignore[assignment]
 db.forget_settings()
 check(sorted(v["name"] for v in scanner.virtual_disks()) == ["A", "B"],
       f"two virtual disks added concurrently are both saved ({[v['name'] for v in scanner.virtual_disks()]})")

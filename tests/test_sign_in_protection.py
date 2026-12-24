@@ -283,23 +283,8 @@ for odd in (5, True, {"Name": "x"}):
         outcome = type(error).__name__
     check(outcome == "unknown", f"/Users answering {odd!r}: nothing known, no error ({outcome})")
 
-# At the edge nothing goes to Jellyfin; the answer still takes the time of a checked password (the hash), or its
-# speed would tell that the name exists in Jellyfin.
-hashed: list[bool] = []
-real_refusal = login._refused_without_asking
-
-
-async def counted_refusal(password: str) -> None:
-    hashed.append(True)
-    return await real_refusal(password)
-
-
-login._refused_without_asking = counted_refusal
-AT_THE_EDGE.add("Edgy")
-attempt("Edgy", "whatever")
-AT_THE_EDGE.clear()
-login._refused_without_asking = real_refusal
-check(hashed == [True], f"the refusal at the edge takes as long as a checked password ({hashed})")
+# That a refusal at the edge takes as long as any other (its speed would tell that the name exists in Jellyfin) is
+# watched by tests/test_sign_in_answers.py.
 
 print("--- B) the store of held secrets ---")
 key_handle = base.hold_secret("an-admins-fresh-key", 600, kind="key")

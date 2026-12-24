@@ -53,31 +53,31 @@ db.init_db()
 
 # Neither the tools nor the server are here - we slip in what is to be "found".
 original_dumps = tasks.available_pg_dumps
-original_server = tasks._server_major
+original_server = tasks.server_version
 
 
 def arrange(found: list[tuple[int, str]], server: int) -> None:
     tasks.available_pg_dumps = lambda path="": list(found)   # type: ignore[assignment]
-    tasks._server_major = lambda config: server             # type: ignore[assignment]
+    tasks.server_version = lambda: server             # type: ignore[assignment]
 
 
-print("--- the newest one that is enough for the server is chosen ---")
+print("--- the closest one that is enough for the server is chosen ---")
 arrange([(17, "/usr/lib/postgresql/17/bin/pg_dump"),
          (15, "/usr/lib/postgresql/15/bin/pg_dump"),
          (12, "/usr/bin/pg_dump")], server=15)
-chosen = tasks._choose_pg_dump(None)
-check(chosen.endswith("/17/bin/pg_dump"),
-      f"a newer client manages the server 15 ({chosen})")
+chosen = tasks._choose_pg_dump()
+check(chosen.endswith("/15/bin/pg_dump"),
+      f"not the 17: its dump has settings a server 15 does not know ({chosen})")
 
 arrange([(15, "/usr/lib/postgresql/15/bin/pg_dump"),
          (12, "/usr/bin/pg_dump")], server=15)
-check(tasks._choose_pg_dump(None).endswith("/15/bin/pg_dump"),
+check(tasks._choose_pg_dump().endswith("/15/bin/pg_dump"),
       "the same version of course too")
 
 # This is the core of the matter: PATH has an old client, but a newer one lies next to it.
 arrange([(17, "/usr/lib/postgresql/17/bin/pg_dump"),
          (12, "/usr/bin/pg_dump")], server=17)
-check(tasks._choose_pg_dump(None).endswith("/17/bin/pg_dump"),
+check(tasks._choose_pg_dump().endswith("/17/bin/pg_dump"),
       "PATH has an old client, but the right one lies next to it")
 
 
@@ -85,7 +85,7 @@ print()
 print("--- when none is enough, it advises what to install ---")
 arrange([(12, "/usr/bin/pg_dump")], server=17)
 try:
-    tasks._choose_pg_dump(None)
+    tasks._choose_pg_dump()
     check(False, "it should have ended with an error")
 except RuntimeError as exc:
     message = str(exc)
@@ -104,7 +104,7 @@ print()
 print("--- without a single tool ---")
 arrange([], server=17)
 try:
-    tasks._choose_pg_dump(None)
+    tasks._choose_pg_dump()
     check(False, "it should have ended with an error")
 except RuntimeError as exc:
     check("could not be found" in str(exc), f"it is said in English for the log ({exc})")
@@ -117,11 +117,11 @@ print("--- an unknown server version does not block the backup ---")
 # it is better to try with the newest available one than to refuse to back up.
 arrange([(15, "/usr/lib/postgresql/15/bin/pg_dump"),
          (12, "/usr/bin/pg_dump")], server=0)
-check(tasks._choose_pg_dump(None).endswith("/15/bin/pg_dump"),
+check(tasks._choose_pg_dump().endswith("/15/bin/pg_dump"),
       "simply the newest one is taken")
 
 tasks.available_pg_dumps = original_dumps
-tasks._server_major = original_server
+tasks.server_version = original_server
 
 
 print()
@@ -155,10 +155,10 @@ from jellyscope import demodata  # noqa: E402
 
 demodata.seed()
 destination = Path(_tmp) / "vlastni.sql"
-size = tasks._dump_own(destination)
+tasks._dump_own(destination)
 text = destination.read_text(encoding="utf-8")
 
-check(size > 0 and destination.exists(), f"the file was made ({size} B)")
+check(len(text) > 0, f"the file was made ({len(text)} characters)")
 check("CREATE TABLE" in text, "it contains the schema")
 check(text.count("INSERT INTO") > 100, f"and the data ({text.count('INSERT INTO')} INSERTs)")
 check(text.startswith("-- Jellyscope backup (own export)"), "and a header that makes clear what it is")
@@ -222,12 +222,14 @@ class _Config:
 
 _subprocess.run = _fake_run                             # type: ignore[assignment]
 tasks.available_pg_dumps = lambda path="": [(17, "/usr/lib/postgresql/17/bin/pg_dump")]
-tasks._server_major = lambda config: 17                # type: ignore[assignment]
+tasks.server_version = lambda: 17                # type: ignore[assignment]
+original_dumped, tasks._dumped = tasks._dumped, lambda: ["-t", '"public"."playback"']
 pg_destination = Path(_tmp) / "pgdump.sql"
-pg_size = tasks._dump_postgres(_Config(), pg_destination)
+tasks._dump_postgres(_Config(), pg_destination)
+tasks._dumped = original_dumped
 _subprocess.run = _original_run                         # type: ignore[assignment]
 tasks.available_pg_dumps = original_dumps
-tasks._server_major = original_server
+tasks.server_version = original_server
 
 command = captured["command"]
 check("-f" in command and command[command.index("-f") + 1] == str(pg_destination),
@@ -237,7 +239,6 @@ check(captured["kwargs"].get("stdout") is _subprocess.PIPE,
 check(captured["kwargs"]["env"].get("PGPASSWORD") == "tajne",
       "the password goes through an environment variable, not on the command line")
 check("tajne" not in " ".join(command), "and it is not in the process's arguments")
-check(pg_size > 0, f"the size is returned ({pg_size} B)")
 
 
 print()
@@ -281,9 +282,12 @@ try:
     whole_file = Path(_tmp) / "jellyscope-20260101-000009.sql"
     whole_file.write_text(WHOLE_DUMP, encoding="utf-8")
     psql_calls.clear()
+    original_psql = tasks._psql
+    tasks._psql = lambda command, source, environment: (psql_calls.append(list(command)), (0, ""))[1]  # type: ignore[assignment]
     tasks._restore_postgres(_Config(), whole_file)
-    check(len(psql_calls) == 1 and "--single-transaction" in psql_calls[0],
+    check(len(psql_calls) == 1 and "--single-transaction" in psql_calls[0] and "ON_ERROR_STOP=1" in psql_calls[0],
           "a whole pg_dump still goes to psql, in one transaction")
+    tasks._psql = original_psql                         # type: ignore[assignment]
 finally:
     _subprocess.run = _original_run                     # type: ignore[assignment]
     tasks._find_psql, tasks._jellyscope_drops = original_find_psql, original_drops

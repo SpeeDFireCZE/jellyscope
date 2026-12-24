@@ -117,35 +117,22 @@ def piece(html: str, wrapper_id: str) -> str:
 
 
 print("--- (a) the registry ---")
-overview_keys = getattr(cards, "OVERVIEW", None)
-check(bool(overview_keys) and all(k in cards.BY_KEY for k in overview_keys), f"cards.OVERVIEW has valid keys ({overview_keys})")
-checker = getattr(cards, "check_card", None)
-try:
-    checker("neexistuje") if checker else None
-    check(False, "check_card('neexistuje') throws a KeyError")
-except KeyError:
-    check(True, "check_card('neexistuje') throws a KeyError")
-# A card from the registry that is not on the Overview (the map): in dashboard.html the route
-# would not compute it and it would be quietly missing for everybody - so an error too, not silence.
-try:
-    checker("map") if checker else None
-    check(False, "check_card('map') throws a KeyError (it is in the registry, not on the Overview)")
-except KeyError:
-    check(True, "check_card('map') throws a KeyError (it is in the registry, not on the Overview)")
-check(checker is not None and checker("summary") == "", "check_card('summary') passes")
-# A page with its own cards (*Arr, Seerr) passes which ones it computes.
-try:
-    check(checker is not None and checker("codecs", ["codecs"]) == "", "check_card('codecs', ['codecs']) passes: the page's cards")
-except (KeyError, TypeError) as error:
-    check(False, f"check_card('codecs', ['codecs']) passes: the page's cards ({error!r})")
-try:
-    checker("summary", ["codecs"]) if checker else None
-    check(False, "check_card('summary', ['codecs']) throws a KeyError")
-except KeyError:
-    check(True, "check_card('summary', ['codecs']) throws a KeyError")
-except TypeError as error:
-    check(False, f"check_card('summary', ['codecs']) throws a KeyError ({error!r})")
-OVERVIEW = list(overview_keys or [])
+OVERVIEW = list(cards.OVERVIEW)
+check(bool(OVERVIEW) and all(k in cards.BY_KEY for k in OVERVIEW), f"cards.OVERVIEW has valid keys ({OVERVIEW})")
+
+
+def refused(key: str, keys: list[str]) -> bool:
+    """Does the macro show_card() stop with an error over the key, on a page that computes `keys`?"""
+    try:
+        return cards.check_card(key, keys) != ""
+    except KeyError:
+        return True
+
+
+check(refused("neexistuje", OVERVIEW), "a key that is no card is an error")
+# In video/overview.html the route would not compute it and it would be quietly missing for everybody.
+check(refused("map", OVERVIEW), "so is a card of the registry that is not on the Overview")
+check(not refused("summary", OVERVIEW) and not refused("codecs", ["codecs"]) and refused("summary", ["codecs"]), "every page has the cards it computes, and no others")
 
 print()
 print("--- (b) the administrator's Overview ---")

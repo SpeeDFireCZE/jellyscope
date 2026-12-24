@@ -54,10 +54,10 @@ print("--- permission areas, groups and API keys (database step 5, task 2) ---")
 # The old shape: the groups' areas, anonymising and own keys as settings; two readers with own
 # permissions (one anonymised, one explicitly not), one by the group; a root key with areas and
 # the history, a disabled one, a full one. Written as the code before the step wrote it.
-AREAS = ["dashboard", "prehled", "srovnani", "prave_hraje", "zebricky", "jazyky", "hudba", "hudba_kdo", "arr",
-         "seerr", "seerr_kdo", "knihovna", "knihovna_kdo", "sit", "uzivatele"]
-READER_GROUP = {"dashboard", "prehled", "prave_hraje", "jazyky", "seerr", "knihovna"}
-VIEWER_GROUP = {"prehled", "zebricky", "hudba", "hudba_kdo", "knihovna", "knihovna_kdo", "sit"}
+AREAS = ["dashboard", "prehled", "srovnani", "prave_hraje", "zebricky", "jazyky", "knihovna", "knihovna_kdo", "sit",
+         "uzivatele"]
+READER_GROUP = {"dashboard", "prehled", "prave_hraje", "jazyky", "knihovna"}
+VIEWER_GROUP = {"prehled", "zebricky", "knihovna", "knihovna_kdo", "sit"}
 
 
 def write_old(db, accounts, api):
@@ -98,26 +98,21 @@ def write_old(db, accounts, api):
 
 PATHS = ["/api/v1/top-items", "/api/v1/libraries", "/api/v1/users", "/api/v1/history", "/api/v1/now-playing", "/api/v1/languages"]
 
-# The expectations below were measured on the code before the step 5; the dicts that code computed had Czech keys,
-# renamed in the step 6 (tests/conversion_step6_keys.json) - the values are what is compared.
-STEP6_KEYS = json.loads((PROJECT / "tests/conversion_step6_keys.json").read_text(encoding="utf-8"))
-
-
-def in_step6_keys(value: Any) -> Any:
-    if isinstance(value, dict):
-        return {STEP6_KEYS.get(k, k): in_step6_keys(v) for k, v in value.items()}
-    if isinstance(value, list):
-        return [in_step6_keys(v) for v in value]
-    return value
-
-
-# The areas that existed when the expectations below were measured (the Books areas came later: pinned separately).
-BOOKS_AREAS = ("books", "books_comparison", "books_who", "books_insights")
-OLD_AREAS = [a.key for a in access.AREAS if a.key not in BOOKS_AREAS and a.key != "network_origin"]
-# Measured on the code before the step over this state (areas in the order of access.AREAS without the Books areas).
+# The same areas by their names of today.
+OLD_AREAS = ["dashboard", "overview", "comparison", "now_playing", "charts", "languages", "library", "library_who", "network",
+             "users"]
+# Measured on the code before the step over this state.
 # /api/v1/languages (the last of PATHS) was a 404 until 27. 11. 2026: now the key with everything opens it, the
 # limited one (charts and the library) and the disabled one do not.
-EXPECTED_RIGHTS = json.loads('{"reader_own": {"sees": [true, true, false, false, false, false, false, false, false, false, false, false, false, true, true, false, false], "hides": true, "key": false, "history": true}, "reader_open": {"sees": [false, true, false, false, true, false, false, false, false, false, false, false, false, false, false, true, true], "hides": false, "key": true, "history": false}, "reader_group": {"sees": [true, true, false, true, false, true, false, false, false, false, false, true, false, true, false, false, false], "hides": true, "key": true, "history": false}, "viewer": {"sees": [false, true, false, false, true, false, true, true, true, true, false, false, false, true, true, true, false], "hides": false, "key": false, "history": true}, "api full": [200, 200, 200, 200, 200, 200], "api limited": [200, 200, 403, 200, 403, 403], "api disabled": [403, 403, 403, 403, 403, 403]}')
+EXPECTED_RIGHTS = {
+    "reader_own": {"sees": "dashboard overview library library_who".split(), "hides": True, "key": False, "history": True},
+    "reader_open": {"sees": "overview charts network users".split(), "hides": False, "key": True, "history": False},
+    "reader_group": {"sees": "dashboard overview now_playing languages library".split(), "hides": True, "key": True, "history": False},
+    "viewer": {"sees": "overview charts library library_who network".split(), "hides": False, "key": False, "history": True},
+    "api full": [200, 200, 200, 200, 200, 200],
+    "api limited": [200, 200, 403, 200, 403, 403],
+    "api disabled": [403, 403, 403, 403, 403, 403],
+}
 
 db.init_db()
 ids, tokens = write_old(db, accounts, api)
@@ -126,45 +121,33 @@ own_key = api.create_token("own disabled", account_id=ids["reader_open"])
 with db.connect() as conn:
     conn.execute("UPDATE api_tokens SET status = 'vypnuty' WHERE id = ?", (own_key["id"],))
     conn.commit()
-check(len(settings_like("ctenar_vidi_%")) == 15 and settings_like("ctenar_anonymizace") == ["ctenar_anonymizace"],
+check(len(settings_like("ctenar_vidi_%")) == 10 and settings_like("ctenar_anonymizace") == ["ctenar_anonymizace"],
       "the old shape: the groups' keys under their old names")
 db.init_db()
 db.forget_settings()
 viewer = accounts.from_jellyfin({"id": "aa11bb22cc33dd44ee55ff6677889900", "name": "Divak Jedna", "image": "", "is_admin": False})
 client = TestClient(web.app)
-# The start of the app converts what the database conversion leaves: Music's comparison and insights (22. 11. 2026)
-# follow "music" - so the expectations hold the value of "music" in both new areas.
-access.split_music_rights()
-# Books' readers' names and comparison follow Music's stored values (23. 11. 2026), once.
-access.split_books_rights()
 seen: dict[str, Any] = {}
 for name, account_id in {**ids, "viewer": viewer["id"]}.items():
     account = accounts.get(account_id)
-    seen[name] = {"sees": [access.account_sees(account, a.key) for a in access.AREAS if a.key in OLD_AREAS], "hides": access.hides_names(account),
+    seen[name] = {"sees": [area for area in OLD_AREAS if access.account_sees(account, area)], "hides": access.hides_names(account),
                   "key": access.may_have_key(account), "history": access.sees_history(account)}
 for name, token in tokens.items():
     seen[f"api {name}"] = [client.get(p, headers={"Authorization": f"Bearer {token}"}).status_code for p in PATHS]
-books_seen = {name: {key: access.account_sees(accounts.get(account_id), key) for key in BOOKS_AREAS}
-              for name, account_id in {**ids, "viewer": viewer["id"]}.items()}
-# The Books areas, pinned: an account with its own list gains nothing; the stored group has music_who and
-# music_comparison off, so books_who and books_comparison are off too (copied by split_books_rights), books and
-# books_insights stay at their defaults; the viewer group had music_who and music_comparison on, so both are copied on.
-EXPECTED_BOOKS = {
-    "reader_own": dict.fromkeys(BOOKS_AREAS, False), "reader_open": dict.fromkeys(BOOKS_AREAS, False),
-    "reader_group": {"books": True, "books_comparison": False, "books_who": False, "books_insights": True},
-    "viewer": {"books": True, "books_comparison": True, "books_who": True, "books_insights": True}}
-check(all(access.account_sees(accounts.get(account_id), m) == books_seen[name][b]
-          for name, account_id in {"reader_group": ids["reader_group"], "viewer": viewer["id"]}.items()
-          for m, b in (("music_who", "books_who"), ("music_comparison", "books_comparison"))),
-      "and they equal the group's Music values they were copied from")
-check(books_seen == EXPECTED_BOOKS, f"the Books areas of every account and group, pinned ({books_seen})")
 check(seen == EXPECTED_RIGHTS, f"every account, group and key sees exactly what it did ({[k for k in EXPECTED_RIGHTS if seen.get(k) != EXPECTED_RIGHTS[k]]})")
+
+# What came later (Music, Books, the *Arr apps, Seerr): an account with a list of its own gains nothing, the readers'
+# group sees it until somebody takes it away, the viewers' group what is on by default (Area.default).
+LATER = [a.key for a in access.AREAS if a.key not in OLD_AREAS and a.key != "network_origin"]
+later = {name: [area for area in LATER if access.account_sees(accounts.get(account_id), area)]
+         for name, account_id in {**ids, "viewer": viewer["id"]}.items()}
+check(later == {"reader_own": [], "reader_open": [], "reader_group": LATER,
+                "viewer": ["music", "music_insights", "books", "books_insights", "arr", "seerr"]},
+      f"the areas a later version brought: no names of other people for a viewer ({later})")
 
 old_keys = settings_like("%_vidi_%") + settings_like("%anonymizace%") + settings_like("%smi_klic%")
 new_keys = settings_like("reader_sees_%") + settings_like("viewer_sees_%")
-# 15 areas of each group from the old shape, the start's conversion of Music wrote its two new areas for both and
-# the one of Books (23. 11. 2026) copied music_who and music_comparison into the two Books areas of both groups.
-check(not old_keys and len(new_keys) == 38 and db.get_setting("reader_anonymise") == "1"
+check(not old_keys and len(new_keys) == 2 * len(AREAS) and db.get_setting("reader_anonymise") == "1"
       and db.get_setting("viewer_anonymise") == "0" and db.get_setting("reader_may_have_key") == "1",
       f"the groups' settings under the new keys ({old_keys[:3]}, {len(new_keys)})")
 own = {dict(r)["username"]: json.loads(dict(r)["permissions"]) for r in db.query_all(
@@ -176,7 +159,7 @@ keys = {dict(r)["name"]: (dict(r)["permissions"], dict(r)["status"]) for r in db
 check(json.loads(keys["limited"][0]) == {"areas": ["charts", "library"], "anonymise": False, "history": True}
       and keys["disabled"][1] == "disabled" and keys["full"] == (None, "active"),
       f"the API keys' rights and states in English ({keys})")
-api_admin = accounts.create("api_page_admin", "rights-test-pw", is_admin=True)
+accounts.create("api_page_admin", "rights-test-pw", is_admin=True)
 page_client = TestClient(web.app)
 page_client.post("/login", data={"username": "api_page_admin", "password": "rights-test-pw", "method": "local"})
 api_page = page_client.get("/settings?section=api").text
@@ -201,7 +184,7 @@ CORE_CARDS = {
     "doruceni": "delivery", "prehravace": "players", "kdy_se_sleduje": "when_watched", "zivy_tok": "live_traffic",
     "spicky_po_dnech": "peaks_by_day", "kdo_streamoval": "who_streamed", "podle_prehravace": "by_player", "odkud": "origin",
     "pomer_jazyku": "language_share", "dabing": "dubbing", "titulky": "subtitles", "jazyky_knihovny": "library_languages",
-    "knihovna_celkem": "library_total", "disky": "disks", "rust_knihovny": "library_growth", "kodeky": "codecs",
+    "knihovna_celkem": "library_total", "rust_knihovny": "library_growth", "kodeky": "codecs",
     "rozliseni": "resolutions", "dynamicky_rozsah": "dynamic_range", "zj_nevyuzite": "insight_unused",
     "zj_transcodovane": "insight_transcoded", "zj_duvody": "insight_reasons", "zj_rychlost": "insight_speed",
     "zj_kvalita": "insight_quality", "zj_velke": "insight_large", "zj_knihovny": "insight_libraries",
@@ -226,7 +209,7 @@ db.forget_settings()
 expected_shared = [(new, WIDTHS[OLD_WIDTH[i % 4]] if OLD_WIDTH[i % 4] else cards.BY_KEY[new].width if new in cards.BY_KEY else None)
                    for i, new in enumerate(CORE_CARDS.values())]
 shared = [(card.key, card.width) for card in cards.load_layout()]
-check(shared == expected_shared, f"the shared layout: all 42 cards in their order with their widths "
+check(shared == expected_shared, f"the shared layout: all 41 cards in their order with their widths "
                                  f"({[x for x in zip(shared, expected_shared) if x[0] != x[1]][:3]}, {len(shared)})")
 check([(card.key, card.width) for card in cards.load_layout(cards_admin)] == [(CORE_CARDS[k], "half") for k in OWN],
       "an own layout too")
@@ -253,62 +236,27 @@ shown = re.findall(r'show_card\("(\w+)"\)', (PROJECT / "jellyscope" / "templates
 check(shown == list(cards.OVERVIEW) and shown[:3] == ["now_playing", "recently_added", "summary"] and set(shown) <= set(cards.BY_KEY),
       f"the Overview page asks for its cards by the new keys, in the registry's order ({shown[:3]})")
 
-print("--- disks, library folders and the detailed map (database step 5, task 4) ---")
-from datetime import datetime as _datetime, timedelta as _timedelta  # noqa: E402
+print("--- the source of the free space and the detailed map (database step 5, task 4) ---")
+from jellyscope import detailed_map, formatting  # noqa: E402
 
-import _old_disks  # noqa: E402
-
-from jellyscope import detailed_map, formatting, scanner, stats  # noqa: E402
-
-# Measured on the code before the step over this state (tests/_old_disks.py): the disks' fingerprints, the rows
-# of the Disks card (kind, source, total, free, library, outside), the pace and the forecast of each disk.
-EXPECTED_DISKS = json.loads('{"prints": {"dev-a": "ff34bc1e2b5e", "dev-b": "fcf7cda7c06a", "virt:v1": "eeacc580a0aa"}, "rows": {"dev-a": ["fyzicky", "jellyfin", 1073741824000, 536870912000, 42949672960, 493921239040], "dev-b": ["fyzicky", "rucne", 2199023255552, 2134598746112, 64424509440, null], "virt:v1": ["virtualni", "rucne", 1099511627776, 992137445376, 107374182400, null]}, "pace": {"dev-a": [5368709120.0, 100], "dev-b": [5368709120.0, 397], "virt:v1": [5368709120.0, 184]}, "first": {"klic": "dev-a", "nazev": "Filmy", "volne": 515396075520, "denne": 5368709120.0, "dnu_do_konce": 96, "disku": 3}}')
-KINDS, SOURCES = {"fyzicky": "physical", "virtualni": "virtual"}, {"rucne": "manual", "jellyfin": "jellyfin"}
+TILE = {"pevnina": "M0 0L9 9", "jezera": "M1 1", "mesta": "", "reky": "M2 2", "hranice": "M3 3", "kraje": ""}
+MAP = {"volne_misto_zdroj": "rucne", "mapa_podrobna_kdy": "2026-11-20T10:00:00+00:00", "mapa_podrobna_verze": "v5.1.2",
+       "mapa_podrobna_format": detailed_map.FORMAT, "mapa_podrobna_dlazdic": "1",
+       "mapa_podrobna_bajtu": str(len(json.dumps(TILE))), "ui_map_podklad": "kresleny"}
 with db.connect() as conn:
-    for table in ("items", "library_disk_snapshot"):
-        conn.execute(f"DELETE FROM {table}")
+    # A database of 1.8.x has none of the new keys.
+    conn.execute("DELETE FROM settings WHERE key IN ('free_space_source', 'ui_map_base') OR key LIKE 'detailed_map_%'")
+    for key, value in MAP.items():
+        conn.execute("INSERT INTO settings (key, value) VALUES (?, ?)", (key, value))
+    conn.execute("DELETE FROM detailed_map_tile")
+    conn.execute("INSERT INTO detailed_map_tile (detail_level, x, y, content) VALUES (0, 0, 0, ?)", (json.dumps(TILE),))
     conn.commit()
-# A database of 1.8.x has none of the new keys (the sections above wrote some through this code).
-with db.connect() as conn:
-    conn.execute("DELETE FROM settings WHERE key IN ('jf_library_folders', 'jf_library_folders_at', 'disks_capacity',"
-                 " 'disks_virtual', 'disks_converted', 'disks_same', 'disks_different', 'free_space_source', 'ui_map_base',"
-                 " 'detailed_map_at', 'detailed_map_version', 'detailed_map_format', 'detailed_map_tiles', 'detailed_map_bytes')")
-    conn.commit()
-_old_disks.write_old_settings(db, detailed_map.FORMAT)
-_old_disks.write_items(db)
-TODAY = _datetime.now(formatting.zone()).date()
-_old_disks.write_old_snapshots(db, [(TODAY - _timedelta(days=d)).isoformat() for d in (8, 4)], EXPECTED_DISKS["prints"])
 db.init_db()
 db.forget_settings()
-overview = stats.disks_overview(30)
-rows = {r["key"]: [r["kind"], r["source"], r["total"], r["free"], r["library"], r["outside"]] for r in overview["disks"]}
-expected_rows = {k: [KINDS[v[0]], SOURCES[v[1]], *v[2:]] for k, v in EXPECTED_DISKS["rows"].items()}
-check(rows == expected_rows, f"the Disks card: the same disks, capacities and space, the kinds and sources in English "
-                             f"({[k for k in expected_rows if rows.get(k) != expected_rows[k]]})")
-check({r["key"]: [r["daily"], r["days_left"]] for r in overview["disks"]} == EXPECTED_DISKS["pace"]
-      and json.loads(json.dumps(stats.runs_out_first(30))) == in_step6_keys(EXPECTED_DISKS["first"]),
-      "the pace and the forecast go on over the converted days (the same fingerprints)")
-check({r["key"]: r["fingerprint"] for r in scanner.disk_state()["disks"]} == EXPECTED_DISKS["prints"],
-      "the fingerprints of the disks' settings are the same as before the conversion")
-scanner.write_disk_snapshot(TODAY.isoformat())
-today_prints = {str(dict(r)["disk"]): str(dict(r)["fingerprint"]) for r in db.query_all(
-    "SELECT disk, fingerprint FROM library_disk_snapshot WHERE day = ?", (TODAY.isoformat(),))}
-check(today_prints == EXPECTED_DISKS["prints"], f"the next snapshot carries them on ({today_prints})")
-stored = {(str(dict(r)["kind"]), str(dict(r)["source"]), str(dict(r)["disk"])) for r in db.query_all(
-    "SELECT kind, source, disk FROM library_disk_snapshot")}
-check({k for k, _, _ in stored} <= {"physical", "virtual", "single"} and {s for _, s, _ in stored} <= {"manual", "jellyfin", "disk", ""}
-      and "knihovna" not in {d for _, _, d in stored} and "library" in {d for _, _, d in stored},
-      f"the snapshots' kinds, sources and Jellyfin 10.x's disk key in English ({sorted(stored)[:4]})")
-virtual = scanner.virtual_disks()
-check([(v["id"], v["paths"], v["capacity"]) for v in virtual] == [("v1", ["/media/serialy/cloud"], 1024 ** 4)],
-      f"the virtual disk with its paths and capacity ({virtual})")
-check(not settings_like("disky_%") and not settings_like("jf_slozky_%") and not settings_like("mapa_podrobna_%")
-      and not settings_like("volne_misto_zdroj") and db.get_setting("free_space_source") == "manual"
-      and db.get_setting("ui_map_base") == "osm" and "zdroj" not in (db.get_setting("disks_capacity") or ""),
-      f"the settings of disks, folders and the map under the new keys, their JSON in English "
-      f"({settings_like('disky_%') + settings_like('jf_slozky_%') + settings_like('mapa_podrobna_%')}, "
-      f"{db.get_setting('volne_misto_zdroj')!r}, {db.get_setting('free_space_source')!r}, {db.get_setting('ui_map_base')!r}, "
-      f"{db.get_setting('disks_capacity')!r})")
+check(not [k for k in MAP if settings_like(k)] and db.get_setting("free_space_source") == "manual"
+      and db.get_setting("ui_map_base") == "drawn",
+      f"the settings under their new keys, the words in English ({[k for k in MAP if settings_like(k)]}, "
+      f"{db.get_setting('free_space_source')!r}, {db.get_setting('ui_map_base')!r})")
 check(detailed_map.state()["valid"] and json.loads(detailed_map.tile(0, 0, 0) or "{}")
       == {"land": "M0 0L9 9", "lakes": "M1 1", "cities": "", "rivers": "M2 2", "borders": "M3 3", "regions": ""},
       "the downloaded map stays valid, its tiles hold the same layers under the new names (no download again)")
@@ -356,14 +304,21 @@ async def _fake_send(subject: str, text: str, **kw: Any) -> list[dict[str, Any]]
     return [{"channel": "test", "ok": True, "error": ""}]       # delivered: only then the new state is stored
 
 real_send, notifications.send = notifications.send, _fake_send
+# The failed backup came after the conversion (24 Dec 2026): the old version had nothing of it to compare with.
+EVENTS = [e for e in notifications.EVENTS if e != "backup"]
+MESSAGES = [m for m in notifications.MESSAGES if not m.key.startswith("backup_")]
 seen_notify = {
     "channels": [notifications.channel_enabled(c) for c in notifications.CHANNELS],
-    "events": [notifications.event_enabled(e) for e in notifications.EVENTS],
-    "messages": [list(notifications.message_text(m.key, detail="x", **values)) for m in notifications.MESSAGES],
-    "texts": [[t["subject"], t["text"]] for t in notifications.texts_for_settings()],
+    "events": [notifications.event_enabled(e) for e in EVENTS],
+    "messages": [list(notifications.message_text(m.key, detail="x", **values)) for m in MESSAGES],
+    "texts": [[t["subject"], t["text"]] for t in notifications.texts_for_settings() if t["key"] in {m.key for m in MESSAGES}],
 }
-first = asyncio.run(notifications._report_change(notifications.EVENTS[0], True, "x", **values))
-second = asyncio.run(notifications._report_change(notifications.EVENTS[1], True, "x", **values))
+first = asyncio.run(notifications._report_change("collector", {"bad": True, "reason": "x", "values": values}, "collector_down", "collector_back"))
+# The one word for all the disks ("bad") told of the one that fills first: it is not told about again.
+real_space, notifications.space_state = notifications.space_state, lambda: [
+    {"key": "dev-a", "disk": "dev-a", "days": 9, "free_bytes": 10**9, "per_day": 10**8}]
+second = "sent" in asyncio.run(notifications._report_space())
+notifications.space_state = real_space
 notifications.send = real_send
 # _report_change answers "" (nothing changed), "sent" or "failed" since 24. 11. 2026; what was sent is the same.
 seen_notify["report"] = [bool(first), bool(second), sent]
@@ -372,8 +327,8 @@ page = admin_client.get("/settings?section=notifications").text
 seen_notify["page"] = ["Sběrač stojí {minutes} min" in page, _old_notifications.PASSWORD in page, "smtp.test" in page, "admin@test" in page]
 check(seen_notify == EXPECTED_NOTIFY, f"the notifications send and show exactly what they did "
                                       f"({[(k, seen_notify.get(k)) for k in EXPECTED_NOTIFY if seen_notify.get(k) != EXPECTED_NOTIFY[k]]})")
-check(list(notifications.EVENTS) == ["collector", "space", "summary"]
-      and [m.key for m in notifications.MESSAGES] == ["collector_down", "collector_back", "space_low", "space_ok", "summary"],
+check(EVENTS == ["collector", "space", "summary"]
+      and [m.key for m in MESSAGES] == ["collector_down", "collector_back", "space_low", "space_ok", "summary"],
       "the events and the messages by their English names")
 UNCHANGED = {"notify_smtp_enabled", "notify_smtp_host", "notify_smtp_port", "notify_smtp_tls", "notify_discord_enabled",
              "notify_discord_webhook"}
@@ -389,17 +344,15 @@ check(not any(_old_notifications.PASSWORD in line for line in capture.lines) and
 
 print("--- the log rotation and the look of the pages (database step 5, task 5) ---")
 from jellyscope import applog, seasonal  # noqa: E402
-# The key of devtools.DATE_KEY written out: devtools stays in development (it is not in the released code).
 from jellyscope.web import base as web_base  # noqa: E402
 
 LOOK = {"logrotate_dni": "9", "logrotate_pocet": "4", "_logrotate_naposledy": "2026-11-20", "ui_cas_presne": "1",
-        "ui_udalosti": "0", "ui_skin": "klasicky", "dashboard_nazev": "Naše nástěnka", "vyvoj_udalost_datum": "2026-12-24"}
+        "ui_udalosti": "0", "ui_skin": "klasicky", "dashboard_nazev": "Naše nástěnka"}
 with db.connect() as conn:
     for key, value in LOOK.items():
         conn.execute("DELETE FROM settings WHERE key = ?", (key,))
         conn.execute("INSERT INTO settings (key, value) VALUES (?, ?)", (key, value))
-    for key in ("logrotate_days", "logrotate_count", "_logrotate_last", "ui_exact_time", "ui_events", "dashboard_name",
-                "dev_event_date"):
+    for key in ("logrotate_days", "logrotate_count", "_logrotate_last", "ui_exact_time", "ui_events", "dashboard_name"):
         conn.execute("DELETE FROM settings WHERE key = ?", (key,))
     conn.commit()
 db.init_db()
@@ -407,8 +360,8 @@ db.forget_settings()
 check(db.get_setting(applog.DAYS_KEY) == "9" and db.get_setting(applog.COUNT_KEY) == "4"
       and db.get_setting(applog.LAST_ROTATION_KEY) == "2026-11-20", "the log rotation keeps its days, count and last time")
 check(formatting.exact_time() is True, "the exact time stays on")
-check(seasonal.enabled() is False and web_base._skin() == "classic" and db.get_setting(cards.NAME_KEY) == "Naše nástěnka"
-      and db.get_setting("dev_event_date") == "2026-12-24", "the decorations off, the classic skin, the name, the date")
+check(seasonal.enabled() is False and web_base._skin() == "classic" and db.get_setting(cards.NAME_KEY) == "Naše nástěnka",
+      "the decorations off, the classic skin, the dashboard's name")
 page = admin_client.get("/settings?section=interface").text
 check('data-skin="classic"' in page and 'value="classic"' in page and "Naše nástěnka" in page,
       "the pages draw the classic skin and the Settings show the choices")
@@ -434,19 +387,10 @@ check(sources == {"ls-1": "name", "ls-2": "unknown", "ls-3": "jellyfin"}, f"the 
 detail = admin_client.get("/item/ls-1").text
 check(_i18n.translate("guessed from the name") in detail, "the item's page still marks the language guessed from the name")
 
-print("--- the states of syncs, the map's task and the forgettings (database step 5, task 5) ---")
-from jellyscope import purge, services  # noqa: E402
+print("--- the map's task and the forgettings (database step 5, task 5) ---")
+from jellyscope import purge  # noqa: E402
 
-STATES = {
-    "seerr_state": {"kdy": "2026-11-21 10:00:00", "vysledek": "chyba", "novych": 0, "chyba": "Sync failed: timeout",
-                    "sablona": "Sync failed: {reason}", "hodnoty": {"reason": "timeout"}},
-    "arr_sonarr_state": {"kdy": "2026-11-21 11:00:00", "vysledek": "ok", "novych": 5, "chyba": "", "sablona": "", "hodnoty": {}},
-    "music_state": {"kdy": "2026-11-21 12:00:00", "vysledek": "ok", "novych": 2, "chyba": "", "sablona": "", "hodnoty": {}},
-}
 with db.connect() as conn:
-    for key, state in STATES.items():
-        conn.execute("DELETE FROM settings WHERE key = ?", (key,))
-        conn.execute("INSERT INTO settings (key, value) VALUES (?, ?)", (key, json.dumps(state)))
     conn.execute("DELETE FROM scan_log WHERE kind IN ('mapa', 'map')")
     conn.execute("INSERT INTO scan_log (kind, started_at, finished_at, status, message)"
                  " VALUES ('mapa', '2026-11-20 10:00:00', '2026-11-20 10:05:00', 'done', 'ok')")
@@ -457,15 +401,6 @@ with db.connect() as conn:
     conn.commit()
 db.init_db()
 db.forget_settings()
-seerr_state = services.read_state("seerr_state")
-check(seerr_state == {"at": "2026-11-21 10:00:00", "result": "error", "new_count": 0,
-                      "error": services.ServiceError("Sync failed: {reason}", reason="timeout").translated()},
-      f"a failed sync's state: when, the result, the error from its template ({seerr_state})")
-check(services.read_state("arr_sonarr_state") == {"at": "2026-11-21 11:00:00", "result": "ok", "new_count": 5, "error": ""}
-      and services.read_state("music_state")["new_count"] == 2, "a good one with its count")
-stored_states = {k: json.loads(db.get_setting(k) or "{}") for k in STATES}
-check(all(set(v) == {"at", "result", "new_count", "error", "template", "values"} for v in stored_states.values()),
-      "the states stored with the English keys")
 kinds = {str(dict(r)["kind"]) for r in db.query_all("SELECT DISTINCT kind FROM scan_log")}
 check("map" in kinds and "mapa" not in kinds, f"the map's task log under its new kind ({sorted(kinds)})")
 statuses = {str(dict(r)["user_id"]): str(dict(r)["status"]) for r in db.query_all("SELECT user_id, status FROM forgettings")}

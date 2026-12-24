@@ -130,7 +130,7 @@ logging.getLogger("jellyscope").setLevel(logging.INFO)
 
 
 db.init_db()
-demodata.prepare(quiet=True)
+demodata.prepare()
 demo_apps.load_fakes()
 found = catalogs()
 
@@ -283,7 +283,7 @@ print()
 print("--- the numbers hold after a refresh ---")
 before = numbers(found)
 db.set_setting(demodata.SEED_KEY, (datetime.now(UTC) - timedelta(days=2)).strftime(db.TIME_FORMAT))
-counts = demodata.prepare(quiet=True)
+counts = demodata.prepare()
 again = catalogs()
 check(counts["items"] > 0 and numbers(again) == before, "the second prepare() made the data again with the same numbers")
 by_again = asyncio.run(sonarr.titles._jellyfin_series())

@@ -5,7 +5,7 @@ The forecast of one disk came only from the drop of free space between the disk'
 with a single snapshot (the first day of the disks, or the day after its settings changed) had none. Now it
 falls back to the disk's free space / the daily growth of the files on it over the period. The test watches:
 
-A) one snapshot: the chart's disk, the Disks card and runs_out_first (with disk_growth) give the same number
+A) one snapshot: the chart's disk, the Disks card and runs_out_first give the same number
    from the file growth; without disk_growth nothing changes;
 B) a disk that does not grow, and a disk whose free space is unknown, get no forecast;
 C) with two snapshots the measured pace holds, not the fallback - also when it says "not filling";
@@ -82,7 +82,7 @@ def set_jellyfin(free_a: int, free_b: int) -> None:
 
 def card() -> dict[str, dict[str, Any]]:
     db.forget_settings()
-    return {row["key"]: row for row in stats.disks_overview(30, stats.library_growth, stats.disk_growth)["disks"]}
+    return {row["key"]: row for row in stats.disks_overview(30)["disks"]}
 
 
 db.set_setting(scanner.CONVERTED_KEY, "1")
@@ -104,10 +104,9 @@ check(g["enough_data"] and g["daily"] > 0, f"(the disk's curve grows: {g.get('da
 check(g["days_left"] == int(3 * TB / g["daily"]),
       f"a disk with one snapshot gets a forecast from its file growth ({g['days_left']})")
 check(card()["/mnt/a"]["days_left"] == g["days_left"], "the Disks card says the same as the chart")
-first = stats.runs_out_first(30, stats.disk_growth)
+first = stats.runs_out_first(30)
 check(first is not None and first["key"] == "/mnt/a" and first["days_left"] == g["days_left"],
       f"runs_out_first with the fallback names the disk that fills first ({first})")
-check(stats.runs_out_first(30) is None, "without disk_growth nothing changes (one snapshot = no forecast)")
 gb = stats.disk_growth(30, "/mnt/b")
 check(gb["days_left"] == int(TB / gb["daily"]) == card()["/mnt/b"]["days_left"],
       "the second disk too, the same in the chart and the card")
@@ -136,7 +135,7 @@ check(computed and len(computed) == len(set(computed)),
 # A past period ends before the disk's first snapshot: the chart has no free space there and no forecast - the
 # card says the same, it does not take today's free space for a period it did not measure (minor M3).
 past = stats.period_between(day(80), day(40))
-past_card = {r["key"]: r for r in stats.disks_overview(past, stats.library_growth, stats.disk_growth)["disks"]}
+past_card = {r["key"]: r for r in stats.disks_overview(past)["disks"]}
 check(stats.disk_growth(past, "/mnt/a")["days_left"] is None and past_card["/mnt/a"]["days_left"] is None,
       f"a past period without snapshots: no forecast in the chart nor the card ({past_card['/mnt/a']['days_left']})")
 
@@ -159,7 +158,7 @@ check(stats.disk_growth(30, "/mnt/a")["days_left"] == measured == card()["/mnt/a
       f"the drop of free space (50 GB a day) holds, not the file growth ({measured})")
 check(stats.disk_growth(30, "/mnt/b")["days_left"] is None and card()["/mnt/b"]["days_left"] is None,
       "free space standing still = not filling, no fallback")
-first = stats.runs_out_first(30, stats.disk_growth)
+first = stats.runs_out_first(30)
 check(first["key"] == "/mnt/a" and first["days_left"] == measured, "runs_out_first takes the measured pace")
 
 

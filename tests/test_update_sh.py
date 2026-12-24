@@ -314,7 +314,7 @@ print("--- the app did not come up: the way back after the database's conversion
 # converted database, so a bare `git reset` to it is no way back - the backup from before the update is
 # (README, "Updating to 1.9.0"). The branch needs a failed restart, so it is checked in the script's text.
 script = (PROJECT / "deploy" / "update.sh").read_text(encoding="utf-8")
-advice = script[script.index("way_back() {"):script.index('die "The update failed."')]
+advice = script[script.index("way_back() {"):script.index("The update failed.")]
 failed_start = script[script.index("if [[ $RUNNING -eq 0 ]]; then"):script.index("if [[ $RUNNING -eq 1 ]]; then")]
 check("before-conversion" in advice and "$BACKUP_DIR" in advice and "Updating to 1.9.0" in advice
       and advice.index("before-conversion") < advice.index("reset --hard") and "way_back" in failed_start,

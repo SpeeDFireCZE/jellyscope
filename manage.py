@@ -193,7 +193,11 @@ def main(argv: list[str] | None = None) -> int:
 
     # A database this creates is for its user only, the same as one the app creates (see run.py).
     os.umask(0o077)
-    db.init_db()
+    try:
+        db.init_db()
+    except db.DatabaseUnavailable as error:     # the reason and what to do about it, as run.py says it
+        print(error, file=sys.stderr)
+        return 1
     return int(args.func(args))
 
 

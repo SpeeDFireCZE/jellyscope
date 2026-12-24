@@ -25,7 +25,7 @@ import logging
 import math
 from pathlib import Path
 from typing import Any
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 
 from . import config, db, i18n
 from .geometry import cut_line, cut_polygon, simplify
@@ -41,14 +41,14 @@ SOURCE = ("https://raw.githubusercontent.com/nvkelso/natural-earth-vector/"
 # something else than we expect is on the other side - and the disk is not to fill up.
 MAX_BYTES = 40 * 1024 * 1024
 
-# (file, layer, kind) - they are drawn in this order too.
-FILES: list[tuple[str, str, str]] = [
-    ("ne_10m_land", "land", "plocha"),
-    ("ne_10m_lakes", "lakes", "plocha"),
-    ("ne_10m_urban_areas", "cities", "plocha"),
-    ("ne_10m_rivers_lake_centerlines", "rivers", "cara"),
-    ("ne_10m_admin_0_boundary_lines_land", "borders", "cara"),
-    ("ne_10m_admin_1_states_provinces_lines", "regions", "cara"),
+# (file, layer, is it an area - otherwise lines) - they are drawn in this order too.
+FILES: list[tuple[str, str, bool]] = [
+    ("ne_10m_land", "land", True),
+    ("ne_10m_lakes", "lakes", True),
+    ("ne_10m_urban_areas", "cities", True),
+    ("ne_10m_rivers_lake_centerlines", "rivers", False),
+    ("ne_10m_admin_0_boundary_lines_land", "borders", False),
+    ("ne_10m_admin_1_states_provinces_lines", "regions", False),
 ]
 
 # Detail 1 for zooming 8-127× (a 32 × 32 grid, simplified lines, without
@@ -89,14 +89,14 @@ def _points(coordinates: Any) -> list[tuple[float, float]]:
     return points
 
 
-def _shapes(geojson: Any, kind: str) -> Iterator[list[tuple[float, float]]]:
+def _shapes(geojson: Any, is_area: bool) -> Iterator[list[tuple[float, float]]]:
     """Rings of areas (holes too - drawn `evenodd`), or lines, from GeoJSON."""
     features = geojson.get("features", []) if isinstance(geojson, dict) else []
     for feature in features:
         geometry = (feature or {}).get("geometry") or {}
         geometry_type = geometry.get("type")
         coords = geometry.get("coordinates") or []
-        if kind == "plocha":
+        if is_area:
             polygons = [coords] if geometry_type == "Polygon" else coords if geometry_type == "MultiPolygon" else []
             for polygon in polygons:
                 for ring in polygon or []:
@@ -113,15 +113,14 @@ def _path(piece: list[tuple[float, float]], decimals: int, close: bool) -> str:
     return "M" + text + ("Z" if close else "")
 
 
-def process(geojson: Any, layer: str, kind: str, tiles: dict) -> None:
+def process(geojson: Any, layer: str, is_area: bool, tiles: dict) -> None:
     """Cuts a layer into the tiles of both details.
 
     Fills `tiles[(detail, x, y)][layer]` - a list of SVG path pieces; only the
     saving joins them.
     """
-    is_area = kind == "plocha"
     cut = cut_polygon if is_area else cut_line
-    for shape in _shapes(geojson, kind):
+    for shape in _shapes(geojson, is_area):
         if len(shape) < (3 if is_area else 2):
             continue
         xs = [point[0] for point in shape]
@@ -183,43 +182,37 @@ def _save(tiles: dict) -> tuple[int, int]:
             conn.executemany(
                 "INSERT INTO detailed_map_tile (detail_level, x, y, content) VALUES (?, ?, ?, ?)",
                 rows[start:start + 500])
-        conn.commit()
-    db.set_setting("detailed_map_version", VERSION)
-    db.set_setting("detailed_map_format", FORMAT)
-    db.set_setting("detailed_map_at", db.utcnow())
-    db.set_setting("detailed_map_tiles", str(len(rows)))
-    db.set_setting("detailed_map_bytes", str(byte_count))
+    db.set_settings({"detailed_map_version": VERSION, "detailed_map_format": FORMAT, "detailed_map_at": db.utcnow(),
+                     "detailed_map_tiles": str(len(rows)), "detailed_map_bytes": str(byte_count)})
     return len(rows), byte_count
 
 
-async def download_and_process(client: Any = None, stop: Any = None) -> dict[str, Any]:
+async def download_and_process(stop: Callable[[], bool] = lambda: False) -> dict[str, Any]:
     """Downloads all layers, cuts them and stores them. Started by the admin.
 
     File by file - only one fits into memory at a time. When anything fails
     (the network, the ceiling, broken JSON), nothing is written and the old map
     holds. The temporary files are always deleted.
 
-    `stop` is a function that says between files whether the admin stopped
-    the task (Settings → Tasks) - then it ends and nothing is written.
+    `stop` says between files whether the admin stopped the task
+    (Settings → Tasks) - then it ends and nothing is written.
     """
     import httpx
 
-    own_client = client is None
-    if own_client:
-        client = httpx.AsyncClient(timeout=120, follow_redirects=True)
+    client = httpx.AsyncClient(timeout=120, follow_redirects=True)
     tiles: dict = {}
     folder = _folder()
     try:
         folder.mkdir(parents=True, exist_ok=True)
-        for file_name, layer, kind in FILES:
-            if stop is not None and stop():
+        for file_name, layer, is_area in FILES:
+            if stop():
                 log.info("detailed map download stopped")
                 return {"status": "stopped"}
-            temporary = folder / f"mapa-{file_name}.stahuje"
+            temporary = folder / f"{file_name}.part"
             try:
                 await _download(client, SOURCE.format(version=VERSION, file=file_name), temporary)
                 data = await asyncio.to_thread(_load, temporary)
-                await asyncio.to_thread(process, data, layer, kind, tiles)
+                await asyncio.to_thread(process, data, layer, is_area, tiles)
                 del data
             finally:
                 temporary.unlink(missing_ok=True)
@@ -229,35 +222,25 @@ async def download_and_process(client: Any = None, stop: Any = None) -> dict[str
         # "error" for the task log (a key and values), "message" for whoever waits for the answer.
         return {"status": "error", "message": i18n.error_text(error), "error": error}
     finally:
-        if own_client:
-            await client.aclose()
+        await client.aclose()
     log.info("detailed map downloaded: %s tiles, %s MB", count, round(byte_count / 1e6, 1))
     return {"status": "ok", "tile_count": count, "byte_count": byte_count}
 
 
 async def start_task() -> None:
-    """The download as a background task - under the task lock and with a record in the task log.
-
-    It is started by the button on the Network page (web/network.py); the page then
-    waits (`?wait=task`) and reloads when it is done.
-    """
+    """The download as a background task (web/network.py): alone, with its record in the task log."""
     from . import scanner
 
-    async with scanner.task_lock():
-        # A stop request from the previous task does not belong here - as with the others.
-        scanner._clear_stop()
-        scan_id = scanner.start_task_log("map")
+    async def work() -> scanner.Outcome:
         result = await download_and_process(stop=scanner.stop_requested)
-        if result.get("status") == "stopped":
-            scanner.finish_task_log(scan_id, "stopped",
-                                    message="Stopped, the detailed map did not change.")
-        elif result.get("status") == "ok":
-            count = int(result.get("tile_count") or 0)
-            scanner.finish_task_log(
-                scan_id, "done", total=count, ok=count,
-                message=i18n.Message("{n} tiles, {mb} MB", n=count, mb=round(int(result.get("byte_count") or 0) / 1e6, 1)))
-        else:
-            scanner.finish_task_log(scan_id, "error", message=result.get("error") or str(result.get("message", "")))
+        if result["status"] == "stopped":
+            return "stopped", "Stopped, the detailed map did not change.", {}
+        if result["status"] == "error":
+            return "error", result["error"], {}
+        count = result["tile_count"]
+        return "done", i18n.Message("{n} tiles, {mb} MB", n=count, mb=round(result["byte_count"] / 1e6, 1)), {"total": count, "ok": count}
+
+    await scanner.run_alone("map", work)
 
 
 def tile(detail: int, x: int, y: int) -> str | None:
@@ -271,28 +254,16 @@ def delete() -> None:
     """Deletes the detailed map. The space in the SQLite file comes back at maintenance (VACUUM)."""
     with db.connect() as conn:
         conn.execute("DELETE FROM detailed_map_tile")
-        conn.commit()
-    for key in ("detailed_map_version", "detailed_map_format", "detailed_map_at",
-                "detailed_map_tiles", "detailed_map_bytes"):
-        db.set_setting(key, "")
+    db.set_settings(dict.fromkeys(("detailed_map_version", "detailed_map_format", "detailed_map_at",
+                                   "detailed_map_tiles", "detailed_map_bytes"), ""))
     log.info("detailed map deleted")
 
 
 def last_error() -> dict[str, Any] | None:
-    """The last download that failed - when it is newer than the downloaded map.
-
-    The task runs in the background and the page only reloads after it;
-    without this message the admin would see the "Download" button again after
-    a failure and not know why.
-    """
+    """The last download that failed - when it is newer than the downloaded map."""
     from . import scanner
 
-    last = scanner.last_scan("map")
-    if not last or last["status"] != "error":
-        return None
-    if str(last["finished_at"] or "") <= str(db.get_setting("detailed_map_at", "") or ""):
-        return None
-    return {"at": last["finished_at"], "reason": i18n.stored_text(last["message"], last.get("message_values"))}
+    return scanner.failure_since("map", str(db.get_setting("detailed_map_at", "") or ""))
 
 
 def state() -> dict[str, Any]:

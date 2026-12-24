@@ -25,6 +25,36 @@ permissions:
   contents: read
 
 jobs:
+  # README describes running it on Windows, nobody here has one, and the tests are written for unix: 1.9.5 to 1.10.2 did
+  # not start there at all (a module Windows does not have). So at least that: it starts and answers.
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.13"
+          cache: pip
+
+      - name: Install dependencies
+        run: python -m pip install -r requirements.txt
+
+      - name: The app starts and answers
+        shell: bash
+        run: |
+          python run.py > start.txt 2>&1 &
+          code=""
+          for _ in $(seq 1 30); do
+              code="$(curl -s --max-time 5 -o /dev/null -w '%{http_code}' http://127.0.0.1:8097/setup || true)"
+              [ "$code" = "200" ] && break
+              sleep 2
+          done
+          cat start.txt
+          [ "$code" = "200" ]
+
   tests:
     runs-on: ubuntu-latest
     strategy:

@@ -453,7 +453,7 @@ check(in_may["2026-05-31"]["size_bytes"] == 30 * GB and in_may["2026-04-01"]["si
       f" and 1 April ({in_may['2026-04-01']['size_bytes'] / GB:g} GB)")
 check(max(in_may) == "2026-05-31" and all(r["backfilled"] for r in in_may.values()),
       "and it stays within its own days, all of them backfilled")
-check(stats.library_growth(may, forecast=False)["size"] == 30 * GB,
+check(stats.library_increase(may)["size"] == 30 * GB,
       "the comparison's size at the end of the period matches")
 
 print()

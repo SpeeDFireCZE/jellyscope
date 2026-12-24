@@ -206,7 +206,7 @@ AREA_ADDRESSES = {
     "overview": ["/video/overview", "/video/partials/daily"],
     "dashboard": ["/dashboard"],
     "comparison": ["/video/compare"],
-    "now_playing": ["/partials/now-playing", "/api/now-playing"],
+    "now_playing": ["/partials/now-playing"],
     "languages": ["/video/languages"],
     "users": ["/users", "/users/u-jana"],
     "network": ["/network", "/partials/network-live"],
@@ -242,8 +242,7 @@ ALL_PAGES = [a for addresses in AREA_ADDRESSES.values() for a in addresses] + AL
 # An area's content: (label, mark) - the mark must be nowhere the area does not hold.
 CONTENT = {
     # The running play's title is in History and in the rankings too - that is all right.
-    # The play "now" is recognised by the card and the position in the title (position_seconds).
-    "now_playing": [("the playback card", '<div class="session"'), ("the playback's position", '"position_seconds"')],
+    "now_playing": [("the playback card", '<div class="session"')],
     "library": [("Recently added", 'id="recently-added"')],
     # The traffic with Network; the addresses and the map only with "...where they watch from" (27. 11. 2026).
     "network": [("a card of the traffic", "<!-- card: network_numbers -->")],
@@ -272,9 +271,9 @@ COMPARE_GROUPS = {"network": ("Přeneseno",), "languages": ("V jakém jazyce se 
 # The number of running plays (/health) is "who watches what now" too.
 CONTENT["now_playing"].append(("the number of plays in /health", '"active_sessions"'))
 # ...and in the left panel of every page (under the collector's state) and in the API's summary.
-CONTENT["now_playing"].append(("the number of plays in the panel", "aktivních přehrávání"))
+CONTENT["now_playing"].append(("the number of plays in the panel", "data-active-count"))
 # In the API the summary too (on the My account page "active_now" is only in the guide's sample).
-API_CONTENT = {"now_playing": [("the number of plays in the API summary", '"active_now"')],
+API_CONTENT = {"now_playing": [("the number of plays in the API summary", '"active_now"'), ("a running play in the API", '"position_seconds"')],
                # The countries of /api/v1/bandwidth (a list; null without the sub-area).
                "network_origin": [("the countries in the API", '"countries":[')]}
 # Who watched it - the title's detail and the library's activity (names elsewhere are governed by anonymising).
@@ -431,9 +430,9 @@ texts = {a: k.get(a, follow_redirects=False).text for a in ALL_PAGES}
 for area, marks in CONTENT.items():
     for title, mark in marks:
         check(any(mark in t for t in texts.values()), f"{title} ({area}) is seen at least somewhere")
-check('"active_now"' in TestClient(web.app).get("/api/v1/summary", headers={
-    "Authorization": f"Bearer {api.create_token('kontrola', account_id=accounts.get_by_name('reader')['id'])['token']}"}).text,
-      "the number of plays in the API summary is seen with everything switched on")
+readers_key = {"Authorization": f"Bearer {api.create_token('kontrola', account_id=accounts.get_by_name('reader')['id'])['token']}"}
+for address, mark in (("/api/v1/summary", '"active_now"'), ("/api/v1/now-playing", '"position_seconds"')):
+    check(mark in TestClient(web.app).get(address, headers=readers_key).text, f"{address}: {mark} is seen with everything switched on")
 for address in WHO_WATCHED:
     check(NAME in texts[address], f"{address}: the viewers are seen (knihovna_kdo on)")
 

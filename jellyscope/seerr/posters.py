@@ -23,6 +23,7 @@ As soon as the title arrives in the library, the cards switch to the poster from
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
 
@@ -40,7 +41,6 @@ log = logging.getLogger("jellyscope.seerr")
 
 # How long the note "this title has no poster" holds (seconds).
 MISSING_SECONDS = 300
-PATH_PATTERN = POSTER_PATH_PATTERN
 # Which *Arr app has the poster of which kind of title.
 APPS = {"movie": "radarr", "tv": "sonarr"}
 # {(media type, TMDB id): when it was last not found - time.monotonic()}. Only in memory.
@@ -81,8 +81,8 @@ async def check_images(transport: httpx.AsyncBaseTransport | None = None) -> str
         log.debug("could not read Seerr's public settings: %s", error)
         return images_state()
     serves = public.get("cacheImages")
-    write_images_state(serves if isinstance(serves, bool) else None)
-    write_web_address(public.get("applicationUrl"))
+    await asyncio.to_thread(write_images_state, serves if isinstance(serves, bool) else None)
+    await asyncio.to_thread(write_web_address, public.get("applicationUrl"))
     return images_state()
 
 
@@ -91,27 +91,16 @@ def _requested_title(media_type: str, tmdb_id: str) -> dict[str, str] | None:
 
     A title can have several requests (two people, 4K separately) and not every one has everything
     filled in: the first non-empty TVDB id is taken and the first path with the shape of a poster
-    path. The choice is made here, not with MAX() in the query - the order of texts like `'-'` and
+    path ("" = none, whatever the database says). The choice is made here, not with MAX() in the query - the order of texts like `'-'` and
     `'/abc.jpg'` depends on the database's collation.
     """
     rows = db.query_all("SELECT tvdb_id, poster FROM seerr_request WHERE media_type = ? AND tmdb_id = ? ORDER BY id",
                         (media_type, tmdb_id))
     if rows:
         return {"tvdb_id": next((str(r["tvdb_id"]) for r in rows if r["tvdb_id"]), ""),
-                "poster": next((str(r["poster"]) for r in rows if PATH_PATTERN.fullmatch(str(r["poster"] or ""))), "")}
+                "poster": next((str(r["poster"]) for r in rows if POSTER_PATH_PATTERN.fullmatch(str(r["poster"] or ""))), "")}
     fresh = live.fresh_poster(media_type, tmdb_id)
-    return None if fresh is None else {"tvdb_id": "", "poster": fresh}
-
-
-def poster_path(media_type: str, tmdb_id: str) -> str:
-    """The poster path of a title for Seerr, or "" (an unknown title, no poster, an invalid path).
-
-    From the database (the sync stored it), for a fresh pending request from the live card's memory.
-    What does not have the shape of a poster path is not used - not even when the database says so.
-    """
-    title = _requested_title(media_type, tmdb_id)
-    path = title["poster"] if title else ""
-    return path if PATH_PATTERN.fullmatch(path) else ""
+    return None if fresh is None else {"tvdb_id": "", "poster": fresh if POSTER_PATH_PATTERN.fullmatch(fresh) else ""}
 
 
 async def _from_arr(media_type: str, tmdb_id: str, tvdb_id: str) -> bytes | None:
@@ -147,7 +136,7 @@ async def provisional_poster(media_type: str, tmdb_id: str) -> tuple[bytes, str]
     stored = images.load_title(media_type, tmdb_id)
     if stored:
         return stored
-    title = _requested_title(media_type, tmdb_id)
+    title = await asyncio.to_thread(_requested_title, media_type, tmdb_id)
     if title is None:
         return None
     key = (media_type, tmdb_id)
@@ -155,7 +144,7 @@ async def provisional_poster(media_type: str, tmdb_id: str) -> tuple[bytes, str]
         return None
     content = await _from_arr(media_type, tmdb_id, title["tvdb_id"])
     if not (content and images.save_title(media_type, tmdb_id, content)):
-        content = await _from_seerr(title["poster"] if PATH_PATTERN.fullmatch(title["poster"]) else "")
+        content = await _from_seerr(title["poster"])
         if not (content and images.save_title(media_type, tmdb_id, content)):
             if len(_MISSING) > MAX_REMEMBERED:        # a safeguard: the memory does not grow for ever
                 _MISSING.clear()
@@ -163,7 +152,7 @@ async def provisional_poster(media_type: str, tmdb_id: str) -> tuple[bytes, str]
             return None
         # Seerr served the image, so it serves images: the state is fixed at once, without waiting for
         # a sync (somebody just switched the option on in Seerr).
-        write_images_state(True)
+        await asyncio.to_thread(write_images_state, True)
     return images.load_title(media_type, tmdb_id)
 
 

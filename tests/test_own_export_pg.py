@@ -112,13 +112,13 @@ check(cr_file.read_text(encoding="utf-8") == written, "a text-mode read (the res
 check(tasks._sql_value("plain 'text' \\ 50%") == "'plain ''text'' \\ 50%'",
       "a text without a carriage return stays in the standard notation (a backslash is a character)")
 cr_file.write_bytes("-- Jellyscope backup (own export)\nINSERT INTO t VALUES ('a\r\nb\rc');\n".encode("utf-8"))
-check(tasks._read_export(cr_file) == "-- Jellyscope backup (own export)\nINSERT INTO t VALUES ('a\r\nb\rc');\n",
+check("".join(tasks._export_parts(cr_file)) == "-- Jellyscope backup (own export)\nINSERT INTO t VALUES ('a\r\nb\rc');\n",
       "today's restore reads an older export without changing its line ends")
 # On Windows text mode wrote every \n as \r\n - inside a text too. Our writers write \n on every system now; an
 # older export made on Windows (its header line ends with \r\n) is read as before, with universal newlines -
 # kept as it is, every line feed inside a text would come back as \r\n (found by the review, 22. 11. 2026).
 cr_file.write_bytes("-- Jellyscope backup (own export)\r\nINSERT INTO t VALUES ('a\r\nb');\r\n".encode("utf-8"))
-check(tasks._read_export(cr_file) == "-- Jellyscope backup (own export)\nINSERT INTO t VALUES ('a\nb');\n",
+check("".join(tasks._export_parts(cr_file)) == "-- Jellyscope backup (own export)\nINSERT INTO t VALUES ('a\nb');\n",
       "an older export made on Windows is read with universal newlines")
 import inspect  # noqa: E402
 
@@ -187,7 +187,7 @@ print()
 print("--- the restore through the application does not translate ---")
 source = (PROJECT / "jellyscope" / "tasks.py").read_text(encoding="utf-8")
 body = source[source.index("def _restore_postgres"):source.index("def _find_psql")]
-check("_raw.cursor()" in body and "cursor.execute(content)" in body,
+check("_raw.cursor()" in body and "cursor.execute(part)" in body,
       "the own export runs directly through the driver")
 check("conn.execute(content)" not in body,
       "not through the wrapper, which would double the per cents and rewrite the question marks in the data")
@@ -225,7 +225,7 @@ if db.database_config().is_postgres:
     stale = []
     with db.connect() as conn:
         for table in tasks.BACKED_UP_TABLES:
-            if "id" not in db.columns_of(conn, table):
+            if "id" not in conn.table_columns(table):
                 continue
             sequence = dict(conn.execute("SELECT pg_get_serial_sequence(?, 'id') AS s", (table,)).fetchone())["s"]
             if not sequence:

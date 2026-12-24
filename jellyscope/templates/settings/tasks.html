@@ -1,12 +1,5 @@
-{# A Settings section: scheduled tasks, backups and purging history
-
-   Included from `settings.html` through `{% include %}`, so it has the same
-   context - variables are not passed, they are simply available.
-
-   Macros are imported here, not in the parent: relying on a
-   `{% from %}` leaking in from somewhere means a dependency that is not
-   visible and works only by chance. #}
-{% from "_macros.html" import running_task %}
+{# A Settings section: scheduled tasks, backups and purging history #}
+{% from "_macros.html" import running_task, row_class, whole_table_button, table_window with context %}
 
 {# ================================================================== #}
 <div class="card">
@@ -23,7 +16,7 @@
     <p class="card-note" style="margin-top:14px">
         {% if last_library_scan %}
             {{ _("Library") }}: {{ last_library_scan.started_at | relative }}
-            &middot; {{ last_library_scan.status }}
+            &middot; {{ _(last_library_scan.status) }}
             {% if last_library_scan.status == 'stopped' and last_library_scan.message %}
                 <br>{{ stored_text(last_library_scan.message, last_library_scan.message_values) }}
             {% endif %}
@@ -240,20 +233,29 @@
         </form>
         {% endfor %}
     </div>
+</div>
 
-    {% if backups %}
-    <div class="table-wrap" style="margin-top:18px">
-        <table>
+{# A card of its own: the window with the whole table copies the first table of the card its button is in. #}
+{% if backups %}
+<div class="card" id="backups">
+    <div class="card-head">
+        <h2>{{ _("Existing backups") }}</h2>
+        <p class="card-note">{{ _("each can be downloaded, restored or deleted") }}</p>
+    </div>
+    {# On a narrow card the size and the age stand under the name, so the buttons are in sight (wrapper-by-width). #}
+    <div class="table-wrap wrapper-by-width">
+        <table class="table-dense">
             <thead><tr>
-                <th>{{ _("Existing backups") }}</th><th class="num">{{ _("Size") }}</th>
-                <th class="num">{{ _("Created#feminine") }}</th><th><span class="visually-hidden">{{ _("Actions") }}</span></th>
+                <th>{{ _("Name") }}</th><th class="num wide-wrapper-only">{{ _("Size") }}</th>
+                <th class="num wide-wrapper-only">{{ _("Created#feminine") }}</th><th><span class="visually-hidden">{{ _("Actions") }}</span></th>
             </tr></thead>
             <tbody>
             {% for row in backups %}
-            <tr>
-                <td><code style="font-size:12px">{{ row.name }}</code></td>
-                <td class="num">{{ row.size_bytes | bytes }}</td>
-                <td class="num muted">{{ row.created_at | relative }}</td>
+            <tr class="{{ row_class(loop.index) }}">
+                <td><code style="font-size:12px">{{ row.name }}</code>
+                    <div class="cell-sub narrow-wrapper-only">{{ row.size_bytes | bytes }}, {{ row.created_at | relative }}</div></td>
+                <td class="num wide-wrapper-only">{{ row.size_bytes | bytes }}</td>
+                <td class="num muted wide-wrapper-only">{{ row.created_at | relative }}</td>
                 <td class="num">
                     <div class="btn-row" style="justify-content:flex-end">
                         <a class="btn" href="/settings/backup/download?name={{ row.name | urlencode }}">
@@ -263,7 +265,7 @@
                            Hence an emphatic confirmation - and hence Jellyscope
                            first saves the current state, see restore_backup(). #}
                         <form method="post" action="/settings/backup/restore"
-                              data-confirm="{{ (_("Restore the database from backup") ~ " " ~ row.name ~ "?\n\n" ~ _("This overwrites ALL current data. The state before the restore is saved as another backup first, and the application then restarts.")) }}">
+                              data-confirm="{{ (_("Restore the database from backup") ~ " " ~ row.name ~ "?\n\n" ~ _("This overwrites ALL current data. The state before the restore is saved as another backup first, and the application then restarts.") ~ " " ~ _("Accounts, passwords and API keys go back to that time too, also those deleted or changed since.")) }}">
                             <input type="hidden" name="name" value="{{ row.name }}">
                             <button data-keep-scroll class="btn" type="submit">{{ _("Restore") }}</button>
                         </form>
@@ -281,8 +283,9 @@
             </tbody>
         </table>
     </div>
-    {% endif %}
+    {{ whole_table_button(backups | length) }}
 </div>
+{% endif %}
 
 
 {# `id` is not decoration: after forgetting and after restoring the page returns here
@@ -304,9 +307,9 @@
             {{ _('This applies only once the "Clearing out the history" task above is switched on. Without it nothing is deleted. Playback that is running right now is never deleted.') }}
             <br>
             {% if purge.total %}
-                {{ _("The history holds") }} <strong>{{ purge.total | number }}</strong>
-                {{ _("playbacks") }}{% if purge.oldest %}, {{ _("the oldest from") }}
-                {{ purge.oldest[:10] | czech_date }}{% endif %}.
+                {{ _("The history holds") }} <strong>{{ _n("{n} playbacks", purge.total) }}</strong>
+                {%- if purge.oldest %}, {{ _("the oldest from") }}
+                {{ purge.oldest | date }}{% endif %}.
                 {% if purge.leaving %}
                     <br><span class="badge warning"><span class="dot"></span>{{ _("with this setting it would remove") }}
                     {{ _n("{n} playbacks", purge.leaving) }}</span>
@@ -426,7 +429,7 @@
         </table>
 
         <p class="card-note">
-            {{ _("You upload a backup under Settings → Database. These are pruned like any other backup, by how many you keep. When the last one goes, the viewer leaves this list too.") }}
+            {{ _("Restore it under Existing backups: it brings back the whole database of that time. These are pruned like any other backup, by how many you keep. When the last one goes, the viewer leaves this list too.") }}
         </p>
 
         <div class="btn-row">
@@ -446,6 +449,7 @@
 
         <p class="card-note">
             {{ _("The account stays in Jellyfin, so the next sync will see it again, just without the history.") }}
+            {% if seerr_connected %}{{ _("Requests from Seerr stay, under the viewer's name: they can be deleted only in Seerr.") }}{% endif %}
         </p>
 
         <div class="btn-row">
@@ -509,7 +513,7 @@
     {% if last_tech_scan %}
     <p class="card-note" style="margin-top:14px">
         {{ _("Last analysis") }}: {{ last_tech_scan.started_at | relative }}
-        &middot; {{ _("status") }}: {{ last_tech_scan.status }}
+        &middot; {{ _("status") }}: {{ _(last_tech_scan.status) }}
         &middot; {{ _("done") }} {{ last_tech_scan.items_ok | number }},
         {{ _("failed") }} {{ last_tech_scan.items_failed | number }}
         {% if last_tech_scan.message %}<br>{{ stored_text(last_tech_scan.message, last_tech_scan.message_values) }}{% endif %}
@@ -536,13 +540,10 @@
        the archive. We say it in the first sentence - returning episodes from the archive is
        exactly the part a person often comes back here for. #}
     <p class="card-note">
-        {{ _("It straightens the library as well as the history: an episode whose file was replaced in Jellyfin comes back from the archive to the live one, watched time and all. A library sync on its own does not do this.") }}
+        {{ _("It straightens the library as well as the history: a title whose file was replaced in Jellyfin gets back what the archive holds of it, watched time and all.") }}
     </p>
     <p class="card-note" style="margin-top:8px">
         {{ _("Duplicate records appeared when two collectors ran against one database by mistake, typically an old version of the app next to a new one. The collector now prevents that on its own.") }}
-    </p>
-    <p class="card-note" style="margin-top:8px">
-        {{ _("Records attached to the wrong episode are left over from a bug in TMDB merging: for an episode it used the id of the whole series, so the history of every episode collapsed onto one. The repair uses the episode name kept in the record.") }}
     </p>
 
     {# The rules belong on the screen, not only in the code. With a function that deletes
@@ -583,14 +584,11 @@
                 <td class="num strong">{{ duplicate_rows | number }}</td>
             </tr>
             <tr>
-                <td>{{ _("Records on the wrong episode") }}</td>
-                <td class="num strong">{{ misplaced_rows | number }}</td>
-            </tr>
-            <tr>
                 <td>
                     {{ _("The same viewing from two sources") }}
                     <div class="card-note">
                         {{ _("Jellystat and Playback Reporting each record a different moment, so the same film shows up twice, offset. It is recognised by an equally long playback of the same title on the same device within one day.") }}
+                        {{ _("What one source has repeatedly was played repeatedly and stays.") }}
                     </div>
                 </td>
                 <td class="num strong">{{ import_duplicate_rows | number }}</td>
@@ -672,5 +670,4 @@
     </p>
 </div>
 
-
-{# ================================================================== #}
+{% if backups %}{{ table_window() }}{% endif %}

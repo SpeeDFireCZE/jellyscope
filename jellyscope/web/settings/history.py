@@ -3,19 +3,20 @@
 A part of the subpackage web/settings (see jellyscope/web/settings/__init__.py)."""
 from __future__ import annotations
 
-import asyncio
 from fastapi import APIRouter, Depends, File, Form, Request, UploadFile
 from fastapi.responses import HTMLResponse, RedirectResponse
 from typing import Any
 
-from ... import i18n, importers, purge, tasks
+from ... import formatting, i18n, importers, purge, tasks
 from ..base import (
     BACK_TO_IMPORT,
+    _backup_failed,
     _clamp,
     _context,
     _flash,
     _form_number,
     _import_message,
+    on_loop,
     require_admin,
     templates,
 )
@@ -25,8 +26,7 @@ router = APIRouter()
 
 
 @router.post("/settings/history/forget")
-async def history_forget(request: Request, user_id: str = Form(""),
-                         account: dict[str, Any] = Depends(require_admin)):
+def history_forget(request: Request, user_id: str = Form(""), account: dict[str, Any] = Depends(require_admin)):
     """Deletes the history of one viewer. The account stays in Jellyfin.
 
     A route of its own, not a part of the tasks form: it is a one-off change of
@@ -43,19 +43,13 @@ async def history_forget(request: Request, user_id: str = Form(""),
         return RedirectResponse("/settings?section=tasks#purge",
                             status_code=303)
 
-    backup = await tasks.backup_before_delete()
-    if backup.get("status") != "ok":
-        _flash(request,
-               "History was not deleted because the backup that comes first failed: {reason}",
-               "error", reason=backup.get("message") or "?")
-        return RedirectResponse("/settings?section=tasks#purge",
-                            status_code=303)
+    backup = on_loop(tasks.backup_before_delete)
+    if _backup_failed(request, backup, "History was not deleted because the backup that comes first failed: {reason}"):
+        return RedirectResponse("/settings?section=tasks#purge", status_code=303)
 
     # Into the bin, not straight away: the viewer is gone from the statistics at once, but
-    # until the night it can be taken back - see purge.restore_from_bin(). The move runs
-    # in a thread, so that a large history does not stop serving the other pages.
-    result = await asyncio.to_thread(
-        purge.forget_user, user_id, True, str(backup.get("file") or ""))
+    # until the night it can be taken back - see purge.restore_from_bin().
+    result = purge.forget_user(user_id, True, str(backup.get("file") or ""))
     # `purge.forget_user()` wrote the log already. A second line
     # about the same action would only be in the way in the log.
     when = tasks.deferred_compaction_time()
@@ -64,20 +58,19 @@ async def history_forget(request: Request, user_id: str = Form(""),
            "until {when}; after that it is deleted for good.",
            "success",
            user=result["name"] or user_id, n=result["deleted"],
-           when=when.strftime("%d.%m. %H:%M") if when else "?")
+           when=formatting.moment_label(when) if when else "?")
     return RedirectResponse("/settings?section=tasks#purge",
                             status_code=303)
 
 
 @router.post("/settings/history/restore")
-async def history_restore(request: Request, event: str = Form(""),
-                          account: dict[str, Any] = Depends(require_admin)):
+def history_restore(request: Request, event: str = Form(""), account: dict[str, Any] = Depends(require_admin)):
     """Puts a viewer who is in the bin back into the history.
 
     It is no dangerous action - nothing is deleted, only what was cleared away a
     moment ago comes back - so it asks nothing and has no window of its own.
     """
-    result = await asyncio.to_thread(purge.restore_from_bin, _form_number(event))
+    result = purge.restore_from_bin(_form_number(event))
     if not result["returned"]:
         _flash(request,
                "Could not bring it back; there is no such thing in the bin any more.", "error")

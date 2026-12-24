@@ -11,6 +11,8 @@ from __future__ import annotations
 import logging
 import os
 import secrets
+import sys
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -36,6 +38,20 @@ log = logging.getLogger("jellyscope.config")
 BASE_DIR = Path(
     os.environ.get("JELLYSCOPE_HOME") or Path(__file__).resolve().parent.parent
 ).resolve()
+
+
+# The environment the process was started with, before .env and the time zone of Settings are written into it.
+STARTED_WITH = dict(os.environ)
+
+
+def replace_process() -> None:
+    """Starts the application anew in this process's place - the restart from Settings and from the outage page.
+
+    With the environment this process was started with. Inheriting the current one, the new process kept every value the
+    old .env had (a value that is there is never overwritten): a leaked SECRET_KEY went on signing the cookies although
+    the file had a new one (the audit of 22 Dec 2026). An OSError when the process cannot be replaced.
+    """
+    os.execve(sys.executable, [sys.executable, *sys.argv], STARTED_WITH)
 
 
 def _load_dotenv(path: Path) -> None:
@@ -100,6 +116,26 @@ class Config:
 
 
 _cached: Config | None = None
+# TZ as the environment and .env have it: the zone that holds while none is chosen in Settings (use_time_zone).
+_zone_outside: str | None = None
+
+
+def use_time_zone(name: str) -> None:
+    """The zone chosen in Settings into the environment; "" = back to the one from outside.
+
+    Writing out times takes the choice by itself (formatting.zone()), but SQL splits into days and hours - SQLite by
+    the modifier 'localtime', PostgreSQL by the connection's zone. Both read the zone of the OPERATING SYSTEM, so it
+    has to be in the environment before a connection opens. `tzset()` is unix only: on Windows the split into days
+    goes by the machine.
+    """
+    zone = name or _zone_outside
+    if zone:
+        os.environ["TZ"] = zone
+    else:
+        os.environ.pop("TZ", None)
+    if hasattr(time, "tzset"):
+        time.tzset()
+
 
 # The shortest signing key that is taken for one: the generated one has 64 characters, a stored one is used from 32.
 SHORTEST_SECRET_KEY = 32
@@ -107,23 +143,22 @@ SHORTEST_SECRET_KEY = 32
 
 def load_config(reload: bool = False) -> Config:
     """Returns the configuration. The second time just the one read before (cache)."""
-    global _cached
+    global _cached, _zone_outside
     if _cached is not None and not reload:
         return _cached
 
     _load_dotenv(BASE_DIR / ".env")
+    if _cached is None:                 # later the zone of Settings is in it
+        _zone_outside = os.environ.get("TZ")
 
-    db_path = Path(os.environ.get("DATABASE_PATH", "data/jellyscope.db"))
-    if not db_path.is_absolute():
-        db_path = BASE_DIR / db_path
-
+    # A key left empty in .env is the default: an empty HOST would be every interface.
     _cached = Config(
         # rstrip("/") - so it works even when the user writes the address with a slash at the end
         jellyfin_url=os.environ.get("JELLYFIN_URL", "http://localhost:8096").rstrip("/"),
         jellyfin_api_key=os.environ.get("JELLYFIN_API_KEY", "").strip(),
-        database_path=db_path,
-        host=os.environ.get("HOST", "127.0.0.1"),
-        port=int(os.environ.get("PORT", "8097")),
+        database_path=BASE_DIR / (os.environ.get("DATABASE_PATH", "").strip() or "data/jellyscope.db"),
+        host=os.environ.get("HOST", "").strip() or "127.0.0.1",
+        port=_port(),
         secret_key=os.environ.get("SECRET_KEY", "").strip() or _generated_secret_key(),
         secure_cookies=_flag("SECURE_COOKIES"),
         forwarded_allow_ips=os.environ.get("FORWARDED_ALLOW_IPS", "").strip(),
@@ -132,6 +167,14 @@ def load_config(reload: bool = False) -> Config:
         our_image=_flag("JELLYSCOPE_DOCKER"),
     )
     return _cached
+
+
+def _port() -> int:
+    """PORT, empty = 8097. Nonsense ends the start with a sentence, not a traceback."""
+    text = os.environ.get("PORT", "").strip() or "8097"
+    if text.isascii() and text.isdigit() and 0 < int(text) < 65536:
+        return int(text)
+    raise SystemExit(f"PORT has to be a number from 1 to 65535, not {text!r}. Correct it in .env or in the environment.")
 
 
 def warn_about_short_secret_key(config: Config) -> bool:

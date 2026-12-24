@@ -1,11 +1,4 @@
-{# A Settings section: accounts of Jellyscope, passwords and roles
-
-   Included from `settings.html` through `{% include %}`, so it has the same
-   context - variables are not passed, they are simply available.
-
-   Macros are imported here, not in the parent: relying on a
-   `{% from %}` leaking in from somewhere means a dependency that is not
-   visible and works only by chance. #}
+{# A Settings section: accounts of Jellyscope, passwords and roles #}
 {% from "_macros.html" import permissions_tree %}
 
 {# ================================================================== #}
@@ -18,17 +11,14 @@
        signed-in browser could overwrite the admin's password and lock them
        out. #}
     <a class="btn primary" href="/account">{{ _("Change your password") }}</a>
-    {% if account.is_admin %}
     <button class="btn" type="button" data-modal="modal-add">
         {{ _("Add user") }}
     </button>
     <button class="btn" type="button" data-modal="modal-other-password">
         {{ _("Change another account's password") }}
     </button>
-    {% endif %}
 </div>
 
-{% if account.is_admin %}
 <div class="card">
     <div class="card-head">
         <h2>{{ _("Jellyscope accounts") }}</h2>
@@ -142,8 +132,6 @@
         </table>
     </div>
 </div>
-{% endif %}
-{% if account.is_admin %}
 <dialog class="modal" id="modal-add" aria-labelledby="modal-add-title">
     <form method="dialog" class="modal-head">
         <h2 id="modal-add-title">{{ _("Add user") }}</h2>
@@ -277,7 +265,7 @@
         {{ permissions_tree(permissions.tree, dashboard_name, css_class="permissions-tree") }}
 
         <label class="switch" style="margin-top:14px">
-            <input type="checkbox" name="anonymise" {{ 'checked' if permissions.anonymizace }}>
+            <input type="checkbox" name="anonymise" {{ 'checked' if permissions.anonymise }}>
             <span>{{ _("Hide viewers' names and addresses") }}</span>
         </label>
 
@@ -306,7 +294,6 @@
 
 <script src="/static/js/settings-accounts.js?v={{ asset_version }}" defer></script>
 
-{% endif %}
 
 
 {# ================================================================== #}
@@ -358,7 +345,6 @@
     </div>
 </div>
 
-{% if account.is_admin %}
 {# ------------------------------------------------------------------ #}
 {# Who may make an API key of their own (on My account). An admin     #}
 {# always may. A key has exactly its owner's permissions, so this     #}
@@ -387,4 +373,3 @@
         </div>
     </form>
 </div>
-{% endif %}

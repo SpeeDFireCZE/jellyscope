@@ -187,7 +187,7 @@ bazarr.live.CACHE.clear()
 print()
 print("--- G) Interface and an unknown time format ---")
 interface = admin.get("/settings?section=interface").text
-check('name="ui_max_rows_arr"' in interface and 'name="ui_rows_arr"' in interface, "the field „Řádků v tabulkách *Arr“ with Bazarr alone too")
+check('name="ui_max_rows_arr"' in interface, "the field „Řádků v tabulkách *Arr“ with Bazarr alone too")
 SENTENCE = "Čas části historie se nepodařilo přečíst"
 check(SENTENCE not in admin.get("/settings?section=arr").text, "with a time that was read the card says nothing")
 with db.connect() as conn:

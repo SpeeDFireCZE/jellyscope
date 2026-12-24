@@ -17,11 +17,9 @@ Run:
 """
 from __future__ import annotations
 
-import io
 import os
 import sys
 import tempfile
-from contextlib import redirect_stdout
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -63,12 +61,12 @@ def newest_playback() -> datetime:
 db.init_db()
 
 print("--- the first seed ---")
-first = demodata.prepare(quiet=True)
+first = demodata.prepare()
 check(first["items"] > 0 and first["plays"] > 0, f"the data came about ({first})")
 check(demodata.age_hours() is not None and demodata.age_hours() < 1,
       "and it is remembered when")
 check(not demodata.is_stale(), "fresh data are not stale")
-again = demodata.prepare(quiet=True)
+again = demodata.prepare()
 check(again == {"items": 0, "plays": 0, "users": 0},
       "a second run the same day makes nothing")
 plays = count("playback")
@@ -95,7 +93,7 @@ check(demodata.is_stale(), "after three days it is stale")
 check((datetime.now(timezone.utc) - before) > timedelta(days=2),
       f"and the newest playback really is old ({before:%Y-%m-%d})")
 
-refreshed = demodata.prepare(quiet=True)
+refreshed = demodata.prepare()
 check(refreshed["plays"] > 0, "a run makes the data again")
 check(count("playback") == plays and count("items") == titles
       and count("users") == people,
@@ -113,7 +111,7 @@ print("--- an old demo without a stamp is refreshed too ---")
 db.set_setting(demodata.SEED_KEY, "")
 db.forget_settings()
 check(demodata.is_stale(), "without a stamp = stale (a demo from before the refreshing)")
-check(demodata.prepare(quiet=True)["plays"] > 0, "and it is made again")
+check(demodata.prepare()["plays"] > 0, "and it is made again")
 
 print()
 print("--- a changed content version makes the data again, fresh or not ---")
@@ -139,7 +137,7 @@ def fresh_with(version: str | None) -> None:
 
 fresh_with("1")
 check(not demodata.is_stale(), "the data are fresh (younger than a day)")
-changed = demodata.prepare(quiet=True)
+changed = demodata.prepare()
 check(changed["items"] > 0 and changed["plays"] > 0 and changed["users"] > 0,
       f"an older stored version makes them again ({changed})")
 check(db.get_setting(VERSION_KEY, "") == str(current), "and the current version is stored then")
@@ -148,15 +146,11 @@ check(count("playback") == plays and count("items") == titles and count("users")
 
 fresh_with(None)
 check(db.get_setting(VERSION_KEY, "") == "", "a demo from before the versions has no version key")
-printed = io.StringIO()
-with redirect_stdout(printed):
-    missing = demodata.prepare()
-check(missing["plays"] > 0, "a missing version counts as 1 and the data are made again")
-check("content" in printed.getvalue(), f"the demo says why it makes them again: {printed.getvalue().strip()!r}")
+check(demodata.prepare()["plays"] > 0, "a missing version counts as 1 and the data are made again")
 check(db.get_setting(VERSION_KEY, "") == str(current), "and the version is stored")
 
 fresh_with(str(current))
-check(demodata.prepare(quiet=True) == {"items": 0, "plays": 0, "users": 0},
+check(demodata.prepare() == {"items": 0, "plays": 0, "users": 0},
       "the same version and fresh data: nothing is made")
 check(count("accounts") == 1, "the accounts do not multiply")
 

@@ -75,7 +75,6 @@ def titles() -> dict[int, dict]:
 
 
 BOOKS = recorded_response(READARR_RESPONSES, "book")      # 11 and 12 by the first author, 21 and 22 by the second
-AUTHORS = recorded_response(READARR_RESPONSES, "author")
 EDITIONS = recorded_response(READARR_RESPONSES, "edition")      # every edition of every book (the list of books carries the monitored one only)
 ISBNS_11 = [e["isbn13"] for e in EDITIONS if e["bookId"] == 11]
 NOW = db.utcnow()
@@ -273,7 +272,7 @@ handlers["readarr"] = readarr_handler(requests)
 
 print()
 print("--- E) deleting the downloaded data ---")
-check(readarr.delete_data() > 0 and titles() == {} and (db.forget_settings() or True)
+check(asyncio.run(readarr.delete_downloaded_data()) > 0 and titles() == {} and (db.forget_settings() or True)
       and db.get_setting("arr_readarr_titles", "") == "" and db.get_setting("arr_readarr_titles_version", "") == "",
       "deleting Readarr's data deletes its books and the list's fetch mark")
 check(db.query_value("SELECT COUNT(*) FROM book") == 1, "the books library itself is not touched")

@@ -1,6 +1,6 @@
 """Bazarr: subtitles for series and movies (the API client, settings, history, the live state).
 
-Bazarr is the third app of the *Arr page (beside Sonarr and Radarr): it has a card in Settings → *Arr
+Bazarr is one of the apps of the *Arr page: it has a card in Settings → *Arr
 and a tab on the *Arr page. It has a package of its own like every app under `arr/`: Sonarr and Radarr
 stand on the pair grab → import of a file, Bazarr knows the language, the provider and the match
 score. The door of the package - whoever writes `from jellyscope.arr import bazarr` gets everything
@@ -27,7 +27,6 @@ from .api_data import api_stats
 from .live import live_state
 from .settings import check_connection, is_connected, save_settings, stored_settings
 from .sync import (
-    delete_data,
     delete_downloaded_data,
     event_count,
     event_from_history,
@@ -47,7 +46,6 @@ __all__ = [
     "BazarrClient",
     "BazarrError",
     "check_connection",
-    "delete_data",
     "delete_downloaded_data",
     "detect_format",
     "event_count",

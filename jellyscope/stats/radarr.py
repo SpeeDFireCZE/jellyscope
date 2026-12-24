@@ -13,8 +13,9 @@ Three notions almost everything stands on:
   indexer, the client, the protocol and the source (RSS, search, a manual pick...) are taken from it. The Blackhole
   client does not report `download_id` with a grab - then the last not yet paired grab of the same item without
   `download_id` before the import is taken.
-* **Upgrade** - deleting a file with the reason `Upgrade`. Radarr writes it when taking a better version, so it pairs
-  with an import of the same item within ten minutes (forward and back): that import is an upgrade, not a new
+* **Upgrade** - deleting a file with the reason `Upgrade`. Radarr writes it when taking a better version, before the new
+  file is moved or copied into the library, so it pairs with the next import of the same item (within three hours - a
+  big file on a slow disk; stats/shared.py, `_pair_upgrades`): that import is an upgrade, not a new
   movie.
 
 Pairing and percentiles are computed in Python over rows picked by one query - SQL would need window functions for
@@ -35,6 +36,7 @@ from .shared import (
     UNKNOWN,
     UPGRADE_PAIRING_WINDOW,
     _downloads,
+    _failed_downloads,
     _local,
     _pair_grabs,
     _pair_upgrades,
@@ -63,7 +65,7 @@ def _is_upgrade(row: dict[str, Any]) -> bool:
 def _analysis(days: Any) -> dict[str, Any]:
     """The period's events with the neighbours needed for pairing, already paired.
 
-    A month before the period is picked too (grabs of the imports in the period) and ten minutes after it (the
+    A month before the period is picked too (grabs of the imports in the period) and three hours after it (the
     import of an upgrade right before the end). Only what is in the period counts into the numbers then.
     """
     period = _as_period(days)
@@ -96,6 +98,7 @@ def _analysis(days: Any) -> dict[str, Any]:
         "upgrade_import": import_by_upgrade,
         "upgrade_imports": {i["arr_id"] for i in import_by_upgrade.values()},
         "downloads": [d for d in downloads if in_period(d["grab"])],
+        "failed_downloads": _failed_downloads(grabs, [f for f in failed_by_end if in_period(f)]),
     }
 
 
@@ -282,14 +285,16 @@ def radarr_upgrades(days: Any = 30, analysis: dict[str, Any] | None = None, titl
     upgrades = r["upgrades"]
     item_count = len({d["item_id"] for d in upgrades})
     transitions: Counter = Counter()
+    # Counted by the movie's id, not by its name: Radarr calls both "Dune", and one renamed in it is one. The newest name holds.
     by_title: Counter = Counter()
-    title_id_by_name: dict[str, Any] = {}        # name -> the movie's id in Radarr (for the link, see radarr_detail_links)
+    names: dict[Any, dict[str, Any]] = {}
     trigger_counts: Counter = Counter()
     for d in upgrades:
         new_import = r["upgrade_import"].get(d["arr_id"])
         transitions[(d["quality"] or UNKNOWN, (new_import or {}).get("quality") or UNKNOWN)] += 1
-        by_title[d["title"] or UNKNOWN] += 1
-        title_id_by_name.setdefault(d["title"] or UNKNOWN, d["title_id"])
+        key = d["title_id"] if d["title_id"] is not None else d["title"]
+        by_title[key] += 1
+        names[key] = {"title": d["title"] or UNKNOWN, "title_id": d["title_id"]}
         g = r["grab_imports"].get(new_import["arr_id"]) if new_import else None
         trigger_counts[_trigger(g["source"]) if g else "unknown"] += 1
     return {
@@ -298,8 +303,8 @@ def radarr_upgrades(days: Any = 30, analysis: dict[str, Any] | None = None, titl
         "per_item": round(len(upgrades) / item_count, 2) if item_count else 0,
         "transitions": [{"z": old_quality, "to": new_quality, "count": n} for (old_quality, new_quality), n in
                      sorted(transitions.items(), key=lambda p: (-p[1], p[0]))],
-        "titles": [{"title": t, "count": n, "title_id": title_id_by_name.get(t)}
-                   for t, n in sorted(by_title.items(), key=lambda p: (-p[1], p[0]))[:max(0, int(titles))]],
+        "titles": [{**names[k], "count": n}
+                   for k, n in sorted(by_title.items(), key=lambda p: (-p[1], names[p[0]]["title"], str(p[0])))[:max(0, int(titles))]],
         "how": dict(trigger_counts),
         "how_all": dict(Counter(_trigger(g["source"]) for g in r["grabs_list"])),
     }
@@ -315,26 +320,23 @@ def radarr_first() -> str:
                               (OLDEST_HISTORY,), default="") or "")
 
 
-def radarr_failures(days: Any = 30) -> int:
-    """How many downloads failed in the period."""
-    period = _as_period(days)
-    return int(db.query_value(
-        "SELECT COUNT(*) FROM radarr_event WHERE event_type = 'downloadFailed' AND happened_at >= ? AND happened_at < ?",
-        (period.since, period.until)) or 0)
+def radarr_failures(days: Any = 30, analysis: dict[str, Any] | None = None) -> int:
+    """How many downloads failed in the period - releases, as in radarr_indexer_reliability, not the items in them."""
+    return (analysis or _analysis(days))["failed_downloads"]
 
 
 # ---------------------------------------------------------------------------
 # Links into the library
 # ---------------------------------------------------------------------------
 
-def radarr_library(title_ids: Iterable[Any] | None = None) -> dict[int, dict[str, str]]:
+def radarr_library(title_ids: Iterable[Any]) -> dict[int, dict[str, str]]:
     """Radarr's movies that are in the library: {the movie's id in Radarr: the detail and the poster}.
 
     The value is `{"detail_url", "poster_id", "poster_tag"}`: the address of the detail in the library and the
     movie's poster for the route /image/ (the same as "Recently added", so the same file in the image cache).
 
-    `title_ids` limits the search to the movies the card really draws (a few dozen rows) - without them the whole
-    Radarr library would be looked up in the library on every page load. Without them (`None`) all movies.
+    Only for `title_ids`, the movies the card really draws (a few dozen rows) - the whole Radarr library would be
+    looked up on every page load otherwise.
 
     Only movies that really are in the library - a movie Radarr is still downloading is not in the result and the
     card leaves it without a link (a link leading nowhere is worse than none). It pairs by the movie's TMDB id
@@ -345,11 +347,8 @@ def radarr_library(title_ids: Iterable[Any] | None = None) -> dict[int, dict[str
     record); a movie in two different libraries to the item with the lower id, so that the link is the same every
     time.
     """
-    if title_ids is None:
-        rows = db.query_all("SELECT title_id, tmdb_id FROM radarr_title")
-    else:
-        rows = db.query_all_in("SELECT title_id, tmdb_id FROM radarr_title WHERE title_id IN ({})",
-                               sorted({int(i) for i in title_ids if isinstance(i, int)}))
+    rows = db.query_all_in("SELECT title_id, tmdb_id FROM radarr_title WHERE title_id IN ({})",
+                           sorted({int(i) for i in title_ids if isinstance(i, int)}))
     movies: dict[str, dict[str, str]] = {}
     candidates = db.query_all_in(
         "SELECT id, tmdb_id, main_id, image_tag FROM items WHERE type = 'Movie' AND is_missing = 0 AND tmdb_id IN ({})",
@@ -360,7 +359,7 @@ def radarr_library(title_ids: Iterable[Any] | None = None) -> dict[int, dict[str
     return {r["title_id"]: movies[r["tmdb_id"]] for r in rows if r["tmdb_id"] in movies}
 
 
-def radarr_detail_links(title_ids: Iterable[Any] | None = None) -> dict[int, str]:
+def radarr_detail_links(title_ids: Iterable[Any]) -> dict[int, str]:
     """Where a movie's link from the cards leads: {the movie's id in Radarr: the address of the detail in the library} (see radarr_library)."""
     return {title_id: title["detail_url"] for title_id, title in radarr_library(title_ids).items()}
 

@@ -5,13 +5,14 @@ from __future__ import annotations
 
 import hashlib
 import re
+from collections.abc import Callable, Coroutine
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
-from .. import detailed_map, formatting, geoip, scanner
-from .base import _context, _flash, require_admin, require_login, spawn, templates
+from .. import detailed_map, geoip
+from .base import _context, _flash, _task_running, require_admin, require_login, spawn, templates
 from .dashboards import _registry_page
 from .periods import _days
 
@@ -37,27 +38,24 @@ def network_page(request: Request, days: int | None = None,
         request, account, days=days, **_registry_page(request, account, NETWORK_CARDS, days)))
 
 
+def _start(request: Request, task: Callable[[], Coroutine[Any, Any, None]], name: str, started: str) -> RedirectResponse:
+    """A download of the map's: only fired off, the page waits for it (`?wait=task`). Under the task lock - when another
+    one (or this one) is running, a second does not start."""
+    if _task_running(request):
+        return RedirectResponse("/network#map", status_code=303)
+    spawn(task(), name)
+    _flash(request, started, "info")
+    return RedirectResponse("/network?wait=task#map", status_code=303)
+
+
 @router.post("/network/geoip")
 async def network_geoip(request: Request,
                         account: dict[str, Any] = Depends(require_admin)):
-    """Downloads (or refreshes) the GeoLite2 database for the map.
+    """Downloads (or refreshes) the GeoLite2 database for the map - a background task (_start).
 
-    The only action in the app that reaches elsewhere than Jellyfin - and only on
-    a click. Hence the administrator may start it, not everybody signed in.
+    It reaches outside the home network, so only the administrator may start it, not everybody signed in.
     """
-    if not geoip.library_installed():
-        _flash(request, "The maxminddb library is missing, and the database cannot be read without it.",
-               "error")
-        return RedirectResponse("/network#map", status_code=303)
-
-    result = await geoip.download()
-    if result.get("status") == "ok":
-        _flash(request, "The GeoLite2 database has been downloaded ({size}).", "success",
-               size=formatting.bytes_human(result["byte_count"]))
-    else:
-        _flash(request, "The download failed: {reason}", "error",
-               reason=result.get("message", "?"))
-    return RedirectResponse("/network#map", status_code=303)
+    return _start(request, geoip.start_task, "GeoLite2", "The download of the GeoLite2 database has started. The page refreshes by itself.")
 
 
 @router.post("/network/detailed-map")
@@ -65,17 +63,10 @@ async def network_detailed_map(request: Request,
                                account: dict[str, Any] = Depends(require_admin)):
     """Downloads the detailed map (Natural Earth 1:10M) - a background task.
 
-    It takes a few minutes (downloading about 75 MB and cutting into tiles), so it
-    is only fired off and the page waits (`?wait=task`). Under the task lock - when
-    another one (or this one) is running, a second does not start.
+    It takes a few minutes (downloading about 75 MB and cutting into tiles).
     """
-    if scanner.is_scan_running():
-        _flash(request, "Another task is already running, wait for it to finish.", "warning")
-        return RedirectResponse("/network#map", status_code=303)
-    spawn(detailed_map.start_task(), "detailed map")
-    _flash(request, "The detailed map download has started. It takes a few minutes; the page refreshes by itself.",
-           "info")
-    return RedirectResponse("/network?wait=task#map", status_code=303)
+    return _start(request, detailed_map.start_task, "detailed map",
+                  "The detailed map download has started. It takes a few minutes; the page refreshes by itself.")
 
 
 @router.post("/network/detailed-map/delete")
@@ -85,8 +76,7 @@ def network_detailed_map_delete(request: Request,
 
     Not during a task: the download would write the map again once finished.
     """
-    if scanner.is_scan_running():
-        _flash(request, "Another task is already running, wait for it to finish.", "warning")
+    if _task_running(request):
         return RedirectResponse("/network#map", status_code=303)
     detailed_map.delete()
     _flash(request, "The detailed map is deleted.", "success")

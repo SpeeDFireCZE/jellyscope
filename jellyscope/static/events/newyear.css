@@ -72,14 +72,6 @@
 .event-effect .rocket { width: 3px; height: 13px; margin-left: -1px; border-radius: 2px; }
 .event-effect .spark { width: 5px; height: 5px; margin: -2px 0 0 -2px; border-radius: 50%; }
 
-/* Without motion: the system says "reduce motion", or the account switched it off. */
-@media (prefers-reduced-motion: reduce) {
-    :root[data-event="newyear"] .brand-logo *,
-    :root[data-event="newyear"] .brand-ornaments * { animation: none !important; }
-}
-:root[data-event="newyear"][data-event-motion="0"] .brand-logo *,
-:root[data-event="newyear"][data-event-motion="0"] .brand-ornaments * { animation: none !important; }
-
 /* The game: a rocket (games/newyear.js). The lighter pulses with a ring until
    somebody takes it; the target at the end of the fuse glows. */
 .event-scene .lighter { cursor: grab; }

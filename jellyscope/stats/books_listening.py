@@ -24,9 +24,10 @@ from collections import Counter, defaultdict
 from typing import Any
 
 from .. import db, formatting
+from .genres import split_genres
 from .kinds import only_books
 from .periods import OLDEST_HISTORY, _as_period
-from .shared import local_fast
+from .shared import _people, local_fast
 
 TICKS = 10_000_000
 # A book that somebody has opened for at least this many seconds is "read" ("what nobody reads" leaves it out).
@@ -44,10 +45,6 @@ def work_key(kind: str, title_key: Any, item_id: Any) -> str:
     part starting with "id:" and without "|" is an item id, never a title key.
     """
     return f"{kind}:{title_key}" if title_key else f"{kind}:id:{item_id}"
-
-
-def _split(text: Any) -> list[str]:
-    return [part.strip() for part in str(text or "").split("|") if part.strip()]
 
 
 def books_works_index(library_id: str | None = None) -> dict[str, dict[str, Any]]:
@@ -199,19 +196,14 @@ def books_heatmap(analysis: dict[str, Any]) -> list[list[float]]:
 
 def books_readers(analysis: dict[str, Any]) -> list[dict[str, Any]]:
     """Readers and listeners from the most hours: seconds and the work they spent the most time with."""
-    people: dict[str, dict[str, Any]] = {}
-    works_by_person: dict[str, Counter] = defaultdict(Counter)
-    for x in analysis["rows"]:
-        person_key = x["user_id"] or "name:" + str(x["user_name"])
-        person = people.setdefault(person_key, {"user_id": x["user_id"], "user_name": x["user_name"], "seconds": 0})
-        person["seconds"] += x["watched_seconds"]
-        works_by_person[person_key][x["work"]] += x["watched_seconds"]
-    for person_key, person in people.items():
-        top = sorted(works_by_person[person_key].items(), key=lambda pair: (-pair[1], pair[0]))
-        info = _work_info(analysis, top[0][0]) if top else None
-        person["work_id"] = info["id"] if info else None
-        person["work"] = info["title"] if info else ""
-    return sorted(people.values(), key=lambda c: (-c["seconds"], str(c["user_name"] or "").lower()))
+    readers = []
+    for person, plays in _people(analysis["rows"]):
+        seconds: Counter = Counter()
+        for x in plays:
+            seconds[x["work"]] += x["watched_seconds"]
+        info = _work_info(analysis, min(seconds, key=lambda work: (-seconds[work], work)))
+        readers.append({**person, "work_id": info["id"] if info else None, "work": info["title"] if info else ""})
+    return readers
 
 
 def _work_info(analysis: dict[str, Any], key: str) -> dict[str, Any] | None:
@@ -270,7 +262,7 @@ def books_genres(analysis: dict[str, Any]) -> list[dict[str, Any]]:
     """Genres by time. A book with more genres counts for each."""
     seconds_by_genre: Counter = Counter()
     for x in analysis["rows"]:
-        for genre in set(_split(x["genres"])):
+        for genre in set(split_genres(x["genres"])):
             seconds_by_genre[genre] += x["watched_seconds"]
     return [{"genre": z, "seconds": s} for z, s in sorted(seconds_by_genre.items(), key=lambda pair: (-pair[1], pair[0]))]
 

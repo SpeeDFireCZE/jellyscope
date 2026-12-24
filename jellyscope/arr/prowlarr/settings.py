@@ -25,7 +25,7 @@ from .client import NAME, ProwlarrClient, ProwlarrError
 
 SETTINGS_PREFIX = "arr_prowlarr"
 # Measuring the indexers' status in the background (watch.py): the switch, the interval in seconds and its bounds. Under
-# a minute adds little - Prowlarr itself leaves a failing indexer out for at least a few minutes.
+# a minute adds little - the shortest time Prowlarr leaves a failing indexer out for is a minute.
 WATCH_ENABLED, WATCH_INTERVAL = f"{SETTINGS_PREFIX}_watch_enabled", f"{SETTINGS_PREFIX}_watch_interval"
 WATCH_DEFAULT, WATCH_MINIMUM, WATCH_MAXIMUM = 60, 15, 600
 

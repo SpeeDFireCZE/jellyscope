@@ -42,10 +42,6 @@ TABLES: list[str] = list(db.TABLES)
 BATCH_SIZE = 500
 
 
-def _columns(conn: db.Connection, table: str) -> list[str]:
-    return sorted(conn.table_columns(table))
-
-
 def copy_all(source: dialect.DatabaseConfig,
              target: dialect.DatabaseConfig) -> dict[str, Any]:
     """Copies all the data from the source database to the target one."""
@@ -85,28 +81,20 @@ def copy_all(source: dialect.DatabaseConfig,
                 src.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
             else:
                 src._raw.execute("BEGIN")
-            # The bin of forgotten viewers (db.PLAYBACK_BIN) is not in the schema - it
-            # is created when it is needed. When the source has it, it is
-            # moved too: otherwise a forgotten viewer could not be brought
-            # back after the conversion.
-            tables = list(TABLES)
-            if db.columns_of(src, db.PLAYBACK_BIN):
-                db._ensure_playback_bin(dst)
-                tables.append(db.PLAYBACK_BIN)
+            # The bin of forgotten viewers too (db._ensure_playback_bin made it on both sides at their start): otherwise
+            # a forgotten viewer could not be brought back after the move.
+            tables = [*TABLES, db.PLAYBACK_BIN]
 
             # We delete in the opposite order to filling - for the same reason
             # we fill from the top: the foreign keys.
             for table in reversed(tables):
                 current_table = table
-                if db.columns_of(dst, table):
-                    dst.execute(f"DELETE FROM {table}")
+                dst.execute(f"DELETE FROM {table}")
 
             for table in tables:
                 current_table = table
-                shared = [c for c in _columns(src, table) if c in dst.table_columns(table)]
-                if not shared:
-                    continue
-
+                there = dst.table_columns(table)
+                shared = [column for column in src.table_columns(table) if column in there]
                 column_list = ", ".join(shared)
                 placeholders = ", ".join("?" for _ in shared)
                 insert = f"INSERT INTO {table} ({column_list}) VALUES ({placeholders})"
@@ -118,7 +106,7 @@ def copy_all(source: dialect.DatabaseConfig,
                     if not rows:
                         break
                     dst.executemany(
-                        insert, [[dict(row)[c] for c in shared] for row in rows]
+                        insert, [[row[c] for c in shared] for row in rows]
                     )
                     total += len(rows)
 
@@ -151,7 +139,7 @@ def _fix_sequences(conn: db.Connection, tables: list[str]) -> None:
     would forget a new table again.
     """
     for table in tables:
-        if "id" not in db.columns_of(conn, table):
+        if "id" not in conn.table_columns(table):
             continue
         sequence = dict(conn.execute(
             "SELECT pg_get_serial_sequence(?, 'id') AS s", (table,)).fetchone())["s"]

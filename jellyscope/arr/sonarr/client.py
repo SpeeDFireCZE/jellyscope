@@ -2,7 +2,7 @@
 
 The API is at `<address>/api/v3/...` and the key goes in the `X-Api-Key` header. The connection,
 errors and the key's protection are in the shared core (`jellyscope/services.py`) - only Sonarr's
-requests are here. `SonarrError` carries a Czech template and the values apart, so it can be
+requests are here. `SonarrError` carries a template and the values apart, so it can be
 translated into the language of whoever reads it, and the key is never in it.
 
     async with SonarrClient(url, key) as client:
@@ -77,8 +77,7 @@ class SonarrClient(HttpClient):
     async def history_since(self, date: str) -> list[dict[str, Any]]:
         """The whole history since `date` (ISO 8601, UTC) without paging, with the series and the episode.
 
-        A longer read limit: the first sync fetches the whole history, and with a big library it has
-        tens of thousands of records.
+        For the increment of an hour or two: the whole history and a long gap are read by `history_page`.
         """
         return await self._get("history/since", {"date": date, **INCLUDE}, timeout=DEFAULT_TIMEOUT) or []
 
@@ -88,7 +87,7 @@ class SonarrClient(HttpClient):
         The whole history in one answer (`history/since` from the year 2000) is hundreds of MB with a
         big library - every record carries the whole series. Page by page only one is in memory.
         """
-        # Newest first for what is newer than a mark after a long gap (sync._page_by_page, audit 14 Dec 2026, A6-02).
+        # Newest first for what is newer than a mark after a long gap (history_sync._page_by_page, audit 14 Dec 2026, A6-02).
         params = {"page": page, "pageSize": size, "sortKey": "date",
                   "sortDirection": "descending" if newest_first else "ascending", **INCLUDE}
         return await self._get("history", params, timeout=DEFAULT_TIMEOUT) or {}
@@ -103,7 +102,7 @@ class SonarrClient(HttpClient):
         return await self._object("queue", {"pageSize": 100, "includeUnknownSeriesItems": "true", **INCLUDE})
 
     async def whole_queue(self) -> dict[str, Any]:
-        """The whole queue in one page for the live card "Stahuje se": `{"records": [...], "total": n}`.
+        """The whole queue in one page for the live card "Downloading": `{"records": [...], "total": n}`.
 
         With the series and the episode, so the series' name and id are at hand at once - for a series
         added a minute ago too. Only QUEUE_FIELDS are read from every object: the app's messages and

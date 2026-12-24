@@ -203,20 +203,20 @@ def translated(message: str, language: str = "cs") -> str:
 
 
 check(translated("database ready", "en") == "database ready", "in English (the source) nothing is translated")
-check(translated("database ready") == "databaze pripravena", f"in Czech yes ({translated('database ready')})")
+check(translated("database ready") == "databáze připravena", f"in Czech yes ({translated('database ready')})")
 check(translated("this is not in the dictionary") == "this is not in the dictionary",
       "a missing translation does not throw the message away")
 
 # Names from the interface are translated too - a Czech reader would otherwise read
-# "naplanovana uloha: Recently added titles".
+# "naplánovaná úloha: Recently added titles".
 from jellyscope import tasks as _tasks  # noqa: E402
 
-check(translated("scheduled task: " + _tasks.TASKS["recent"].name) == "naplanovana uloha: Nově přidané tituly",
+check(translated("scheduled task: " + _tasks.TASKS["recent"].name) == "naplánovaná úloha: Nově přidané tituly",
       "the task's name in the message is translated too (marked as a name from the interface)")
 # Any other value is data: a token, a library, a status that happens to equal an English key
 # ("Overview", "error") must stay as it is for a Czech reader.
-check(translated("backup deleted: Overview") == "zaloha smazana: Overview", "a value equal to a key stays as it is")
-check(translated("backup deleted: jellyscope-20260818.db") == "zaloha smazana: jellyscope-20260818.db",
+check(translated("backup deleted: Overview") == "záloha smazána: Overview", "a value equal to a key stays as it is")
+check(translated("backup deleted: jellyscope-20260818.db") == "záloha smazána: jellyscope-20260818.db",
       "and the file's name stays as it is")
 # With a message the dictionary does not know (from uvicorn, say), the values are left
 # alone - anything can be in them and translating data would be a mistake.

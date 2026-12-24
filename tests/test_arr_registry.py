@@ -56,7 +56,7 @@ from _package import substitute  # noqa: E402
 from jellyscope import (  # noqa: E402
     accounts, db, scanner, seerr, cards, cards_lidarr, cards_radarr, cards_readarr, cards_sonarr, cards_base, services, stats, tasks,
 )
-from jellyscope.arr import bazarr, lidarr, prowlarr, radarr, readarr, registry, sonarr  # noqa: E402
+from jellyscope.arr import bazarr, download_queue, history_sync, lidarr, prowlarr, radarr, readarr, registry, sonarr  # noqa: E402
 from jellyscope.arr.bazarr import sync as bazarr_sync  # noqa: E402
 
 failures = 0
@@ -81,30 +81,37 @@ print("--- A) the registry ---")
 check(list(registry.APPS) == ["sonarr", "radarr", "lidarr", "readarr", "bazarr", "prowlarr"] and registry.APPS["sonarr"].name == "Sonarr"
       and registry.APPS["radarr"].key == "radarr" and registry.APPS["lidarr"].name == "Lidarr",
       f"Sonarr, Radarr, Lidarr, Readarr, Bazarr and Prowlarr in the tabs' order ({list(registry.APPS)})")
-check({a.template for a in registry.APPS.values()} == {f"arr_{key}.html" for key in registry.APPS}
-      and {a.already_running for a in registry.APPS.values()} == {registry.ALREADY_RUNNING},
-      "every app has its own page template (arr_<app>.html); all report \"already running\" the same way")
-check([key for key, a in registry.APPS.items() if a.delete_note] == ["prowlarr"],
-      "only Prowlarr has an extra note in the deletion dialog (it keeps its history for a limited time)")
+check({a.template for a in registry.APPS.values()} == {f"arr_{key}.html" for key in registry.APPS},
+      "every app has its own page template (arr_<app>.html)")
+check([key for key, a in registry.APPS.items() if a.delete_note] == ["sonarr", "radarr", "lidarr", "readarr", "prowlarr"],
+      "the deletion dialog says what does not come back: the history of titles the app no longer has, Prowlarr's older than its limit")
 fields = {f.name for f in dataclasses.fields(registry.App)}
 check(fields >= {"key", "name", "stored_settings", "save_settings", "check_connection", "synchronize", "sync_running",
                  "sync_state", "event_count", "delete_downloaded_data", "cards", "sections", "template", "period",
                  "key_hint"}, f"an app carries everything the web and the task need ({sorted(fields)})")
 check(all(a.template and a.sections and a.key_hint for a in registry.APPS.values()), "each has a page template, sections and a hint for the key")
 
-# What the apps share is written once - in services.py. Three copied versions would drift apart in time.
+# What the apps share is written once - in services.py, history_sync.py and download_queue.py. Copies would drift apart in time.
 check(not any(hasattr(package, "synchronize_all") for package in (sonarr, radarr, lidarr, readarr, bazarr, prowlarr))
       and not any("def synchronize_all" in text(f"arr/{app}/sync.py") for app in registry.APPS),
       "a single function syncs every app (registry.synchronize_all) - a copy in one app's package would leave the others out")
-check(registry.ALREADY_RUNNING is services.SYNC_ALREADY_RUNNING is sonarr.sync.ALREADY_RUNNING is radarr.sync.ALREADY_RUNNING
-      is lidarr.sync.ALREADY_RUNNING is readarr.sync.ALREADY_RUNNING is bazarr.sync.ALREADY_RUNNING is seerr.sync.ALREADY_RUNNING is prowlarr.sync.ALREADY_RUNNING,
-      "\"the sync is already running\" is one shared sentence, not eight copies")
+check(registry.ALREADY_RUNNING is services.SYNC_ALREADY_RUNNING is history_sync.SYNC_ALREADY_RUNNING is bazarr.sync.ALREADY_RUNNING
+      is seerr.sync.ALREADY_RUNNING is prowlarr.sync.ALREADY_RUNNING, "\"the sync is already running\" is one shared sentence, not copies of it")
 all_sources = "".join(f.read_text(encoding="utf-8") for f in (PROJECT / "jellyscope").rglob("*.py"))
 check(all_sources.count('"{name} sync is already running."') == 1 and all_sources.count('"The app cannot be enabled without an address."') == 1
       and all_sources.count('"The app cannot be enabled without an API key."') == 1,
       "the sentence about a running sync and the rules for switching on (address, key) are in the sources once")
 for package in (sonarr, radarr, lidarr, readarr, bazarr, prowlarr, seerr):
     check("save_service_settings(" in inspect.getsource(package.settings), f"the package {package.__name__.rsplit('.', 1)[-1]}'s settings store through the shared function")
+STEPS = {"synchronize": "synchronize", "refresh_counts": "refresh_counts", "delete_downloaded_data": "delete_downloaded_data",
+         "sync_running": "is_running", "sync_state": "state", "event_count": "count"}
+for package in (sonarr, radarr, lidarr, readarr):
+    history, queue, own = package.sync.HISTORY, package.progress.QUEUE, (package.NAME, f"{package.NAME.lower()}_event")
+    check(isinstance(history, history_sync.HistorySync) and (history.name, history.table) == own
+          and all(getattr(package, door).__func__ is getattr(history_sync.HistorySync, step) for door, step in STEPS.items()),
+          f"{package.NAME}: every step of the sync is the shared one (arr/history_sync.py), over the app's own table")
+    check(isinstance(queue, download_queue.DownloadQueue) and (queue.name, queue.table) == own
+          and package.download_state.__func__ is download_queue.DownloadQueue.state, "... and its queue the shared one (arr/download_queue.py)")
 check(services.is_connected({"enabled": True, "url": "http://x", "has_key": True})
       and not services.is_connected({"enabled": True, "url": "", "has_key": True})
       and not services.is_connected({"enabled": False, "url": "http://x", "has_key": True})
@@ -171,7 +178,7 @@ check(asyncio.run(sonarr.SonarrClient("http://sonarr.test", "k").status()).get("
       "and the faked app still answers with the recorded answer")
 UNFAKED_REQUESTS.clear()
 fake_radarr()
-radarr.delete_data()
+asyncio.run(radarr.delete_downloaded_data())
 results = asyncio.run(registry.synchronize_all())
 
 check(asyncio.run(radarr_app.delete_downloaded_data()) > 0 and radarr_app.event_count() == 0, "deleting the downloaded data through the registry")
@@ -282,9 +289,9 @@ check(task is not None and tasks.is_enabled(task), "the task is switched on by d
 # A manual and a scheduled sync meet - the task is to say "already running" (nothing happens), not "chyba - " with
 # an empty or an old text; and it fetches the other app.
 state_before = db.get_setting("arr_sonarr_state", "")
-sonarr.sync._RUNNING.add(sonarr.NAME)
+sonarr.sync.HISTORY.running = True
 result = asyncio.run(tasks.run_now("arr"))
-sonarr.sync._RUNNING.discard(sonarr.NAME)
+sonarr.sync.HISTORY.running = False
 check(result["status"] == "ok" and "Sonarr: synchronizace už běží" in result["message"]
       and "Radarr: 0 nových záznamů" in result["message"], f"concurrency: the task says Sonarr is already running and fetches Radarr ({result})")
 check(db.get_setting("arr_sonarr_state", "") == state_before, "concurrency does not overwrite the app's state")
@@ -336,7 +343,7 @@ check("Lidarr · Největší převzatá alba" in d and "Sonarr · Největší p�
 lidarr.live.CACHE.clear()
 lidarr.save_settings(False, "http://lidarr.test", "")
 db.forget_settings()
-lidarr.delete_data()
+asyncio.run(lidarr.delete_downloaded_data())
 check(registry.connected() == ["sonarr", "radarr"], "Lidarr disconnected again for the rest of the test")
 
 print()
@@ -378,7 +385,7 @@ for package in (readarr, lidarr):
     package.live.CACHE.clear()
     package.save_settings(False, f"http://{package.NAME.lower()}.test", "")
     db.forget_settings()
-    package.delete_data()
+    asyncio.run(package.delete_downloaded_data())
 check(registry.connected() == ["sonarr", "radarr"], "Readarr and Lidarr disconnected again for the rest of the test")
 
 print()

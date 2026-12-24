@@ -100,8 +100,8 @@ for zone in ("UTC", "Europe/Prague", "America/New_York"):
     # so a fixed "20" failed every winter (and New York after its change).
     expected_hour = start.astimezone(ZoneInfo(zone)).hour
     db.set_setting("app_timezone", zone)
-    curve = stats.bandwidth_timeline(7, points=30)
-    label = curve[0]["label"] if curve else ""
+    curve = [point for point in stats.bandwidth_live(7) if point["mbit"]]
+    label = curve[len(curve) // 2]["label"] if curve else ""
     history = formatting.datetime_human(start.strftime(db.TIME_FORMAT))
     matches = label.split()[-1].startswith(f"{expected_hour:02d}:")
     check(matches, f"{zone}: chart {label}, history {history}")

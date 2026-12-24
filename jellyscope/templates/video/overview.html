@@ -3,6 +3,7 @@
 {% block title %}{{ _("Overview") }} &middot; Jellyscope{% endblock %}
 
 {% block content %}
+<h1 class="visually-hidden">{{ _("Movies & series") }} &middot; {{ _("Overview") }}</h1>
 {# The cards come from the registry (jellyscope/cards.py, cards.OVERVIEW): the route
    sends only those the account may see, with their data, and show_card() draws them
    with the live wrapper (_card.html) - the same as a custom dashboard. Here is only

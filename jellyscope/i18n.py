@@ -187,7 +187,7 @@ def _load_folder(folder: Path) -> dict[str, dict[str, str]]:
         return {}
     languages: dict[str, dict[str, str]] = {}
     for path in sorted(folder.glob("*.json")):
-        code = path.stem.lower()
+        code = path.stem.lower().replace("_", "-")      # Weblate's "pt_BR" - the page's lang and its scripts need "pt-br"
         if code == SOURCE_LANGUAGE:
             continue
         sentences = _load(path)
@@ -285,20 +285,15 @@ def current_language() -> str:
     return server_language()
 
 
-# The language fallen back on when a translation is missing: English, the source.
-# Whoever switches German on while the translation is two thirds done reads the
-# rest in English - the language nearly everybody who got as far as a media server
-# can read.
-FALLBACK_LANGUAGE = "en"
-
-
 def translate(text: str, language: str | None = None) -> str:
     """Translates a sentence.
 
     When the translation in the target language is missing, the English
     template's text is shown (a key with a note without its note), and a text
     that is no key comes back as it is. So an unfinished translation is half
-    English, never empty - see FALLBACK_LANGUAGE.
+    English, never empty: whoever switches German on while it is two thirds
+    done reads the rest in the language nearly everybody who got as far as
+    a media server can read.
     """
     language = language or current_language()
     if language != SOURCE_LANGUAGE:

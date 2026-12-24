@@ -132,7 +132,7 @@ foreign = {**grab, "data": {**grab["data"], "protocol": "2", "releaseSource": "4
 r = lidarr.event_from_history(foreign)
 check(r["protocol"] == "torrent" and r["source"] == "InteractiveSearch" and r["size_bytes"] is None,
       "a numeric protocol and source translate into names, a size that is no number = unknown")
-check(set(r) == set(lidarr.sync.COLUMNS), "the row has exactly the columns of Lidarr's table")
+check(set(r) == set(lidarr.sync.HISTORY.columns), "the row has exactly the columns of Lidarr's table")
 deletion = next(x for x in HISTORY if x["eventType"] == "trackFileDeleted" and x["data"].get("reason") == "Upgrade")
 check(lidarr.event_from_history(deletion)["reason"] == "Upgrade", "the reason the file was deleted (Upgrade)")
 failed = next(x for x in HISTORY if x["eventType"] == "downloadFailed")
@@ -155,10 +155,11 @@ requests.clear()
 mark = db.get_setting("arr_lidarr_last_sync", "")
 result = asyncio.run(lidarr.synchronize(transport=app_with_history(HISTORY, requests)))
 check(count() == n and result["new_count"] == 0, f"a repeated sync doubles nothing ({result})")
-expected = (datetime.strptime(mark, db.TIME_FORMAT) - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ") if mark else "?"
-check(f"since {expected}" in requests and not any(q.startswith("page ") for q in requests), f"the second time it asks since the last sync minus an hour ({requests} vs {expected})")
+newest = str(db.query_value("SELECT MAX(happened_at) FROM lidarr_event"))
+expected = min(datetime.strptime(mark, db.TIME_FORMAT) - timedelta(hours=1), datetime.strptime(newest, db.TIME_FORMAT) - timedelta(minutes=1)).strftime("%Y-%m-%dT%H:%M:%SZ") if mark else "?"
+check(f"since {expected}" in requests and not any(q.startswith("page ") for q in requests), f"the second time it asks since the last sync minus an hour, never later than the newest event ({requests} vs {expected})")
 state = lidarr.sync_state()
-check(set(state) == {"at", "result", "new_count", "error"} and state["result"] == "ok" and state["error"] == "" and state["new_count"] == 0 and state["at"],
+check(set(state) == {"at", "ok_at", "result", "new_count", "error"} and state["result"] == "ok" and state["error"] == "" and state["new_count"] == 0 and state["at"],
       f"the sync state ({state})")
 check(lidarr.event_count() == n, "event_count counts the stored records")
 row = db.query_one("SELECT * FROM lidarr_event WHERE event_type = 'grabbed' AND source = 'InteractiveSearch'")
@@ -192,7 +193,7 @@ check("arr_lidarr_api_key" in db.SECRET_SETTINGS and "arr_lidarr_titles" in db.U
 
 print()
 print("--- C) 5000 records ---")
-lidarr.delete_data()
+asyncio.run(lidarr.delete_downloaded_data())
 big = [{**HISTORY[0], "id": 100000 + i} for i in range(5000)]
 big_requests: list[str] = []
 start = time.perf_counter()
@@ -200,7 +201,7 @@ result = asyncio.run(lidarr.synchronize(transport=app_with_history(big, big_requ
 duration = time.perf_counter() - start
 check(count() == 5000 and result["new_count"] == 5000 and result["total"] == 5000 and duration < 10, f"5000 records in {duration:.1f} s")
 check(len([q for q in big_requests if q.startswith("page ")]) >= 5 and not any(q.startswith("since") for q in big_requests), "5000 records page by page")
-check(lidarr.delete_data() == 5000 and count() == 0 and db.get_setting("arr_lidarr_last_sync", "") == "", "deleting the downloaded data returns the count and clears the sync mark")
+check(asyncio.run(lidarr.delete_downloaded_data()) == 5000 and count() == 0 and db.get_setting("arr_lidarr_last_sync", "") == "", "deleting the downloaded data returns the count and clears the sync mark")
 asyncio.run(lidarr.synchronize(transport=app_with_history(HISTORY)))
 check(count() == n, "and the next sync fetches the whole history again")
 
@@ -248,13 +249,13 @@ print()
 print("--- E) deleting the downloaded data ---")
 asyncio.run(lidarr.synchronize(transport=app_with_history(HISTORY)))
 check(db.query_value("SELECT COUNT(*) FROM lidarr_title") == 4, "the albums are stored with the history")
-lidarr.sync._RUNNING.add(lidarr.NAME)
+lidarr.sync.HISTORY.running = True
 try:
-    lidarr.delete_data()
+    asyncio.run(lidarr.delete_downloaded_data())
     refused_during_sync = ""
 except lidarr.LidarrError as error:
     refused_during_sync = str(error)
-lidarr.sync._RUNNING.discard(lidarr.NAME)
+lidarr.sync.HISTORY.running = False
 check("running" in refused_during_sync and count() == n, f"downloaded data is not deleted during a sync ({refused_during_sync})")
 
 

@@ -12,6 +12,7 @@
 #   * When technical data comes from ffprobe, the container has to see the
 #     files: mount the library read-only and in Settings map the paths as
 #     Jellyfin sees them to the paths in the container.
+#   * What of this folder goes into the image is listed in .dockerignore.
 #   * Keep backups in /app/data (for example /app/data/backups). Anything
 #     outside the mounted folders is stored inside the container and is
 #     gone with the next build.

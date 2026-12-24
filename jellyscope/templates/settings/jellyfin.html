@@ -1,11 +1,4 @@
-{# A Settings section: the connection to the server and the generation
-
-   Included from `settings.html` through `{% include %}`, so it has the same
-   context - variables are not passed, they are simply available.
-
-   Macros are imported here, not in the parent: relying on a
-   `{% from %}` leaking in from somewhere means a dependency that is not
-   visible and works only by chance. #}
+{# A Settings section: the connection to the server and the generation #}
 {% from "_macros.html" import running_task, permissions_tree %}
 
 {# ================================================================== #}
@@ -26,7 +19,7 @@
             {# The key is never written into the page - it only shows whether there
                is one. An empty field means "keep the current one". #}
             <input type="password" id="jellyfin_api_key" name="jellyfin_api_key"
-                   autocomplete="off"
+                   autocomplete="new-password"
                    placeholder="{{ '••••••••••••' if has_api_key else '' }}">
             <p class="hint">
                 {{ _('Jellyfin → Dashboard → Advanced → API Keys → "+"') }}<br>
@@ -102,7 +95,7 @@
     {% if last_library_scan %}
     <p class="card-note" style="margin-top:14px">
         {{ _("Last synchronisation") }}: {{ last_library_scan.started_at | relative }}
-        &middot; {{ _("status") }}: {{ last_library_scan.status }}
+        &middot; {{ _("status") }}: {{ _(last_library_scan.status) }}
         {% if last_library_scan.message %}<br>{{ stored_text(last_library_scan.message, last_library_scan.message_values) }}{% endif %}
     </p>
     {% endif %}

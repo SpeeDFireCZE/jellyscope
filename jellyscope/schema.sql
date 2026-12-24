@@ -3,7 +3,7 @@
 --
 -- The whole shape of the data is described here, in one place, in plain SQL. When
 -- in half a year you wonder "what does the application actually store", the answer
--- is in this file and nowhere else.
+-- is in this file. (A column added later may be only in db.MIGRATIONS, with its note there.)
 --
 -- SQLite: the database is one file on the disk, nothing is installed.
 -- ---------------------------------------------------------------------------
@@ -57,11 +57,9 @@ CREATE TABLE IF NOT EXISTS items (
     date_created        TEXT,
     path                TEXT,               -- the path to the file as Jellyfin sees it
 
-    -- The identifier from The Movie Database. Unlike `id` (the ItemId
-    -- from Jellyfin) it survives transcoding or renaming the file - Jellyfin
-    -- then creates a new item with a new ItemId, but `tmdb_id` stays the
-    -- same. Thanks to it the same movie is recognised and its history of
-    -- playback is kept. See scanner._merge_by_tmdb().
+    -- The id in The Movie Database, for an episode its series' one. Unlike `id` (the ItemId from Jellyfin) it survives
+    -- transcoding or renaming the file - Jellyfin then creates a new item with a new ItemId. Thanks to it the same title is
+    -- recognised and its history of playback is kept (same_title.py).
     tmdb_id             TEXT,
 
     -- Genres separated by a bar ("Action|Sci-Fi"). A bar on purpose, not a
@@ -87,13 +85,13 @@ CREATE TABLE IF NOT EXISTS items (
     -- languages, unified to two-letter codes and stored as "cs,en,de"
     audio_languages     TEXT,
     subtitle_languages  TEXT,
-    default_audio_language TEXT,
+    default_audio_language TEXT,         -- the first audio track in the file
     -- Languages the NAME OF THE FILE promises but that cannot be given to a
     -- particular track (the name names fewer of them than there are tracks
     -- without a language). They are added to the summaries above, so the
     -- statistics know them; the tracks stay "not stated", since which one it is is not known.
     audio_from_name     TEXT,
-    subtitle_from_name  TEXT,            -- the first audio track in the file
+    subtitle_from_name  TEXT,
 
     synced_at           TEXT,
     -- 1 = not in Jellyfin any more. The item is not deleted - the history of
@@ -102,7 +100,10 @@ CREATE TABLE IF NOT EXISTS items (
     -- A copy of the same movie in one library (two files in two folders are two
     -- items in Jellyfin): the secondary copy has the id of the main one, else empty.
     -- The lists of titles group by it. See scanner/copies.py.
-    main_id           TEXT
+    main_id           TEXT,
+    -- When a sync stored the title for the first time; NULL = before 22. 12. 2026. A title that came here after the
+    -- same one was last seen in another library was moved (same_title.moved).
+    first_seen_at       TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_items_library ON items (library_id);
@@ -183,15 +184,12 @@ CREATE TABLE IF NOT EXISTS playback (
     position_ticks   INTEGER,
     is_paused        INTEGER NOT NULL DEFAULT 0,
 
-    -- The dimensions of the picture the session plays now. Taken straight from the
-    -- session, not from the table items: for an episode not synced yet the
-    -- resolution would be missing altogether.
-    -- The language playing right now. Beside audio_language, which holds the
-    -- first one found - each answers another question.
     -- The length of the programme as the session itself reports it (see
     -- media_runtime_ticks in collector.py). Without it the progress of an item
     -- not synced yet could not be computed.
     media_runtime_ticks       BIGINT,
+    -- The language playing right now. Beside audio_language, which holds the
+    -- first one found - each answers another question.
     current_audio_language    TEXT,
     current_subtitle_language TEXT,
     -- Since when the current combination of tracks plays and whether it was
@@ -214,8 +212,13 @@ CREATE TABLE IF NOT EXISTS playback (
     transcode_fps_sum   INTEGER NOT NULL DEFAULT 0,
     transcode_fps_samples   INTEGER NOT NULL DEFAULT 0,
     video_fps              INTEGER,
+    -- The picture the session plays now, straight from the session: for an episode not synced yet the resolution
+    -- would be missing altogether.
     video_width      INTEGER,
     video_height     INTEGER,
+    -- The keys of the records other sources (Playback Reporting, Jellystat) have of the same viewing, one on a line:
+    -- a source has one record of a viewing, so the tidy merges no other of it into this one.
+    merged_keys      TEXT,
     is_active        INTEGER NOT NULL DEFAULT 1
 );
 
@@ -375,8 +378,6 @@ CREATE TABLE IF NOT EXISTS scan_log (
     message_values TEXT             -- the values of `message` (a key) as JSON, i18n.message_parts
 );
 
--- Blocked sign-ins (login_blocks below): whoever guesses passwords gets a pause, and a longer
--- one when they go on. It holds over a restart, else waiting for an update would do.
 -- Tokens of the reading API (jellyscope/api.py).
 --
 -- The FINGERPRINT is stored, not the token - whoever reads the database gets no access.
@@ -420,6 +421,8 @@ CREATE TABLE IF NOT EXISTS forgettings (
 );
 
 
+-- Blocked sign-ins: whoever guesses passwords gets a pause, and a longer one when they go on.
+-- It holds over a restart, else waiting for an update would do.
 CREATE TABLE IF NOT EXISTS login_blocks (
     ip            TEXT PRIMARY KEY,
     level         INTEGER NOT NULL DEFAULT 0,  -- which block in a row
@@ -448,11 +451,10 @@ CREATE INDEX IF NOT EXISTS idx_scan_log_kind ON scan_log (kind, id);
 
 -- The history of Sonarr: what was grabbed, imported into the library or deleted, and when.
 -- The task "*Arr sync" downloads it (jellyscope/arr/sonarr/sync.py) from
--- /api/v3/history/since; it is a copy of the history in Sonarr, so it can be deleted
--- at any time (it is downloaded again). Every app of the *Arr page has tables of
--- its own - until 15. 11. 2026 Sonarr and Radarr had two shared ones (a database
--- in that shape is converted at start, see db._convert_arr_tables). The names
--- were Czech until 1.9.0 (converted by jellyscope/schema_names.py).
+-- /api/v3/history/since. A copy, and more: Sonarr deletes the history of a series with the
+-- series, and one installed anew starts with none (such records have a number below zero,
+-- arr/sonarr/sync.py) - what it no longer has is only here. Every app of the *Arr page has tables of
+-- its own.
 CREATE TABLE IF NOT EXISTS sonarr_event (
     arr_id        INTEGER PRIMARY KEY,        -- id of the history record in Sonarr
     event_type    TEXT NOT NULL,              -- eventType: grabbed, downloadFolderImported...
@@ -472,7 +474,8 @@ CREATE TABLE IF NOT EXISTS sonarr_event (
     reason        TEXT NOT NULL DEFAULT '',   -- a deleted file: Upgrade, Manual, MissingFromDisk...
     download_id   TEXT,                       -- pairs a grab with its import
     released_at   TEXT,                       -- when the episode aired (UTC)
-    cf_score      INTEGER                     -- the score of the custom formats
+    cf_score      INTEGER,                    -- the score of the custom formats
+    file_id       INTEGER                     -- fileId of an import: a file with several episodes is several records
 );
 CREATE INDEX IF NOT EXISTS idx_sonarr_event_type ON sonarr_event (event_type, happened_at);
 CREATE INDEX IF NOT EXISTS idx_sonarr_event_download ON sonarr_event (download_id);
@@ -534,8 +537,8 @@ CREATE TABLE IF NOT EXISTS radarr_title (
 );
 
 -- The history of Lidarr (jellyscope/arr/lidarr/sync.py): the same as for Sonarr, for music. A
--- grab is one record per album, an import one per track (`item_id` = trackId pairs the
--- upgrades of a track); `title` is the album and `artist` its artist (a deleted album: the
+-- grab is one record per album, an import one per track
+-- (`item_id` = trackId; an upgrade is paired by the album); `title` is the album and `artist` its artist (a deleted album: the
 -- name of the release, no artist). The history has no resolution - the quality is the format
 -- (FLAC, MP3-320...).
 CREATE TABLE IF NOT EXISTS lidarr_event (
@@ -544,7 +547,7 @@ CREATE TABLE IF NOT EXISTS lidarr_event (
     happened_at   TEXT NOT NULL,              -- UTC, db.TIME_FORMAT
     title         TEXT NOT NULL DEFAULT '',   -- the album (deleted: the name of the release)
     artist        TEXT NOT NULL DEFAULT '',   -- the artist's name
-    item_id       INTEGER,                    -- trackId: pairs the upgrades (NULL for an album's record)
+    item_id       INTEGER,                    -- trackId (NULL for an album's record)
     title_id      INTEGER,                    -- albumId
     artist_id     INTEGER,                    -- artistId
     quality       TEXT NOT NULL DEFAULT '',   -- FLAC, FLAC 24bit, MP3-320, AAC-256...
@@ -634,8 +637,7 @@ CREATE TABLE IF NOT EXISTS readarr_title (
 
 -- Requests from Seerr (jellyscope/seerr/sync.py): who asked for what and when, how the request was
 -- handled and when the title came into the library. The task "Seerr sync" downloads them whole; a
--- request deleted in Seerr stays here, marked. The names were Czech until 1.9.0 (converted by
--- jellyscope/schema_names.py).
+-- request deleted in Seerr stays here, marked.
 CREATE TABLE IF NOT EXISTS seerr_request (
     id                    INTEGER PRIMARY KEY,         -- the id of the request in Seerr
     media_type            TEXT NOT NULL,               -- movie / tv
@@ -669,8 +671,7 @@ CREATE INDEX IF NOT EXISTS idx_seerr_request_tmdb ON seerr_request (tmdb_id, med
 -- The subtitle history of Bazarr (jellyscope/arr/bazarr/sync.py): what happened to the subtitles
 -- of which episode or movie - downloaded, replaced by better ones, uploaded, deleted - in which
 -- language, from which provider and with what match. A copy of the history of Bazarr, can be
--- deleted at any time. Bazarr records have no number: a row is known by its fingerprint. The names
--- were Czech until 1.9.0 (converted by jellyscope/schema_names.py).
+-- deleted at any time. Bazarr records have no number: a row is known by its fingerprint.
 CREATE TABLE IF NOT EXISTS bazarr_event (
     fingerprint     TEXT PRIMARY KEY,           -- SHA-1 of what the record is known by (see sync.fingerprint)
     kind            TEXT NOT NULL,              -- episode / movie
@@ -697,8 +698,7 @@ CREATE INDEX IF NOT EXISTS idx_bazarr_event_inexact ON bazarr_event (time_exact)
 -- a day, so each is not stored on its own: the history of Prowlarr is summed up by hours, indexers,
 -- apps and kinds. A sum cannot be rewritten as a row - what is added once stays; which events are
 -- counted already the settings arr_prowlarr_last_id and arr_prowlarr_last_event_at tell (the number and
--- the time of the newest counted event; written in the same transaction as the sums). The names were
--- Czech until 1.9.0 (converted by jellyscope/schema_names.py).
+-- the time of the newest counted event; written in the same transaction as the sums).
 CREATE TABLE IF NOT EXISTS prowlarr_hour (
     hour           TEXT NOT NULL,              -- the start of the hour in UTC (YYYY-MM-DD HH:00:00)
     indexer_id     INTEGER NOT NULL,           -- the number of the indexer in Prowlarr (0 = unknown)

@@ -36,7 +36,13 @@ are at most twice the larger of their two stored intervals apart (`GAP_TIMES`): 
 run, Prowlarr did not answer) says nothing either way, and changing the task's interval today changes no past gap.
 An **outage** starts at the indexer's "failing since", but not before the last sample without it, and ends at the
 first later sample without it (or without the indexer); while the last sample is younger than its longest gap, the
-time up to now is measured too (the next sample is not late yet) and an outage seen in it is still running. The
+time up to now is measured too (the next sample is not late yet) and an outage seen in it is still running.
+
+Prowlarr leaves a failing indexer out for a minute, then for 5, 15 and 30 minutes, 1, 3, 6, 12 and 24 hours; between two
+blocks it waits for the next query. One that fails too starts a **longer** block with the same first failure: the
+indexer did not answer once in between, so the outage goes on through that wait (`_still_failing`) - an indexer dead
+for a day is one outage of a day, not nine of them and "available" whenever nobody asked. A query that works lowers
+the next block, so an indexer that fails now and then keeps its short outages. The
 availability is the share of the indexer's measured time outside outages, the outages' lengths count only measured
 time, and an outage crossing the period's edge counts only within the period.
 
@@ -56,18 +62,16 @@ from datetime import UTC, date, datetime, timedelta
 from typing import Any, NamedTuple
 
 from .. import db, formatting
-from .periods import END_OF_TIME, OLDEST_HISTORY, _as_period, _local_day
+from .periods import END_OF_TIME, OLDEST_HISTORY, _as_period, local_days
 from .shared import _local, _time
 
 QUERY_KINDS = ("query", "rss")
 _IN_PERIOD = "hour >= ? AND hour < ?"
 _BY_HOUR = ("SELECT hour, kind, SUM(event_count) AS event_count, SUM(failed_count) AS failed_count FROM prowlarr_hour"
             f" WHERE {_IN_PERIOD} AND kind IN ('query', 'rss') GROUP BY hour, kind ORDER BY hour")
-_BY_INDEXER = ("SELECT indexer_id, kind, SUM(event_count) AS event_count, SUM(failed_count) AS failed_count, SUM(response_sum) AS response_sum,"
+_BY_INDEXER = ("SELECT indexer_id, app, kind, SUM(event_count) AS event_count, SUM(failed_count) AS failed_count, SUM(response_sum) AS response_sum,"
                " SUM(response_count) AS response_count, SUM(with_results) AS with_results FROM prowlarr_hour"
-               f" WHERE {_IN_PERIOD} GROUP BY indexer_id, kind")
-_BY_APP = ("SELECT app, kind, SUM(event_count) AS event_count FROM prowlarr_hour"
-           f" WHERE {_IN_PERIOD} AND kind IN ('query', 'rss') GROUP BY app, kind")
+               f" WHERE {_IN_PERIOD} GROUP BY indexer_id, app, kind")
 # `being_grabbed` = Prowlarr knows the result: it downloaded itself, or the grab failed (only a downloaded one can fail).
 _GRABBED_BY_INDEXER = ("SELECT indexer_id, COUNT(*) AS grab_count,"
                        " SUM(CASE WHEN method = 'proxy' OR succeeded = 0 THEN 1 ELSE 0 END) AS being_grabbed,"
@@ -112,12 +116,12 @@ def prowlarr_indexer_names() -> dict[int, dict[str, Any]]:
 
 
 def prowlarr_analysis(days: Any = 30) -> dict[str, Any]:
-    """The period's sums all statistics compute from: by hour, by indexer, by app, grabbed releases by indexer and by
+    """The period's sums all statistics compute from: by hour, by indexer and app, grabbed releases by indexer and by
     app, and the indexers' names. Five queries with sums, no single events."""
     period = _as_period(days)
     bounds = (period.since, period.until)
     return {"hours": _whole(db.query_all(_BY_HOUR, bounds)), "indexers": _whole(db.query_all(_BY_INDEXER, bounds)),
-            "app": _whole(db.query_all(_BY_APP, bounds)), "grabbed_by_app": _whole(db.query_all(_GRABBED_BY_INDEXER, bounds)),
+            "grabbed_by_app": _whole(db.query_all(_GRABBED_BY_INDEXER, bounds)),
             "requested_app": _whole(db.query_all(_GRABBED_BY_APP, bounds)), "names": prowlarr_indexer_names()}
 
 
@@ -156,7 +160,7 @@ def prowlarr_who(days: Any = 30, analysis: dict[str, Any] | None = None) -> list
     """Who asks: by app the searches, RSS queries and grabbed releases, from the most active. An unknown app is ""."""
     r = analysis or prowlarr_analysis(days)
     by_app: dict[str, dict[str, Any]] = {}
-    for x in r["app"]:
+    for x in (x for x in r["indexers"] if x["kind"] in QUERY_KINDS):
         row = by_app.setdefault(x["app"], {"app": x["app"], "searches": 0, "rss": 0, "grabs": 0})
         row["searches" if x["kind"] == "query" else "rss"] += x["event_count"]
     for x in r["requested_app"]:
@@ -249,7 +253,7 @@ _RUN = 0
 _FIRST_SAMPLE = "SELECT MIN(sampled_at) FROM prowlarr_sample WHERE indexer_id = ?"
 _SAMPLE_BEFORE = "SELECT MAX(sampled_at) FROM prowlarr_sample WHERE indexer_id = ? AND sampled_at < ?"
 _SAMPLE_FROM = "SELECT MIN(sampled_at) FROM prowlarr_sample WHERE indexer_id = ? AND sampled_at >= ?"
-_SAMPLES = ("SELECT sampled_at, indexer_id, failing_since, last_failure, enabled_ids, interval_seconds, measured_until"
+_SAMPLES = ("SELECT sampled_at, indexer_id, failing_since, skipped_until, last_failure, enabled_ids, interval_seconds, measured_until"
             " FROM prowlarr_sample WHERE sampled_at >= ? AND sampled_at <= ? ORDER BY sampled_at, indexer_id")
 _FAILED_HOURS = f"SELECT DISTINCT hour, indexer_id FROM prowlarr_hour WHERE {_IN_PERIOD} AND kind IN ('query', 'rss') AND failed_count > 0"
 _ENABLED = "SELECT id FROM prowlarr_indexer WHERE enabled = 1 AND removed = 0"
@@ -425,11 +429,30 @@ def _pieces(stretches: list[Stretch], start: datetime, end: datetime) -> list[St
     return [(max(a, start), min(b, end)) for a, b in stretches if a < end and b > start]
 
 
+# Prowlarr's longest block (its EscalationBackOff.Periods): after it the next one is no longer.
+_LONGEST_BLOCK = timedelta(hours=24)
+
+
+def _block_length(row: dict[str, Any]) -> timedelta | None:
+    """How long Prowlarr leaves the indexer out this time: from its most recent failure - both by Prowlarr's own clock."""
+    failure, until = _moment(row["last_failure"]), _moment(row["skipped_until"])
+    return until - failure if failure and until else None
+
+
+def _still_failing(before: dict[str, Any], row: dict[str, Any]) -> bool:
+    """Does this block of the indexer go on where its last one (`before`) ended? The same first failure and a longer
+    block (or the longest again): no query worked in between - see the module's docstring."""
+    last, length = _block_length(before), _block_length(row)
+    return (bool(row["failing_since"]) and row["failing_since"] == before["failing_since"] and last is not None and length is not None
+            and (length > last or length >= _LONGEST_BLOCK))
+
+
 def _outages(samples: Samples, number: int) -> tuple[list[Outage], bool]:
     """One indexer's outages over the samples: [(start, end, its rows)] and whether the last one is still open.
 
     An outage starts at the indexer's "failing since" - not before the last sample without it (Prowlarr may keep the
-    time of a failure long gone), not after the sample that saw it - and ends at the first later sample without it.
+    time of a failure long gone), not after the sample that saw it - and ends at the first later sample without it,
+    unless the next block shows that the indexer was failing all along (_still_failing): then the last outage goes on.
     A sample the indexer was not there or not enabled in is a sample without it. One still open at the last sample
     ends there.
     """
@@ -446,6 +469,9 @@ def _outages(samples: Samples, number: int) -> tuple[list[Outage], bool]:
                 outages.append((current[0], moment, current[1]))
                 current = None
             clean = moment
+        elif current is None and outages and _still_failing(outages[-1][2][-1], row):
+            start, _, rows = outages.pop()
+            current = (start, [*rows, row])
         elif current is None:
             since = _moment(row["failing_since"]) or moment
             current = (min(max(since, clean) if clean else since, moment), [row])
@@ -458,12 +484,7 @@ def _outages(samples: Samples, number: int) -> tuple[list[Outage], bool]:
 
 def _strip_days(period: Any, now: datetime) -> list[date]:
     """The period's days in the app's zone, at most up to today."""
-    today = now.replace(tzinfo=UTC).astimezone(formatting.zone()).date()
-    first = _local_day(period.since_local, period.since)
-    try:
-        last = min(today, _local_day(period.until_local, period.until, end=True))
-    except (OverflowError, ValueError):     # an open end without its local form (END_OF_TIME does not shift into a zone)
-        last = today
+    first, last = local_days(period, now.replace(tzinfo=UTC).astimezone(formatting.zone()).date())
     return [first + timedelta(days=n) for n in range((last - first).days + 1)]
 
 
@@ -529,7 +550,8 @@ def prowlarr_availability(days: Any = 30, analysis: dict[str, Any] | None = None
     measured time it was not left out by Prowlarr (`availability`, None = nothing measured), how many seconds were
     measured and how many it was out, the count of outages, the longest one in seconds, the last failure (UTC),
     whether an outage still runs, the share of failed queries from the hourly history and one state per day of the
-    period (`days`: FINE, FAILED, OUTAGE, UNMEASURED - a day it was not there or not enabled is UNMEASURED).
+    period (`days`: FINE, FAILED, OUTAGE, UNMEASURED - a day it was not there or not enabled is UNMEASURED). `enabled` =
+    Prowlarr had it switched on at the last sync.
 
     The usual interval between samples is the one stored with them, not today's setting. The indexers are those
     Prowlarr has enabled now and those with queries or an outage in the period, from the most troublesome.
@@ -559,7 +581,7 @@ def prowlarr_availability(days: Any = 30, analysis: dict[str, Any] | None = None
         asked, named = queries.get(number, {}), r["names"].get(number, {})
         if number in enabled or asked.get("query_count") or found["outages"]:
             hit = found.pop("hit")
-            rows.append({"indexer_id": number, "name": named.get("name"), "removed": bool(named.get("removed")),
+            rows.append({"indexer_id": number, "name": named.get("name"), "removed": bool(named.get("removed")), "enabled": number in enabled,
                          "availability": 1 - found["down"] / total.total_seconds() if total else None, "measured": _seconds(total),
                          **found, "query_count": asked.get("query_count", 0), "failed_count": asked.get("failed_count", 0),
                          "failure_share": asked.get("failure_share"),

@@ -44,7 +44,7 @@ PACKAGE = PROJECT / "jellyscope" / "seerr"
 SUBMODULES: dict[str, list[str]] = {
     "client": ["NAME", "SeerrError", "SeerrClient"],
     "settings": ["stored_settings", "is_connected", "save_settings", "check_connection", "images_state", "settings_link"],
-    "sync": ["normalize_id", "request_row", "write_records", "synchronize", "sync_state", "delete_data",
+    "sync": ["request_row", "write_records", "synchronize", "sync_state",
              "delete_downloaded_data", "request_count", "sync_running"],
     # The pending requests' rows, the shared cache and titles - read by now.py, nothing at the door.
     "live": [],
@@ -53,7 +53,7 @@ SUBMODULES: dict[str, list[str]] = {
     # Both live cards loaded at once under one entry of the cache.
     "now": ["pending", "latest_requests"],
     # Provisional posters of titles that are not in Jellyfin (13. 11. 2026).
-    "posters": ["poster_path", "provisional_poster", "clean_up_posters", "forget_missing", "check_images"],
+    "posters": ["provisional_poster", "clean_up_posters", "forget_missing", "check_images"],
 }
 # Files of the package whose names are not at the door: the demo's made-up Seerr, imported only by the demo's seed
 # (demo_apps: the handler, and the sightings of the earlier syncs it replays).

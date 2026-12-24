@@ -50,7 +50,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 
 from _apps import no_network, not_responding, sonarr_client  # noqa: E402
 from _package import substitute  # noqa: E402
-from jellyscope import accounts, db, services, tasks, web  # noqa: E402
+from jellyscope import accounts, db, tasks, web  # noqa: E402
 from jellyscope.arr import sonarr  # noqa: E402
 
 RESPONSES = PROJECT / "tests" / "sonarr_responses"
@@ -105,7 +105,6 @@ def app_with_history(history: list[dict], requests: list[str] | None = None,
 
 
 SONARR = recorded("history_since")
-BEGINNING = "2000-01-01T00:00:00Z"
 
 print("--- A) a history record -> a row ---")
 grab = next(r for r in SONARR if r["eventType"] == "grabbed" and r["data"].get("releaseSource") == "InteractiveSearch")
@@ -132,7 +131,7 @@ foreign = {**grab, "data": {**grab["data"], "protocol": "2", "releaseSource": "4
 r = sonarr.event_from_history(foreign)
 check(r["protocol"] == "torrent" and r["source"] == "InteractiveSearch" and r["size_bytes"] is None,
       "a numeric protocol and source translate into names, a size that is no number = unknown")
-check("app" not in r and set(r) == set(sonarr.sync.COLUMNS), "the row has exactly the columns of Sonarr's table")
+check("app" not in r and set(r) == set(sonarr.sync.HISTORY.columns), "the row has exactly the columns of Sonarr's table")
 deletion = next(r for r in SONARR if r["eventType"] == "episodeFileDeleted")
 check(sonarr.event_from_history(deletion)["reason"] == "Upgrade", "the reason the file was deleted (Upgrade)")
 
@@ -152,10 +151,11 @@ requests.clear()
 mark = db.get_setting("arr_sonarr_last_sync", "")
 result = asyncio.run(sonarr.synchronize(transport=app_with_history(SONARR, requests)))
 check(count() == n and result["new_count"] == 0, f"a repeated sync doubles nothing ({result})")
-expected = (datetime.strptime(mark, db.TIME_FORMAT) - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ") if mark else "?"
-check(requests == [f"since {expected}"], f"the second time it asks since the last sync minus an hour ({requests} vs {expected})")
+newest = str(db.query_value("SELECT MAX(happened_at) FROM sonarr_event"))
+expected = min(datetime.strptime(mark, db.TIME_FORMAT) - timedelta(hours=1), datetime.strptime(newest, db.TIME_FORMAT) - timedelta(minutes=1)).strftime("%Y-%m-%dT%H:%M:%SZ") if mark else "?"
+check(requests == [f"since {expected}"], f"the second time it asks since the last sync minus an hour, never later than the newest event ({requests} vs {expected})")
 state = sonarr.sync_state()
-check(set(state) == {"at", "result", "new_count", "error"} and state["result"] == "ok" and state["error"] == ""
+check(set(state) == {"at", "ok_at", "result", "new_count", "error"} and state["result"] == "ok" and state["error"] == ""
       and state["new_count"] == 0 and state["at"], f"the sync state ({state})")
 row = db.query_one("SELECT * FROM sonarr_event WHERE event_type = 'grabbed' AND source = 'InteractiveSearch'")
 check(bool(row and row["indexer"] and row["episode"].startswith("S")), "a grab by an interactive pick is in the database")
@@ -187,7 +187,7 @@ check(not [c for c in caught if "arr_sonarr_state" in c or "arr_sonarr_last_sync
 
 print()
 print("--- C) 5000 records (Review Focus 3) ---")
-sonarr.delete_data()
+asyncio.run(sonarr.delete_downloaded_data())
 big = [{**SONARR[0], "id": 100000 + i} for i in range(5000)]
 big_requests: list[str] = []
 start = time.perf_counter()
@@ -197,7 +197,7 @@ check(count() == 5000 and result["new_count"] == 5000 and result["total"] == 500
       f"5000 records in {duration:.1f} s")
 check(len(big_requests) >= 5 and not any(q.startswith("since") for q in big_requests),
       f"5000 records page by page ({len(big_requests)} requests)")
-check(sonarr.delete_data() == 5000 and count() == 0 and db.get_setting("arr_sonarr_last_sync", "") == "",
+check(asyncio.run(sonarr.delete_downloaded_data()) == 5000 and count() == 0 and db.get_setting("arr_sonarr_last_sync", "") == "",
       "deleting the downloaded data returns the count and clears the sync mark")
 asyncio.run(sonarr.synchronize(transport=app_with_history(SONARR)))
 check(count() == n, "and the next sync fetches the whole history again")
@@ -283,9 +283,9 @@ admin.post("/settings/arr/sonarr", data={"enabled": "1", "url": "http://nas:8989
                                           "action": "save"})
 # A minor from a review: deleting during a sync would leave the last hour with a new mark and the
 # whole history would never come back - now it is not deleted.
-sonarr.sync._RUNNING.add(sonarr.NAME)
+sonarr.sync.HISTORY.running = True
 answer = admin.post("/settings/arr/sonarr/delete")
-sonarr.sync._RUNNING.discard(sonarr.NAME)
+sonarr.sync.HISTORY.running = False
 check(count() == n and "flash error" in answer.text, "downloaded data is not deleted during a sync")
 
 
@@ -315,32 +315,6 @@ check(answer.status_code == 303 and count() == 0, "Delete downloaded data delete
 check(len(tasks.list_backups()) == backups_before + 1, "a backup was made before the deletion")
 check(db.get_setting("arr_sonarr_last_sync", "") == "" and sonarr.sync_state()["at"] == "",
       "after the deletion the next sync starts from the beginning")
-
-print()
-print("--- the counts of missing and cutoff (refresh_counts, the *Arr task after the sync, 23. 11. 2026) ---")
-counted: list[tuple[str, object]] = []
-
-
-def with_counts(request: httpx.Request) -> httpx.Response:
-    path = request.url.path.split("/api/v3/", 1)[-1]
-    if path.startswith("wanted/"):
-        counted.append((path, request.extensions.get("timeout", {}).get("read")))
-        return httpx.Response(200, json={"totalRecords": {"wanted/missing": 41, "wanted/cutoff": 7}[path], "records": []})
-    if path == "history":
-        return httpx.Response(200, json={"page": 1, "pageSize": 1000, "totalRecords": 0, "records": []})
-    if path == "system/status":
-        return httpx.Response(200, json=recorded("system_status"))
-    return httpx.Response(200, json=[])
-
-
-asyncio.run(sonarr.synchronize(transport=httpx.MockTransport(with_counts)))
-check(counted == [], f"the history sync itself counts nothing (Settings' button waits for it) ({counted})")
-asyncio.run(sonarr.refresh_counts(transport=httpx.MockTransport(with_counts)))
-stored = services.stored_counts("arr_sonarr", services.settings_fingerprint(
-    db.get_setting("arr_sonarr_url", ""), db.get_setting("arr_sonarr_api_key", "")))
-check(sorted(counted) == [("wanted/cutoff", 300.0), ("wanted/missing", 300.0)],
-      f"both counts, with the long limit ({counted})")
-check(stored["missing"] == 41 and stored["cutoff"] == 7 and stored["missing_at"], f"stored with their time ({stored})")
 
 print()
 print(f"DONE - failures: {failures}")

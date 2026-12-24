@@ -12,6 +12,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import AsyncIterator, Awaitable
+from datetime import datetime, timedelta
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -31,11 +33,9 @@ ITEM_FIELDS = ",".join([
     "Genres",
     "ProductionYear",
     "DateCreated",
-    "ParentId",
-    "Overview",
     # Identifiers from external databases (TMDB, IMDB, TVDB). Thanks to them
     # we know that a transcoded file with a new ItemId is still the same
-    # movie - see scanner._merge_by_tmdb().
+    # movie - see same_title.py.
     "ProviderIds",
 ])
 
@@ -83,8 +83,9 @@ def id_without_dashes(value: Any) -> str:
     `a1b2c3d4-e5f6-…` - depending on which endpoint or application sends it
     (Jellyfin's API without dashes; Playback Reporting, Jellystat and
     sometimes Seerr with them). It is the same number, only written
-    differently. One place for the whole application: `accounts.bare_id`,
-    the importers and Seerr call this.
+    differently, and compared as it came the history of a person or a title
+    would belong to nobody. The one place for the whole application
+    (`accounts.bare_id` is this function).
     """
     return str(value or "").replace("-", "").strip().lower()
 
@@ -250,7 +251,7 @@ DEFAULT_TIMEOUT = httpx.Timeout(connect=10.0, read=180.0, write=30.0, pool=10.0)
 TIMEOUT_RETRIES = 2
 
 # A short ceiling for queries a person waits for at the screen (the button
-# "Otestovat spojeni") or which repeat every few seconds (the collector).
+# "Test connection") or which repeat every few seconds (the collector).
 # There long waiting does harm: instead of the answer "the server does not
 # answer" a wheel would just spin and the next query would pile up on the previous.
 QUICK_TIMEOUT = httpx.Timeout(connect=5.0, read=20.0, write=10.0, pool=5.0)
@@ -267,24 +268,6 @@ IMAGE_TYPES = ("image/png", "image/jpeg", "image/webp", "image/gif",
 # returns it as somebody uploaded it), so a photo from a phone can have tens of
 # MB - and all of it would go through Jellyscope's memory into a thirty-pixel circle.
 MAX_IMAGE_BYTES = 8 * 1024 * 1024
-
-
-def _identity(user: dict[str, Any], name: str = "") -> dict[str, Any]:
-    """Who signed in - the same for a password and for Quick Connect.
-
-    One place: were a new detail added to one path only, signing in with a
-    password and through Quick Connect would each quietly behave differently.
-    """
-    policy = user.get("Policy") or {}
-    return {
-        "id": str(user["Id"]),
-        "name": str(user.get("Name") or name),
-        "is_admin": bool(policy.get("IsAdministrator")),
-        "is_disabled": bool(policy.get("IsDisabled")),
-        # The profile image's tag: with it a new image is visible right after
-        # signing in (accounts.refresh_image), the image itself is not.
-        "image": str(user.get("PrimaryImageTag") or ""),
-    }
 
 
 # The name the demo's made-up Jellyfin is registered under (demo_switch, demo_apps).
@@ -309,10 +292,11 @@ class JellyfinClient:
                  transport: httpx.AsyncBaseTransport | None = None) -> None:
         self.base_url = base_url.rstrip("/")
         self.api_key = api_key
-        # The server version: either passed (tests), or the remembered one.
-        # It decides what is sent and what is tried - see `headers()` and
-        # `old_server()`.
+        # The server version: either passed, or the remembered one. It decides what is sent and what is tried - see
+        # `headers()` and `old_server()`. With a passed one it is not the saved server (a connection test, tests):
+        # what that one reports is not remembered (system_info).
         self.version = _remembered_version() if version is None else version
+        self._remembers = version is None
         # A value stored before Settings guarded it (services.address, services.key_error): httpx refuses it
         # before anything is sent, with an error the callers do not catch - an error of the client instead.
         try:
@@ -365,6 +349,10 @@ class JellyfinClient:
             except httpx.RequestError as exc:
                 raise JellyfinError("Could not connect to Jellyfin: {error}", error=self._without_key(str(exc))) from exc
 
+        return self._answer(response, path)
+
+    def _answer(self, response: httpx.Response, path: str) -> Any:
+        """The JSON of an answer (None = an empty one); a redirect, an error or something that is no JSON is JellyfinError."""
         if 300 <= response.status_code < 400:
             raise self._redirected(response, path)
         if response.status_code == 401:
@@ -428,18 +416,16 @@ class JellyfinClient:
         info = await self._get("/System/Info")
         # Something other than Jellyfin answers (an empty page, foreign JSON): no working connection "? (Jellyfin ?)".
         if not isinstance(info, dict) or not (info.get("Version") or info.get("Id")):
-            raise JellyfinError(
-                "The {name} API is not answering at this address ({path} returned an unexpected answer).",
-                name="Jellyfin", path="/System/Info")
+            raise self._unexpected("/System/Info")
         version = str(info.get("Version") or "").strip()
         # It is always written, even with a manual choice. It is an
         # observation of the server, not a setting: when a person chooses
         # twelve and the server reports ten, that is to be visible, not
         # overwritten. The behaviour is driven by the choice - see
         # `_remembered_version`.
-        if version and version != db.get_setting(VERSION_KEY, ""):
+        if self._remembers and version and version != db.get_setting(VERSION_KEY, ""):
             try:
-                db.set_setting(VERSION_KEY, version)
+                await asyncio.to_thread(db.set_setting, VERSION_KEY, version)
                 log.info("Jellyfin reports version %s", version)
             except Exception:   # noqa: BLE001 - without the database nothing happens
                 pass
@@ -447,8 +433,21 @@ class JellyfinClient:
             self.version = _remembered_version() or version
         return info
 
+    @staticmethod
+    def _unexpected(path: str) -> JellyfinError:
+        return JellyfinError("The {name} API is not answering at this address ({path} returned an unexpected answer).",
+                             name="Jellyfin", path=path)
+
+    async def _list(self, path: str) -> list[dict[str, Any]]:
+        """A query whose answer is a list. Anything else (an empty body, a proxy's JSON) is an error, not "there is
+        nothing": then nobody plays, no library is left."""
+        answer = await self._get(path)
+        if not isinstance(answer, list):
+            raise self._unexpected(path)
+        return answer
+
     async def users(self) -> list[dict[str, Any]]:
-        return await self._get("/Users") or []
+        return await self._list("/Users")
 
     async def sessions(self) -> list[dict[str, Any]]:
         """What is happening on the server right now.
@@ -457,39 +456,30 @@ class JellyfinClient:
         only the present ("Petr is playing this episode now, he is at minute
         12"). The history is put together by us - see collector.py.
         """
-        return await self._get("/Sessions") or []
+        return await self._list("/Sessions")
 
     async def virtual_folders(self) -> list[dict[str, Any]]:
         """The libraries including the paths on the disk."""
-        return await self._get("/Library/VirtualFolders") or []
+        return await self._list("/Library/VirtualFolders")
 
     async def storage(self) -> dict[str, Any]:
-        """How much space the server's folders have - according to Jellyfin ITSELF.
+        """How much space the folders of the libraries have - according to Jellyfin ITSELF.
 
         The essential difference from `shutil.disk_usage`: that measures the
         disk JELLYSCOPE runs on. But the data tend to be elsewhere - on a NAS,
         on another machine, in another container - and then we measure a
         wholly foreign disk. Jellyfin sits by those files, so we ask it.
 
-        The endpoint came only in a newer Jellyfin and is called
-        `/System/Info/Storage` (verified on 12.1.0: the server's folders and
-        `Libraries` with the libraries' folders, each with FreeSpace and
-        UsedSpace). The earlier name `/System/Storage` is tried second - in
-        case some version had it. On an older server both return 404 and that
-        is NOT an error: we return emptiness and the caller reaches for the
-        fallback way. Bringing the sync down because of it would be out of
-        proportion.
+        The endpoint came only in a newer Jellyfin (verified on 12.0 and 12.1: `Libraries` with the libraries' folders,
+        each with FreeSpace, UsedSpace and DeviceId). On an older server it returns 404 and that is NOT an error: we
+        return emptiness and the caller reaches for the fallback way.
         """
-        for path in ("/System/Info/Storage", "/System/Storage"):
-            try:
-                response = await self._get(path)
-            except JellyfinError as error:
-                log.info("Jellyfin does not know %s (%s)", path, error)
-                continue
-            if response:
-                return response
-        log.info("Jellyfin does not report disk space; it will be measured another way")
-        return {}
+        try:
+            answer = await self._get("/System/Info/Storage")
+        except JellyfinError as error:
+            log.info("Jellyfin does not know %s (%s)", "/System/Info/Storage", error)
+            return {}
+        return answer if isinstance(answer, dict) else {}
 
     async def image_bytes(
         self, item_id: str, kind: str = "Primary", max_width: int = 400
@@ -553,8 +543,6 @@ class JellyfinClient:
             users = await self.users()
         except JellyfinError:
             return "unknown"
-        if not isinstance(users, list):
-            return "unknown"
         for user in users:
             if not isinstance(user, dict) or str(user.get("Name") or "").strip().casefold() != wanted:
                 continue
@@ -579,63 +567,67 @@ class JellyfinClient:
         Jellyfin answers 401 when the name or the password does not match;
         that is no connection error, so it is not turned into an exception.
         """
-        # Jellyfin wants to know who asks when signing in - without this
-        # header it answers 400. `DeviceId` is fixed on purpose: every
-        # sign-in would otherwise create its own record in Devices and after
-        # a week there would be fifty of them.
-        header = self._login_header()
-        body = {"Username": username, "Pw": password}
         path = "/Users/AuthenticateByName"
-        try:
-            response = await self._client.post(
-                path, json=body,
-                headers={"Content-Type": "application/json",
-                         "Authorization": header})
-        except httpx.RequestError as error:
-            raise JellyfinError("Could not connect to Jellyfin: {error}", error=self._without_key(str(error))) from error
-
+        response = await self._reached(self._client.post(
+            path, json={"Username": username, "Pw": password}, headers=self._login_headers()))
         if response.status_code in (400, 401, 403):
             return None
         if 300 <= response.status_code < 400:
             raise self._redirected(response, path)
         if response.status_code >= 400:
             raise JellyfinError("Jellyfin answered {status}", status=response.status_code)
+        return await self._signed_in(response, username)
 
+    async def _reached(self, call: Awaitable[httpx.Response]) -> httpx.Response:
+        """The answer to a call of the sign-in; no connection is an error of the client."""
+        try:
+            return await call
+        except httpx.RequestError as error:
+            raise JellyfinError("Could not connect to Jellyfin: {error}", error=self._without_key(str(error))) from error
+
+    async def _signed_in(self, response: httpx.Response, name: str = "") -> dict[str, Any] | None:
+        """Who signed in, None = nobody - the same for a password and for Quick Connect.
+
+        One place: were a new detail added to one path only, signing in with a
+        password and through Quick Connect would each quietly behave differently.
+        """
         data = self._sign_in_answer(response)
         user = data.get("User") or {}
         if not user.get("Id"):
             return None
-
-        # Signing in created an access token in Jellyfin. We do not need it
-        # for anything - we only wanted to know whether the password matches -
-        # and leaving it there would mean Jellyscope leaves a valid key to
-        # somebody else's account hanging behind it. We revoke it at once.
         await self._revoke_token(str(data.get("AccessToken") or ""))
-        return _identity(user, username)
+        policy = user.get("Policy") or {}
+        return {
+            "id": str(user["Id"]),
+            "name": str(user.get("Name") or name),
+            "is_admin": bool(policy.get("IsAdministrator")),
+            "is_disabled": bool(policy.get("IsDisabled")),
+            # The profile image's tag: with it a new image is visible right after
+            # signing in (accounts.refresh_image), the image itself is not.
+            "image": str(user.get("PrimaryImageTag") or ""),
+        }
 
-    def _login_header(self) -> str:
-        """Who asks. Without it Jellyfin refuses the sign-in calls.
+    def _login_headers(self) -> dict[str, str]:
+        """Who asks. Without it Jellyfin refuses the sign-in calls (400).
 
-        `DeviceId` is fixed and **must be the same** when starting and when
-        finishing Quick Connect - Jellyfin pairs the request with the
-        confirmation by it.
+        `DeviceId` is fixed: every sign-in would otherwise create its own record
+        in Devices, and it **must be the same** when starting and when finishing
+        Quick Connect - Jellyfin pairs the request with the confirmation by it.
         """
         from . import __version__
 
-        return ('MediaBrowser Client="Jellyscope", Device="Jellyscope",'
-                f' DeviceId="jellyscope-login", Version="{__version__}",'
-                f' Token="{self.api_key}"')
+        return {"Authorization": 'MediaBrowser Client="Jellyscope", Device="Jellyscope",'
+                                 f' DeviceId="jellyscope-login", Version="{__version__}", Token="{self.api_key}"'}
 
     async def quick_connect_enabled(self) -> bool:
-        """Does the server have Quick Connect turned on at all?"""
-        try:
-            response = await self._client.get(
-                "/QuickConnect/Enabled",
-                headers={"Authorization": self._login_header()})
-        except httpx.RequestError:
-            return False
+        """Does the server have Quick Connect turned on at all? JellyfinError when it does not say: that is no "no" -
+        the sign-in page blamed the settings of a Jellyfin that was down (the audit of 22 Dec 2026)."""
+        path = "/QuickConnect/Enabled"
+        response = await self._reached(self._client.get(path, headers=self._login_headers()))
+        if 300 <= response.status_code < 400:
+            raise self._redirected(response, path)
         if response.status_code != 200:
-            return False
+            raise JellyfinError("Jellyfin answered {status}", status=response.status_code)
         return str(response.text).strip().lower() == "true"
 
     async def quick_connect_start(self) -> dict[str, Any] | None:
@@ -647,12 +639,7 @@ class JellyfinClient:
         `code` (the code) is shown in the window, and by itself it lets nobody
         anywhere: without the confirmation in Jellyfin it is just six digits.
         """
-        try:
-            response = await self._client.post(
-                "/QuickConnect/Initiate",
-                headers={"Authorization": self._login_header()})
-        except httpx.RequestError as error:
-            raise JellyfinError("Could not connect to Jellyfin: {error}", error=self._without_key(str(error))) from error
+        response = await self._reached(self._client.post("/QuickConnect/Initiate", headers=self._login_headers()))
         if response.status_code != 200:
             return None
         data = self._sign_in_answer(response)
@@ -664,8 +651,7 @@ class JellyfinClient:
         """Has the person confirmed it in their Jellyfin yet? None = Jellyfin does not know the code (it expired)."""
         try:
             response = await self._client.get(
-                "/QuickConnect/Connect", params={"secret": secret},
-                headers={"Authorization": self._login_header()})
+                "/QuickConnect/Connect", params={"secret": secret}, headers=self._login_headers())
         except httpx.RequestError:
             return False
         if response.status_code == 404:
@@ -674,29 +660,14 @@ class JellyfinClient:
             return False
         return bool(self._sign_in_answer(response).get("Authenticated"))
 
-    async def quick_connect_finish(
-            self, secret: str) -> dict[str, Any] | None:
-        """Exchanges a confirmed secret for an identity. Revokes the token at once."""
-        try:
-            response = await self._client.post(
-                "/Users/AuthenticateWithQuickConnect",
-                json={"Secret": secret},
-                headers={"Content-Type": "application/json",
-                         "Authorization": self._login_header()})
-        except httpx.RequestError as error:
-            raise JellyfinError("Could not connect to Jellyfin: {error}", error=self._without_key(str(error))) from error
-        if response.status_code != 200:
-            return None
-
-        data = self._sign_in_answer(response)
-        user = data.get("User") or {}
-        if not user.get("Id"):
-            return None
-        await self._revoke_token(str(data.get("AccessToken") or ""))
-        return _identity(user)
+    async def quick_connect_finish(self, secret: str) -> dict[str, Any] | None:
+        """Exchanges a confirmed secret for an identity."""
+        response = await self._reached(self._client.post(
+            "/Users/AuthenticateWithQuickConnect", json={"Secret": secret}, headers=self._login_headers()))
+        return await self._signed_in(response) if response.status_code == 200 else None
 
     async def _revoke_token(self, token: str) -> None:
-        """Throws away the access token that checking the password created.
+        """Throws away the access token that signing in created; we only wanted to know who it is.
 
         Were it not revoked, a valid key to somebody else's account would stay
         in Jellyfin - one for every sign-in. When revoking fails, it is no
@@ -747,10 +718,27 @@ class JellyfinClient:
         }
         if parent_id:
             params["ParentId"] = parent_id
-        path = f"/Users/{user_id}/Items" if user_id else "/Items"
-        return await self._get(path, params) or {}
+        return await self._items(f"/Users/{user_id}/Items" if user_id else "/Items", params)
 
-    async def items_by_ids(self, ids: list[str]) -> list[dict[str, Any]]:
+    async def _items(self, path: str, params: dict[str, Any]) -> dict[str, Any]:
+        """A query for items. An answer without their list (an empty body, a proxy's JSON) is an error, not "there is
+        nothing": what an answer does not hold is taken for gone from Jellyfin (the audit of 22 Dec 2026)."""
+        answer = await self._get(path, params)
+        if not isinstance(answer, dict) or not isinstance(answer.get("Items"), list):
+            raise self._unexpected(path)
+        return answer
+
+    async def saved_since(self, when: str, parent_id: str, item_types: str = "Movie,Episode", limit: int = 2000) -> list[str]:
+        """The ids of the library's items Jellyfin has written since `when` (UTC, as the database has it): new ones, whatever
+        date their files carry, and those whose metadata changed. An hour earlier - its clock may differ from ours. Empty when
+        there are over `limit`: somebody refreshed the whole library, the full sync will read it."""
+        since = datetime.strptime(when[:19], "%Y-%m-%d %H:%M:%S") - timedelta(hours=1)
+        answer = await self._items("/Items", {
+            "Recursive": "true", "IncludeItemTypes": item_types, "ParentId": parent_id, "MinDateLastSaved": f"{since:%Y-%m-%dT%H:%M:%S}Z",
+            "Limit": limit, "EnableTotalRecordCount": "true", "EnableImages": "false", "CollapseBoxSetItems": "false"})
+        return [] if int(answer.get("TotalRecordCount") or 0) > limit else [str(item["Id"]) for item in answer["Items"] if item.get("Id")]
+
+    async def items_by_ids(self, ids: list[str], fields: str | None = None) -> list[dict[str, Any]]:
         """Items by concrete ItemIds.
 
         Used after importing the history: neither Jellystat nor Playback
@@ -766,62 +754,57 @@ class JellyfinClient:
             batch = [i for i in ids[start:start + 50] if i]
             if not batch:
                 continue
-            data = await self._get("/Items", {
+            answer = await self._items("/Items", {
                 "Ids": ",".join(batch),
-                "Fields": ITEM_FIELDS,
+                "Fields": fields or ITEM_FIELDS,
                 "Recursive": "true",
                 "CollapseBoxSetItems": "false",
-            }) or {}
-            found.extend(data.get("Items") or [])
+            })
+            found.extend(answer["Items"])
         return found
 
-    async def iter_items(
-        self,
-        page_size: int = 300,
-        item_types: str = "Movie,Episode",
-        parent_id: str | None = None,
-    ):
-        """Goes through all items step by step (optionally in one library only).
-
-        `yield` makes this function a **generator**: the items are handed over
-        by pages, so the whole library is never in memory at once.
-        """
+    async def _pages(self, page_size: int, item_types: str, parent_id: str | None, **sorting: str) -> AsyncIterator[list[dict[str, Any]]]:
+        """The items of a query page by page."""
         user_id = None
         start = 0
-
         while True:
             try:
-                page = await self.items_page(start, page_size, item_types, user_id, parent_id)
+                page = await self.items_page(start, page_size, item_types, user_id, parent_id, **sorting)
             except JellyfinError:
-                # Some older versions of Jellyfin cannot do /Items without a
-                # user. We try once more under the account of the first admin.
+                # Some older versions of Jellyfin cannot do /Items without a user. We try once more under the account of
+                # the first admin.
                 #
-                # Not from twelve on: `/Items` is the right path there and
-                # `/Users/{id}/Items` is a remnant. When the first fails, it is
-                # not the version - it is something else and the fallback
-                # attempt would only cover the real error with another.
+                # Not from twelve on: `/Items` is the right path there and `/Users/{id}/Items` is a remnant. When the
+                # first fails, it is not the version - it is something else and the fallback attempt would only cover
+                # the real error with another.
                 if user_id is not None or not old_server(self.version):
                     raise
                 user_id = await self._first_admin_id()
                 if user_id is None:
                     raise
                 continue
-
             batch = page.get("Items") or []
             if not batch:
                 return
-            for item in batch:
-                yield item
-
+            yield batch
             start += len(batch)
             total = page.get("TotalRecordCount")
             if total is not None and start >= total:
                 return
 
-    async def recent_items(self, since: str | None, cap: int = 2000,
-                           item_types: str = "Movie,Episode",
-                           parent_id: str | None = None) -> list[dict[str, Any]]:
-        """Items added since the given time (UTC, the shape "2026-08-14 09:00:00").
+    async def iter_items(self, page_size: int = 300, item_types: str = "Movie,Episode",
+                         parent_id: str | None = None) -> AsyncIterator[dict[str, Any]]:
+        """Goes through all items step by step (optionally in one library only).
+
+        `yield` makes this function a **generator**: the items are handed over
+        by pages, so the whole library is never in memory at once.
+        """
+        async for batch in self._pages(page_size, item_types, parent_id):
+            for item in batch:
+                yield item
+
+    async def recent_items(self, since: str | None, cap: int = 2000, parent_id: str | None = None) -> list[dict[str, Any]]:
+        """Movies and episodes added since the given time (UTC, the shape "2026-08-14 09:00:00").
 
         Jellyfin cannot filter by the date added right in the query, so we ask
         for the items **sorted from the newest** and stop reading as soon as
@@ -833,29 +816,7 @@ class JellyfinClient:
         "quick" sync would download the whole library.
         """
         found: list[dict[str, Any]] = []
-        user_id = None
-        start = 0
-        page_size = 200
-
-        while len(found) < cap:
-            try:
-                page = await self.items_page(
-                    start, page_size, item_types, user_id, parent_id,
-                    sort_by="DateCreated", sort_order="Descending")
-            except JellyfinError:
-                # The same as in `iter_items` - the fallback path only for old
-                # servers.
-                if user_id is not None or not old_server(self.version):
-                    raise
-                user_id = await self._first_admin_id()
-                if user_id is None:
-                    raise
-                continue
-
-            batch = page.get("Items") or []
-            if not batch:
-                break
-
+        async for batch in self._pages(200, "Movie,Episode", parent_id, sort_by="DateCreated", sort_order="Descending"):
             for item in batch:
                 created = str(item.get("DateCreated") or "")
                 # We compare texts, not dates: both shapes start with
@@ -867,31 +828,20 @@ class JellyfinClient:
                 if since and created and created.replace("T", " ")[:19] < since:
                     return found          # only older ones follow
                 found.append(item)
-
-            start += len(batch)
-            total = page.get("TotalRecordCount")
-            if total is not None and start >= total:
+            if len(found) >= cap:
                 break
-
         return found[:cap]
 
-    async def item_count(self, item_types: str = "Movie,Episode",
-                         parent_id: str | None = None) -> int:
+    async def item_count(self, parent_id: str) -> int:
         """How many items the library contains - without downloading them.
 
         Jellyfin sends `TotalRecordCount` with every page, so asking for a page
         of size zero is enough. Thanks to that it can be said already before
         the sync starts how much work it will be - and a meaningful progress
-        indicator shown instead of an endless spinner.
+        indicator shown instead of an endless spinner. Only for the indicator:
+        an error is the caller's (an old server that needs a user has none).
         """
-        try:
-            page = await self.items_page(0, 0, item_types, None, parent_id)
-        except JellyfinError:
-            user_id = await self._first_admin_id()
-            if user_id is None:
-                return 0
-            page = await self.items_page(0, 0, item_types, user_id, parent_id)
-        return int(page.get("TotalRecordCount") or 0)
+        return int((await self.items_page(0, 0, parent_id=parent_id)).get("TotalRecordCount") or 0)
 
     async def _first_admin_id(self) -> str | None:
         for user in await self.users():
@@ -1004,9 +954,12 @@ def extract_versions(item: dict[str, Any]) -> list[dict[str, Any]]:
     would get lost: the library would say 1080p even though 4K lies beside it.
 
     We keep the order as Jellyfin sends it - the first is the one it itself
-    considers the main one, and the item keeps the same.
+    considers the main one, and the item keeps the same. A version it sends
+    twice is one (10.x did for merged versions, 12 sorts them out itself): the
+    second one ended the whole library sync, every night.
     """
     versions: list[dict[str, Any]] = []
+    known: set[str] = set()
     for order, source in enumerate(item.get("MediaSources") or []):
         info = tech_from_source(source)
         info.update({
@@ -1016,7 +969,8 @@ def extract_versions(item: dict[str, Any]) -> list[dict[str, Any]]:
             "runtime_ticks": source.get("RunTimeTicks"),
             "position": order,
         })
-        if info["source_id"]:
+        if info["source_id"] and info["source_id"] not in known:
+            known.add(info["source_id"])
             versions.append(info)
     return versions
 

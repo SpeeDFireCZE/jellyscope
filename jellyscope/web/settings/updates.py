@@ -1,22 +1,22 @@
 """The update, the restart and backups (download, delete, restore).
 
-A part of the subpackage web/settings (see jellyscope/web/settings/__init__.py). The waiting
-page after an update is put together here in Python; its inline script and styles are text of
-that page (they go with the templates and scripts, parts 10b and 10c of the English-code step)."""
+A part of the subpackage web/settings (see jellyscope/web/settings/__init__.py). The waiting page before
+a restart is put together here in Python; its inline script and styles are text of that page."""
 from __future__ import annotations
 
 import asyncio
 import json
 import os
 import secrets
-import sys
 import anyio.from_thread
 from fastapi import APIRouter, Depends, Form, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
 from html import escape
 from typing import Any
 
-from ... import __version__, db, i18n, scanner, tasks, updates
+from ... import __version__, db, i18n, tasks, updates
+from ...config import replace_process
+from ...i18n import translate as _t
 from ..base import STARTED_AT, _flash, log, require_admin, spawn
 
 router = APIRouter()
@@ -29,7 +29,7 @@ async def settings_update(request: Request,
 
     It does the same as `deploy/update.sh`, only without the last step:
     `git pull`, installing dependencies and then **a restart of its own
-    process** (`os.execv`), that is the same restart as the button in Settings.
+    process** (config.replace_process), that is the same restart as the button in Settings.
     No service manager is needed for it.
 
     The app adds missing database columns by itself at start, so
@@ -50,34 +50,34 @@ async def settings_update(request: Request,
     # over NEW TEMPLATES - and once a new template wants a variable the old
     # code does not know, it ends in an error. Exactly this made the "Internal
     # Server Error" after an update from the browser.
-    #
-    # This page is put together here in Python: no template, no
-    # context, nothing that could drift apart. It waits for the new process and only
-    # then lets the person on. Its script is inline (it must not go to static/js -
-    # that changes with the version), hence a one-time nonce into the CSP header.
-    nonce = secrets.token_urlsafe(18)
-    request.state.csp_nonce = nonce
-    return HTMLResponse(_update_page(nonce))
+    return _waiting_room(request, _t("Updating…"),
+                         _t("The new version is downloaded. The app is restarting now. As soon as it is "
+                            "up, you will be let through."))
 
 
-def _update_page(nonce: str) -> str:
-    """The waiting room for the restart after an update - without a template, on purpose.
+def _waiting_room(request: Request, heading: str, text: str) -> HTMLResponse:
+    """The answer to what ends with a restart: _waiting_page, its one-time nonce in the CSP header."""
+    nonce = request.state.csp_nonce = secrets.token_urlsafe(18)
+    return HTMLResponse(_waiting_page(nonce, heading, text))
 
-    It is the only page the **old** version of the app has to render
-    at a moment when the new one lies on the disk already. So it must not touch
-    anything that changes with the version: neither a template, nor a style, nor the context.
-    Hence its script is inline and passes CSP only with the `nonce` from the header
-    (web.csp) - the only such page in the app.
+
+def _waiting_page(nonce: str, heading: str, text: str) -> str:
+    """The waiting room for the restart after an update or a restored backup - without a template, on purpose.
+
+    After an update the **old** version of the app has to render it at a moment when the new one lies on the disk
+    already. So it must not touch anything that changes with the version: neither a template, nor a style, nor the
+    context. After a restore nobody is signed in any more, a page of the app would only ask for that.
+    It waits for the new process and only then lets the person on. Its script is inline (it must not go to static/js -
+    that changes with the version) and passes CSP only with the `nonce` from the header (web.csp) - the only such page
+    in the app.
     """
     # The page is put together in Python, so Jinja's autoescape does not protect it.
     # Translations are written by other people through Weblate: a tag in them has to show
     # as text and an apostrophe ("It's taking longer") must not break the JS string,
     # otherwise the function attempt() would not arise and the waiting room would never let anybody on.
-    heading = escape(i18n.translate("Updating…"))
-    description = escape(i18n.translate("The new version is downloaded. The app is restarting now. As soon as it is "
-                                        "up, you will be let through."))
-    too_long = escape(i18n.translate("This is taking longer than it should."))
-    retry = escape(i18n.translate("Try again"))
+    heading, description = escape(heading), escape(text)
+    too_long = escape(_t("This is taking longer than it should."))
+    retry = escape(_t("Try again"))
     slow_note = json.dumps(f'{too_long} <a href="/">{retry}</a>')
     started_at = int(STARTED_AT)
     current_version = __version__
@@ -171,9 +171,13 @@ async def settings_restart(request: Request, account: dict[str, Any] = Depends(r
     use. A restart is needed for things that are loaded once at start -
     mainly a change of the database.
 
-    The restart is done by the process replacing itself (`os.execv`). Once the response
-    reaches the browser, the app comes up again.
+    The restart is done by the process replacing itself (config.replace_process). Once the response
+    reaches the browser, the app comes up again. While an update installs the packages it is refused: the new process
+    would start over a half of them, and the update ends with a restart of its own.
     """
+    if updates.is_running():
+        _flash(request, updates.ALREADY_UPDATING, "info")
+        return RedirectResponse("/settings?section=general", status_code=303)
     log.info("restart requested by account %s", account["username"])
     _flash(request, "The application is restarting. The page refreshes itself once it is up.", "info")
     _schedule_restart()
@@ -200,20 +204,21 @@ def _schedule_restart() -> None:
         return
 
     async def _restart_soon() -> None:
-        # A moment for sending the response - otherwise the browser would get
-        # a broken connection instead of the redirect.
-        await asyncio.sleep(1.0)
-        log.info("restart requested by the user")
-        # execv replaces the process, so nobody does any cleanup afterwards -
-        # the connections have to be closed now, while still running.
-        db.close_pool()
-        try:
-            os.execv(sys.executable, [sys.executable, *sys.argv])
-        except OSError:
-            # Should execv not go through, at least end politely - the service manager
-            # (or the user) starts the app again.
-            log.exception("restart via execv failed, shutting down")
-            os._exit(1)
+        async with updates.not_during_an_update():
+            # A moment for sending the response - otherwise the browser would get
+            # a broken connection instead of the redirect.
+            await asyncio.sleep(1.0)
+            log.info("restart requested by the user")
+            # The process is replaced, so nobody does any cleanup afterwards -
+            # the connections have to be closed now, while still running.
+            db.close_pool()
+            try:
+                replace_process()
+            except OSError:
+                # Should it not go through, at least end politely - the service manager
+                # (or the user) starts the app again.
+                log.exception("restart via execv failed, shutting down")
+                os._exit(1)
 
     spawn(_restart_soon(), "restart")
 
@@ -256,22 +261,15 @@ async def backup_restore(request: Request, name: str = Form(""),
     The restart is not cosmetic: the app has in memory settings and open
     connections to the database that no longer hold after the restore.
     """
-    # A running sync or analysis would write into the restored database after it (its batches wait for the lock),
-    # until the restart - the sync's marking of vanished titles over nearly the whole restored library. Imports,
-    # backups and the clean-up take no lock, they are counted (tasks.data_job). The restore then holds the lock
-    # itself, so no task the scheduler starts meanwhile writes into the database being restored.
-    if scanner.is_scan_running() or tasks.data_job_running():
-        _flash(request, "Another task is already running, wait for it to finish.", "warning")
-        return RedirectResponse("/settings?section=tasks", status_code=303)
-    async with scanner.task_lock():
-        result = await asyncio.to_thread(tasks.restore_backup, name)
-    if result.get("status") != "ok":
-        _flash(request, result.get("message", "The restore failed."), "error")
+    result = await tasks.restore_alone(name)
+    if result["status"] != "ok":
+        _flash(request, result.get("message", "The restore failed."), "warning" if result["status"] == "busy" else "error")
         return RedirectResponse("/settings?section=tasks", status_code=303)
 
-    _flash(request,
-           "The database has been restored from backup {name}. The state before the "
-           "restore was saved as {backup}. The application is restarting.",
-           "success", name=name, backup=result["safety"])
+    # Every session has ended with the restore: a message left in it and a redirect to Settings showed a bare sign-in
+    # page, not a word whether it worked nor where the state before it is.
     _schedule_restart()
-    return RedirectResponse("/settings?section=tasks&wait=restart", status_code=303)
+    return _waiting_room(request, _t("The database is restored"), " ".join((
+        i18n.translate_with("The database has been restored from backup {name}. The state before the restore was saved as "
+                            "{backup}. The application is restarting.", None, name=name, backup=result["safety"]),
+        _t("As soon as it is up, sign in again: accounts, passwords and API keys are as they were at the time of the backup."))))

@@ -161,7 +161,7 @@ check(form.get("watch") == "1" and form.get("watch_interval") == "60" and form.g
       and "Průběžně měřit stav indexerů" in card and "Měřit každých (sekund)" in card,
       f"Prowlarr's form: the switch on by default, every 60 s (15-600) ({ {k: v for k, v in form.items() if 'watch' in k} })")
 check("Čím kratší interval, tím přesněji karta Dostupnost indexerů změří i krátké výpadky" in html_lib.unescape(card)
-      and "Prowlarr sám vynechává selhávající indexer nejméně na několik minut" in html_lib.unescape(card),
+      and "nejkratší doba, na kterou Prowlarr selhávající indexer vynechá, je minuta" in html_lib.unescape(card),
       "with the hint: the shorter, the more precise; under a minute adds little")
 check('name="watch_interval"' not in page[:page.find('id="arr-prowlarr"')], "the other apps' forms do not have it")
 admin.post("/settings/arr/prowlarr", data={**form, "watch": "", "watch_interval": "45"})
@@ -253,7 +253,7 @@ prowlarr.live.CACHE.clear()
 print()
 print("--- G) Interface ---")
 interface_page = admin.get("/settings?section=interface").text
-check('name="ui_max_rows_arr"' in interface_page and 'name="ui_rows_arr"' in interface_page, "the field “Řádků v tabulkách *Arr” with Prowlarr alone too")
+check('name="ui_max_rows_arr"' in interface_page, "the field “Řádků v tabulkách *Arr” with Prowlarr alone too")
 
 print()
 print(f"DONE - failures: {failures}")

@@ -40,7 +40,7 @@ _REAL_EXIT = sys.exit         # `sys.exit` from before no_network(), see _exit_w
 # The period's events of an *Arr app: the query of stats/<app>.py that pairs grabs, imports and upgrades. A test that
 # counts how often a page selects them matches this whole clause, not only the ORDER BY: the download state, which every
 # live card reads (cards_<app>._right_now), looks up the indexer of a queue record that lacks one and has a downloadId
-# (arr/<app>/progress.py `_fill_indexers`) in the same table in the same order. It does so whenever its cache of
+# (arr/download_queue.py `fill_indexers`) in the same table in the same order. It does so whenever its cache of
 # 4 seconds has run out - on a slow machine in the middle of the counted page (found by a run under load, 20. 12. 2026).
 PERIOD_EVENTS = "WHERE happened_at >= ? AND happened_at < ? ORDER BY happened_at, arr_id"
 
@@ -579,7 +579,7 @@ def fill_seerr() -> None:
 # Bazarr
 # ---------------------------------------------------------------------------
 
-BAZARR_PATHS = {"system/status": "system_status", "badges": "badges", "providers": "providers", "system/health": "system_health",
+BAZARR_PATHS = {"system/status": "system_status", "providers": "providers", "system/health": "system_health",
                 "episodes/history": "episodes_history", "movies/history": "movies_history",
                 "episodes/wanted": "episodes_wanted", "movies/wanted": "movies_wanted"}
 

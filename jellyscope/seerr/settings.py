@@ -50,17 +50,15 @@ def images_state() -> str:
     return value if value in ("0", "1") else ""
 
 
-def write_images_state(enabled: bool | None) -> bool:
-    """Remember whether Seerr serves images (None = unknown). Returns whether the state changed.
+def write_images_state(enabled: bool | None) -> None:
+    """Remember whether Seerr serves images (None = unknown).
 
     Only a change is written: the state is read on every sync and writing the same value would only
     be a needless write to the database.
     """
     new = "" if enabled is None else ("1" if enabled else "0")
-    if new == images_state():
-        return False
-    db.set_setting(IMAGES_KEY, new)
-    return True
+    if new != images_state():
+        db.set_setting(IMAGES_KEY, new)
 
 
 def _without_credentials(url: str) -> str:
@@ -86,7 +84,7 @@ def _without_credentials(url: str) -> str:
 
 def write_web_address(value: Any) -> None:
     """Remember Seerr's "Application URL" - only a valid http(s) address without credentials."""
-    text = str(value or "").strip() if isinstance(value, str) else ""
+    text = value.strip() if isinstance(value, str) else ""
     web_address = _without_credentials(text) if "@" not in text else ""
     if web_address != (db.get_setting(WEB_KEY, "") or ""):
         db.set_setting(WEB_KEY, web_address)

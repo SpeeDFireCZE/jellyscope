@@ -247,11 +247,11 @@ seasonal.enabled = original_enabled
 
 print("--- the decoration's files ---")
 STATIC = PROJECT / "jellyscope" / "static" / "events"
-for key in seasonal.EVENTS:
-    css = (STATIC / f"{key}.css").read_text(encoding="utf-8") if (STATIC / f"{key}.css").exists() else ""
-    check("prefers-reduced-motion" in css and '[data-event-motion="0"]' in css,
-          f"{key}.css: the ornaments by the logo stand without motion (the system and the account)")
 shared = (STATIC / "events.css").read_text(encoding="utf-8") if (STATIC / "events.css").exists() else ""
+for who, start in (("the system", "@media (prefers-reduced-motion: reduce)"), ("the account", '[data-event-motion="0"]')):
+    rule = shared[shared.index(start):shared.index("}", shared.index(start))] if start in shared else ""
+    check("animation: none" in rule and all(part in rule for part in (".event-effect", ".brand-logo", ".brand-ornaments", ".event-scene", ".event-game")),
+          f"events.css: without motion ({who}) the ornaments by the logo, the effect and the games stand")
 check("@media print" in shared and "pointer-events: none" in shared,
       "events.css: it is not printed and clicks go through")
 

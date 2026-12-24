@@ -9,7 +9,7 @@
 
    A long table as the other *Arr tables: the first rows in the card, the whole one in the window. The table
    follows the card's width (wrapper-by-width): on a narrow card the imported and the unmatched stand under the name. #}
-{% from "_macros.html" import row_class, whole_table_button with context %}
+{% from "_macros.html" import long_table with context %}
 <div class="card">
     <div class="card-head">
         <h2>{{ prefix }}{{ _(card.name) }}</h2>
@@ -17,30 +17,16 @@
             {{ _("A release grabbed again before it finished is one download.") }}</p>
     </div>
     {% if d.rows %}
-    <div class="table-wrap wrapper-by-width"><table class="table-dense">
-        <thead><tr>
-            <th>{{ _("Indexer") }}</th>
-            <th class="num">{{ _("Downloads") }}</th>
-            <th class="num wide-wrapper-only">{{ _("Imported") }}</th>
-            <th class="num">{{ _("Failed") }}</th>
-            <th class="num wide-wrapper-only">{{ _("Cannot be matched") }}</th>
-            <th class="num">{{ _("Success rate") }}</th>
-        </tr></thead>
-        <tbody>
-        {% for r in d.rows %}
-            <tr class="{{ row_class(loop.index, "arr") }}">
-                <td class="strong break-anywhere">{{ r.name }}
-                    <div class="narrow-wrapper-only cell-sub">{{ _("Imported") }} {{ r.imported | number }} &middot; {{ _("Cannot be matched") }} {{ r.unmatched | number }}</div></td>
-                <td class="num">{{ r.downloads | number }}</td>
-                <td class="num wide-wrapper-only">{{ r.imported | number }}</td>
-                <td class="num">{{ r.failed | number }}</td>
-                <td class="num wide-wrapper-only">{{ r.unmatched | number }}</td>
-                <td class="num">{{ r.success }}</td>
-            </tr>
-        {% endfor %}
-        </tbody>
-    </table></div>
-    {{ whole_table_button(d.rows | length, "arr") }}
+    {% call(r) long_table(d.rows, ((_("Indexer"), ""), (_("Downloads"), "num"), (_("Imported"), "num wide-wrapper-only"),
+        (_("Failed"), "num"), (_("Cannot be matched"), "num wide-wrapper-only"), (_("Success rate"), "num")), where="arr", box="wrapper-by-width", css="table-dense") %}
+        <td class="strong break-anywhere">{{ r.name }}
+            <div class="narrow-wrapper-only cell-sub">{{ _("Imported") }} {{ r.imported | number }} &middot; {{ _("Cannot be matched") }} {{ r.unmatched | number }}</div></td>
+        <td class="num">{{ r.downloads | number }}</td>
+        <td class="num wide-wrapper-only">{{ r.imported | number }}</td>
+        <td class="num">{{ r.failed | number }}</td>
+        <td class="num wide-wrapper-only">{{ r.unmatched | number }}</td>
+        <td class="num">{{ r.success }}</td>
+    {% endcall %}
     {% if d.unmatched %}<p class="card-note">{{ _("A download client that does not report the download's id (Blackhole) cannot be matched with the import or the failure; such downloads do not count into the success rate.") }}</p>{% endif %}
     {% else %}<p class="chart-empty">{{ _("No data yet") }}</p>{% endif %}
 </div>

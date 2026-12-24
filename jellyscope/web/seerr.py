@@ -14,23 +14,23 @@ by mistake. With it anonymising guards them (`_context`).
 """
 from __future__ import annotations
 
-import asyncio
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from fastapi.responses import HTMLResponse, Response
+from fastapi.responses import HTMLResponse
 
 from .. import seerr as seerr_package
-from .. import cards, cards_seerr
-from .base import _context, require_login, templates
+from .. import cards_seerr
+from .base import _context, poster_response, require_login, templates
+from .dashboards import _registry_page
 from .periods import _days
 
 router = APIRouter()
 
 
 @router.get("/seerr", response_class=HTMLResponse)
-async def seerr_page(request: Request, days: int | None = None, since: str | None = None, until: str | None = None,
-                     account: dict[str, Any] = Depends(require_login)):
+def seerr_page(request: Request, days: int | None = None, since: str | None = None, until: str | None = None,
+               account: dict[str, Any] = Depends(require_login)):
     """The statistics of requests: cards from the registry in a fixed layout (seerr.html)."""
     if not seerr_package.is_connected():
         raise HTTPException(status_code=404)
@@ -38,20 +38,13 @@ async def seerr_page(request: Request, days: int | None = None, since: str | Non
     # tends to be older than Jellyscope. So the period switch at the top shows the same
     # range the cards compute with.
     days = cards_seerr.seerr_period(_days(request, days, since, until))
-    allowed_cards = cards.allowed(list(cards_seerr.CARDS), account)
-    visible = {card.key for card in allowed_cards}
-    # The cards are synchronous (database queries, the live state through a loop of
-    # their own - cards_base.live), hence in a thread: the web keeps running meanwhile.
-    data = await asyncio.to_thread(cards.data_for, allowed_cards, days, None, account)
+    page = _registry_page(request, account, [card.key for card in cards_seerr.CARDS], days)
     return templates.TemplateResponse(request, "seerr.html", _context(
         request, account, days=days,
-        cards={card.key: card for card in allowed_cards},
-        # The keys the template may ask for (the macro show_card() refuses others - a typo).
-        page_card_keys=[card.key for card in cards_seerr.CARDS],
         # A section's heading only where the account sees at least one card.
         sections_shown={title for title, names in cards_seerr.SECTIONS
-                        if any(cards_seerr.card_key(name) in visible for name in names)},
-        **data))
+                        if any(cards_seerr.card_key(name) in page["cards"] for name in names)},
+        **page))
 
 
 @router.get("/seerr/poster/{kind}/{tmdb_id}")
@@ -64,16 +57,6 @@ async def seerr_poster(kind: str, tmdb_id: str, account: dict[str, Any] = Depend
     the checked type and the numeric TMDB id are used; the download address is not put
     together from it. Only an account with the Seerr area may open the path (the middleware
     guards it by the prefix /seerr, like the page).
-
-    When there is no poster, it is a 404 without details and without saving
-    in the browser: after switching "Enable Image Caching" on in Seerr the image is to
-    show at the next load of the page, not only when its cache expires.
     """
     # provisional_poster checks the kind of the title and the shape of the id itself (one rule in one place).
-    poster = await seerr_package.provisional_poster(kind, tmdb_id)
-    if poster is None:
-        return Response(status_code=404, headers={"Cache-Control": "no-store"})
-    content, media_type = poster
-    # `private`: the poster is behind the sign-in. A day, not a week as with /image/ -
-    # a provisional poster has no tag in its address that would change with the image.
-    return Response(content, media_type=media_type, headers={"Cache-Control": "private, max-age=86400"})
+    return poster_response(await seerr_package.provisional_poster(kind, tmdb_id))

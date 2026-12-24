@@ -1,9 +1,4 @@
-{# The card with the key `library_total`.
-
-   A template of its own, because it is drawn in two places: on its
-   original page and in a custom dashboard, where a person can
-   rearrange it. One copy, so the two places do not drift apart -
-   see jellyscope/cards.py. #}
+{# The card with the key `library_total`. #}
 {% from "_macros.html" import tile with context %}
 {# ------------------------------------------------------------------ #}
 <h2 style="margin:30px 0 4px">{{ _("Across all libraries") }}</h2>
@@ -15,7 +10,7 @@
        enters it as zero, so while there is such an item, the number
        is a lower estimate - and it should say so, not look like the whole truth. #}
     {# Other content (music) counts in too; the note says how much of it is which
-       ("z toho hudba 120 GB") - content_kinds.py. #}
+       ("of which music 120 GB") - content_kinds.py. #}
     {%- set shares = [] -%}
     {%- for kind in coverage.kind_shares or [] %}{% set x = shares.append(_(kind.share).format(size=kind.size | bytes)) %}{% endfor -%}
     {{ tile(_("Total size"), coverage.size_bytes | bytes,

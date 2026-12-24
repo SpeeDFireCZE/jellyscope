@@ -69,11 +69,9 @@ def playback(key: str, minutes_ago: int, watched_s: int,
              1 if paused_s else 0, active, "DirectPlay", "10.0.0.5", "Web", "Chrome"))
 
 
-def minutes_in_chart(points: int = 600) -> float:
-    curve = stats.bandwidth_timeline(7, points=points)
-    if not curve:
-        return 0.0
-    return (curve[-1]["time"] - curve[0]["time"]) / 60
+def minutes_in_chart() -> float:
+    """How long something flows in the live curve - the last day, a point a minute."""
+    return sum(1 for point in stats.bandwidth_live(None, points=24 * 60) if point["mbit"])
 
 
 print("--- a movie paused for almost two hours ---")

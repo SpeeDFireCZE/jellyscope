@@ -99,7 +99,7 @@ print()
 print("--- the Settings sections referred to ---")
 # "Settings → Something" must be a section that exists. The translation is taken
 # from i18n, so it is also watched that a section does not move elsewhere.
-section_names = {EN.get(title, title) for _key, title, _admin in web.SETTINGS_SECTIONS}
+section_names = {EN.get(title, title) for _key, title in web.SETTINGS_SECTIONS}
 # The names of the cards inside sections - the documentation refers to them too.
 #
 # The Settings sections are split into `templates/settings/`, so the search

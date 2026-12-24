@@ -6,12 +6,10 @@ But the data tends to be elsewhere - on a NAS, on another machine, in another co
 and then a completely foreign disk was measured and the estimate "the space runs out in X days" spoke
 about something else.
 
-Three sources, in this order:
+A Jellyfin that breaks down the disks says it itself (tests/test_disks.py). For an older one two sources, in this order:
 
-1. **A capacity entered by hand.** For a library in the cloud not even Jellyfin knows it;
-   the administrator knows it. Their number beats everything.
-2. **Jellyfin.** It sits by those files, so we ask it.
-3. **The disk under the application.** The original way; it holds only when the data lies here.
+1. **A capacity entered by hand.** For a library in the cloud only the administrator knows it.
+2. **The disk under the application.** The original way; it holds only when the data lies here.
 
 Run:
     .venv/bin/python tests/test_free_space.py
@@ -49,68 +47,6 @@ def check(condition: bool, label: str, detail: str = "") -> None:
 
 db.init_db()
 
-print("--- reading Jellyfin's answer ---")
-# The library's folder is found by the path.
-response = {"Folders": [
-    {"Path": "/data/serialy", "FreeSpace": 100 * GB, "TotalSpace": 500 * GB},
-    {"Path": "/data/filmy", "FreeSpace": 700 * GB, "TotalSpace": 4000 * GB},
-]}
-space = scanner.space_from_jellyfin(response, "/data/filmy/Duna/Duna.mkv")
-check(space.get("free") == 700 * GB,
-      f"the folder the library lies in is chosen ({space})")
-check(space.get("total") == 4000 * GB, "with the total size too")
-
-# When none fits, the tightest holds - the space runs out on it.
-space = scanner.space_from_jellyfin(response, "/uplne/jinde/film.mkv")
-check(space.get("free") == 100 * GB,
-      f"otherwise the one with the least free space ({space})")
-
-# Windows and Linux write paths differently; the case of letters is not to decide
-# whether the disk is found either.
-space = scanner.space_from_jellyfin(
-    {"Folders": [{"Path": "D:\\Media\\Filmy", "FreeSpace": 42 * GB}]},
-    "d:/media/filmy/a.mkv")
-check(space.get("free") == 42 * GB, f"neither slashes nor the case of letters matter ({space})")
-
-# What is not a number is not taken. Guessing a value from which "runs out in
-# X days" is computed would be worse than admitting we do not know it.
-# The form from Jellyfin 12 (`/System/Info/Storage`, copied from 12.1.0): the server's folders
-# as named keys and `Libraries` with the libraries' folders.
-# The total space is not sent - it is the sum of the free and the used; -1 is
-# "cannot measure" and must not be counted.
-twelve = {
-    "ProgramDataFolder": {"Path": "C:\\jellyfin", "FreeSpace": 10 * GB,
-                          "UsedSpace": 90 * GB, "StorageType": "Fixed"},
-    "ImageCacheFolder": {"Path": "C:\\jellyfin\\cache\\images",
-                         "FreeSpace": -1, "UsedSpace": -1},
-    "Libraries": [
-        {"Id": "a", "Name": "Filmy", "Folders": [
-            {"Path": "D:\\media\\Filmy", "FreeSpace": 700 * GB,
-             "UsedSpace": 3300 * GB, "StorageType": "Fixed"}]},
-        {"Id": "b", "Name": "Serialy", "Folders": [
-            {"Path": "E:\\media\\Serialy", "FreeSpace": 100 * GB,
-             "UsedSpace": 400 * GB, "StorageType": "Fixed"}]},
-    ],
-}
-space = scanner.space_from_jellyfin(twelve, "D:/media/Filmy/Duna/Duna.mkv")
-check(space.get("free") == 700 * GB and space.get("total") == 4000 * GB,
-      f"Jellyfin 12: the library's folder, total = free + used ({space})")
-space = scanner.space_from_jellyfin(twelve, "/jinde/film.mkv")
-check(space.get("free") == 100 * GB,
-      f"Jellyfin 12: without a match the tightest library, not a server folder ({space})")
-space = scanner.space_from_jellyfin({"ProgramDataFolder": twelve["ProgramDataFolder"],
-                                     "ImageCacheFolder": twelve["ImageCacheFolder"]},
-                                    "/jinde/film.mkv")
-check(space.get("free") == 10 * GB and space.get("total") == 100 * GB,
-      f"Jellyfin 12 without libraries: a server folder, -1 is skipped ({space})")
-
-for nonsense in ({}, None, {"Folders": []}, {"Folders": [{"Path": "/x"}]},
-                 {"Folders": [{"Path": "/x", "FreeSpace": "hodně"}]},
-                 {"Folders": [{"Path": "/x", "FreeSpace": 0}]}):
-    check(scanner.space_from_jellyfin(nonsense, "/x") == {},
-          f"from {str(nonsense)[:34]} nothing is made up")
-
-print()
 print("--- the order of the sources ---")
 
 
@@ -127,18 +63,11 @@ for number in range(3):
     add_item(number, 100 * GB)          # the library has 300 GB
 
 # 1) Without anything the disk under the application is used.
-free = scanner._library_free_space()
+free_here = scanner._library_free_space()
 check(db.get_setting(scanner.SOURCE_KEY, "") in ("disk", ""),
       f"without another source the disk under the application is read ({db.get_setting(scanner.SOURCE_KEY, '')})")
 
-# 2) The figure from Jellyfin takes precedence over it.
-db.set_setting(scanner.JF_FREE_KEY, str(900 * GB))
-db.forget_settings()
-check(scanner._library_free_space() == 900 * GB,
-      "the figure from Jellyfin beats the disk under the application")
-check(db.get_setting(scanner.SOURCE_KEY, "") == "jellyfin", "and it is seen in the source")
-
-# 3) A capacity entered by hand beats even Jellyfin.
+# 2) A capacity entered by hand beats it.
 db.set_setting(scanner.CAPACITY_KEY, str(1000 * GB))
 db.forget_settings()
 free = scanner._library_free_space()
@@ -155,32 +84,8 @@ check(scanner._library_free_space() == 0,
 # Zero means "find it out yourself", not "zero bytes free".
 db.set_setting(scanner.CAPACITY_KEY, "0")
 db.forget_settings()
-check(scanner._library_free_space() == 900 * GB,
-      "zero switches the manual value off and Jellyfin holds again")
-
-print()
-print("--- what is stored after a sync ---")
-db.set_setting(scanner.JF_FREE_KEY, "")
-db.set_setting(scanner.JF_TOTAL_KEY, "")
-db.forget_settings()
-scanner.remember_space_from_jellyfin(
-    {"Folders": [{"Path": "/data/filmy", "FreeSpace": 55 * GB,
-                  "TotalSpace": 900 * GB}]})
-db.forget_settings()
-check(db.get_setting(scanner.JF_FREE_KEY, "") == str(55 * GB),
-      "the free space is stored for writing the snapshot later")
-check(db.get_setting(scanner.JF_TOTAL_KEY, "") == str(900 * GB),
-      "and the total size too")
-
-# The library's path is taken from the BIGGEST item - that is where the disk the library
-# really lies on is measured.
-add_item(99, 500 * GB, "/jiny/disk/velky.mkv")
-scanner.remember_space_from_jellyfin(
-    {"Folders": [{"Path": "/data/filmy", "FreeSpace": 10 * GB},
-                 {"Path": "/jiny/disk", "FreeSpace": 20 * GB}]})
-db.forget_settings()
-check(db.get_setting(scanner.JF_FREE_KEY, "") == str(20 * GB),
-      "the disk of the biggest file is looked for, not the first folder in the answer")
+check(scanner._library_free_space() == free_here,
+      "zero switches the manual value off and the disk under the application holds again")
 
 print()
 print("--- the page ---")

@@ -42,9 +42,7 @@
 <div class="flash info">
     <span class="dot"></span>
     <span>
-        {{ _("The archive holds an extra") }} {{ series.archived_count | number }}
-        {{ _("episodes that are no longer in Jellyfin") }} –
-        {{ _("they are not included in the count above. Their playback history is kept.") }}
+        {{ _n("The archive holds {n} more episodes that are no longer in Jellyfin. They are not included in the count above, their playback history is kept.", series.archived_count) }}
         <details style="margin-top:6px">
             <summary style="cursor:pointer">{{ _("Show them") }}</summary>
             <ul style="margin:8px 0 0 18px">

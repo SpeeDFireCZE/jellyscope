@@ -165,9 +165,8 @@ with db.connect() as conn:
            VALUES ('import:jst:9:x', ?, ?, 'Matrix', ?, ?, 900, 0)""",
         (USER_IMPORT, "jeste-starsi-id", db.utcnow(), db.utcnow()),
     )
-items, rows = importers._link_by_tmdb(
-    [{"Id": "jeste-starsi-id", "ProviderIds": {"Tmdb": "603"}}])
-check(items == 1 and rows == 1, "tmdb paired the record with the title in the library")
+result = importers.create_from_jellyfin([{"Id": "jeste-starsi-id", "Name": "Matrix", "Type": "Movie", "ProviderIds": {"Tmdb": "603"}}])
+check(result["linked"] == 1 and result["row_count"] == 1, "tmdb paired the record with the title in the library")
 check(record(":9:").get("item_id") == MOVIE_NEW, "the history points at the title from the library")
 
 

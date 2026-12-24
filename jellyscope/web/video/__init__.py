@@ -23,7 +23,7 @@ from . import compare as _compare_module
 from . import insights as _insights_module
 from . import languages as _languages_module
 from . import overview as _overview_module
-from .compare import COMPARE_A_KEY, COMPARE_B_KEY, compare
+from .compare import compare
 from .insights import insights, insights_top, top_items_partial
 from .languages import languages, languages_preferred, languages_undetermined
 from .overview import daily_partial, overview
@@ -34,8 +34,6 @@ for _module in (_overview_module, _compare_module, _insights_module, _languages_
     router.include_router(_module.router)
 
 __all__ = [
-    "COMPARE_A_KEY",
-    "COMPARE_B_KEY",
     "compare",
     "daily_partial",
     "insights",

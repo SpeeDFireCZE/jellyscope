@@ -73,8 +73,8 @@ WITH_ROUTES = [m for m in SUBMODULES if m != "common"]
 # The dependency graph: who may reach for whom.
 # connection -> updates: a switch to another database restarts at once through the one restart (_schedule_restart,
 # audit 14 Dec 2026, A3-09).
-MAY = {"common": set(), "page": {"common", "accounts"}, "accounts": set(), "connection": {"common", "updates"},
-       "notifications": {"common"}, "interface": {"common"}, "updates": set(), "tasks": set(),
+MAY = {"common": set(), "page": {"common", "accounts", "webhooks"}, "accounts": set(), "connection": {"common", "updates"},
+       "notifications": {"common"}, "interface": {"common"}, "updates": set(), "tasks": {"common"},
        "history": {"common"}, "arr": {"common"}, "seerr": {"common"}, "webhooks": set()}
 ROUTES = 60   # 47 of the page + three routes /settings/arr/{app}… (*Arr) + three /settings/seerr… (Seerr)
               # + closing the stripe about the backup before the conversion (tasks) + forgetting a secret (notifications)
@@ -376,7 +376,7 @@ try:
     with TestClient(app) as client:
         client.post("/login", data={"username": "spravce_s", "password": "longpassword"}, follow_redirects=False)
         missing = {}
-        for key, _label, _admin_only in web_base_module.SETTINGS_SECTIONS:
+        for key, _label in web_base_module.SETTINGS_SECTIONS:
             path = templates_dir / "settings" / f"{key}.html"
             lost = unprovided(path.read_text(encoding="utf-8"), section_context(client, key))
             if lost:

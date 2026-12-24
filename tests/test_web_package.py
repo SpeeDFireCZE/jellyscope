@@ -67,9 +67,9 @@ def check(condition: bool, label: str) -> None:
 PACKAGE = PROJECT / "jellyscope" / "web"
 # The modules of the package (a subpackage under its folder's name).
 MODULES = ["__init__", "start", "base", "settings", "periods", "login", "demo_sign_in", "my_account", "dashboards",
-           "library", "users", "history", "network", "status", "disks", "arr", "seerr", "video", "legacy",
+           "library", "library_archive", "users", "history", "network", "status", "disks", "arr", "seerr", "video", "legacy",
            "music", "books", "album", "book", "music_library", "books_library", "library_kinds", "body_limit",
-           "busy_pool"]
+           "busy_pool", "key_line"]
 SETTINGS = "settings"               # the subpackage of the Settings page
 # Subpackages: their entry point (__init__.py) exposes the names of their modules.
 SUBPACKAGES = (SETTINGS, "video", "music", "books")
@@ -90,7 +90,6 @@ GET /account/dashboard my_dashboard
 GET /account/image my_image
 GET /account/prehled legacy_redirect
 GET /album/{album_id} album_detail
-GET /api/now-playing api_now_playing
 GET /api/v1 index
 GET /api/v1/ index
 GET /api/v1/bandwidth traffic
@@ -132,9 +131,6 @@ GET /dashboard custom_dashboard
 GET /health health
 GET /history history
 GET /history/new history_new
-GET /hudba legacy_redirect
-GET /hudba/album/{album_id} legacy_redirect
-GET /hudba/interpret/{artist_id} legacy_redirect
 GET /image/{item_id} item_image
 GET /insights legacy_redirect
 GET /item/{item_id} item_detail
@@ -206,6 +202,8 @@ POST /library/disks/virtual/delete disks_virtual_delete
 POST /library/disks/virtual/edit disks_virtual_edit
 POST /library/{library_id}/archive/assign archive_assign
 POST /library/{library_id}/archive/delete archive_delete
+POST /library/{library_id}/archive/merge archive_merge
+POST /library/{library_id}/delete removed_library_delete
 POST /login login_submit
 POST /login/quick login_quick
 POST /logout logout
@@ -274,21 +272,20 @@ POST /setup setup_submit
 POST /video/languages/preferred languages_preferred
 '''.strip().splitlines())
 MIDDLEWARE = [('BaseHTTPMiddleware', 'security_headers'), ('BaseHTTPMiddleware', 'legacy_query_middleware'),
-              ('ApiUsageLog', ''), ('BusyPool', ''), ('SessionMiddleware', ''), ('LegacySession', ''), ('BodyLimit', ''),
-              ('BaseHTTPMiddleware', 'account_language_middleware'), ('BaseHTTPMiddleware', 'viewer_scope_middleware'),
-              ('BaseHTTPMiddleware', 'demo_mode_middleware')]
+              ('KeyLine', ''), ('ApiUsageLog', ''), ('BusyPool', ''), ('SessionMiddleware', ''), ('BodyLimit', ''),
+              ('BaseHTTPMiddleware', 'account_middleware'), ('GZipMiddleware', '')]
 ERROR_HANDLERS = ['fastapi.exceptions.HTTPException', 'fastapi.exceptions.RequestValidationError',
                   'fastapi.exceptions.WebSocketRequestValidationError', 'jellyscope.api_query.ApiError',
-                  'jellyscope.web.legacy.StaleForm', 'starlette.exceptions.HTTPException']
+                  'jellyscope.web.base.StaleForm', 'starlette.exceptions.HTTPException']
 # The keys the templates call - Jinja's own and Starlette's `url_for` aside. A renamed key is an
 # UndefinedError on the page that uses it. DEV_GLOBALS come from devtools.py (dev only).
 OWN_GLOBALS = ['_', '_n', 'allowed_days', 'api_area_name', 'api_endpoints_for_area', 'api_history_endpoints',
                'api_sections', 'api_sub_area_note', 'arr_connected', 'asset_version', 'card_data', 'charts', 'check_card',
-               'current_language', 'day_labels',
+               'current_language', 'date_notation', 'day_labels',
                'demo_mode', 'devtools_date', 'devtools_music', 'has_music', 'lang', 'seasonal_event', 'seasonal_motion', 'seasonal_year',
                'seerr_connected', 'stored_text', 'ui_languages']
-OWN_FILTERS = ['bitrate', 'bytes', 'czech_date', 'datetime', 'decimal', 'episode_code', 'hours', 'local_datetime',
-               'number', 'percent', 'relative', 'resolution', 'seconds', 'step_label', 'ticks', 'timecode',
+OWN_FILTERS = ['bitrate', 'bytes', 'chart_day', 'date', 'datetime', 'decimal', 'episode_code', 'hours', 'local_datetime',
+               'moment', 'number', 'percent', 'relative', 'resolution', 'seconds', 'step_label', 'ticks', 'timecode',
                'transcode_reasons', 'type_name', 'video_range']
 
 
@@ -604,7 +601,7 @@ _request = Request({"type": "http", "method": "GET", "path": "/", "query_string"
 shared = set(web_base_module._context(_request, None))
 BASE_CONTEXT = {"collector_status", "collector_error", "last_poll", "flash", "active_count", "account", "own_viewer",
                 "is_admin", "account_image", "may_open", "menu", "menu_title", "sees", "ui_language",
-                "server_language", "today", "today_text", "quick_periods", "wait_for", "table_limits", "ui_self_refresh"}
+                "server_language", "today_text", "quick_periods", "wait_for", "table_limits", "ui_self_refresh"}
 check(BASE_CONTEXT <= shared, f"_context() gives every template these keys (missing {sorted(BASE_CONTEXT - shared)})")
 old_czech = {"muj_divak", "je_spravce", "obrazek_uctu", "smi", "vidi", "jazyk_serveru", "dnes", "dnes_text",
              "rychla_obdobi", "stropy_tabulek"}

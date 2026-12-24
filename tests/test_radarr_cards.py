@@ -292,9 +292,9 @@ long_ones = {j: r for j, r in card_rows.items() if r[0] >= 2}
 check(len(long_ones) >= 4 and all(extra == rows - 1 for rows, extra in long_ones.values()),
       f"the *Arr limit holds for all of Radarr's tables ({card_rows})")
 template_texts = {s.name: s.read_text(encoding="utf-8") for s in TEMPLATES.glob("_card_radarr_*.html")}
-with_rows = {name: text for name, text in template_texts.items() if "{{ row_class(" in text}
+with_rows = {name: text for name, text in template_texts.items() if re.search(r"\b(?:long_table|table_card)\(", text)}
 wrong_templates = sorted(name for name, text in with_rows.items()
-                         if 'row_class(loop.index, "arr")' not in text or ', "arr") }}' not in text)
+                         if 'where="arr"' not in text)
 check(not wrong_templates and len(with_rows) >= 4, f"Radarr's table templates tell the macros whose limit holds ({len(with_rows)} templates, wrong {wrong_templates})")
 db.set_setting("ui_max_rows", "10")
 db.set_setting("ui_max_rows_arr", "10")

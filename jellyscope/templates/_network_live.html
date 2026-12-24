@@ -15,10 +15,10 @@
 
     <div class="live-number">
         <div>
-            <div class="hero">{{ now.mbit }}<small> Mbit/s</small></div>
+            <div class="hero">{{ now.mbit | decimal(1) }}<small> Mbit/s</small></div>
             <p class="card-note" style="margin-top:2px">
                 {% if now.stream_count %}
-                    {{ now.stream_count }} {{ _("streams flowing") }}
+                    {{ _n("{n} streams flowing", now.stream_count) }}
                     {%- if now.recounted %} &middot; {{ now.recounted }} {{ _("of them transcoding") }}{% endif %}
                 {% else %}
                     {{ _("nobody is watching right now") }}

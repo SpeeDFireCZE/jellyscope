@@ -1,9 +1,8 @@
 {# One card of the registry (jellyscope/cards.py) with its wrapper.
 
-   Drawn by the Overview (the macro show_card() in video/overview.html) and by a custom
-   dashboard (_dashboard_card.html) - one template, so the two places do not drift apart.
-   The Overview used to have its wrappers by hand and the custom dashboard none, so
-   "Now playing" stood still there and the Movies/Series switch loaded the whole page.
+   Drawn by the pages (the macro show_card()) and by a custom dashboard (_dashboard_card.html,
+   where a person can rearrange the cards; `in_dashboard` is True there). This wrapper and every
+   card's own template (_card_*.html) is one for both, so the two places do not drift apart.
 
    Expects `card` (an entry of the registry) and the card's data in the context (cards.data_for).
 

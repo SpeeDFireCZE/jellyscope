@@ -1,11 +1,4 @@
-{# A Settings section: keys for tools and the documentation of the read API
-
-   Included from `settings.html` through `{% include %}`, so it has the same
-   context - variables are not passed, they are simply available.
-
-   Macros are imported here, not in the parent: relying on a
-   `{% from %}` leaking in from somewhere means a dependency that is not
-   visible and works only by chance. #}
+{# A Settings section: keys for tools and the documentation of the read API #}
 {% from "_macros.html" import key_cell, area_name, permissions_tree %}
 
 {# What a root key may - shared by the new key's window and the Permissions window.
@@ -43,7 +36,7 @@
         </span>
     </label>
     <label class="switch" style="margin-top:8px">
-        <input type="checkbox" name="anonymise" {{ 'checked' if permissions.anonymizace }}>
+        <input type="checkbox" name="anonymise" {{ 'checked' if permissions.anonymise }}>
         <span>{{ _("Hide viewers' names and addresses") }}</span>
     </label>
 </div>
@@ -58,7 +51,7 @@
    before anybody closes it. #}
 <div class="page-head" style="margin-bottom:14px">
     <div>
-        <h1>{{ _("API for tools") }}</h1>
+        <h2 class="page-title">{{ _("API for tools") }}</h2>
         <p class="subtitle">{{ _("Numbers for Grafana, Homepage and the like, read-only.") }}</p>
     </div>
     <button class="btn" type="button" data-modal="modal-api-docs">
@@ -114,7 +107,7 @@
                             {%- set x = pieces.append(_n("and {n} more", p.areas | length - 3)) -%}
                         {%- endif -%}
                         {%- if p.history %}{% set x = pieces.append(_("history")) %}{% endif -%}
-                        {%- if p.anonymizace %}{% set x = pieces.append(_("names hidden")) %}{% endif -%}
+                        {%- if p.anonymise %}{% set x = pieces.append(_("names hidden")) %}{% endif -%}
                     {%- endif -%}
                     {{ _("Root") }} · {{ pieces | join(", ") }}
                     {% else %}

@@ -22,9 +22,10 @@ from collections import Counter, defaultdict
 from typing import Any
 
 from .. import db, formatting
+from .genres import split_genres
 from .kinds import only_music
 from .periods import OLDEST_HISTORY, _as_period
-from .shared import local_fast
+from .shared import _people, local_fast
 
 PLAY_FROM_SECONDS = 30          # seconds of listening from which it is a play (for shorter tracks half is enough)
 TICKS = 10_000_000
@@ -139,22 +140,16 @@ def music_heatmap(analysis: dict[str, Any]) -> list[list[float]]:
 
 def music_listeners(analysis: dict[str, Any]) -> list[dict[str, Any]]:
     """Listeners from the most hours: seconds, plays and their most listened artist."""
-    people: dict[str, dict[str, Any]] = {}
-    artists_by_person: dict[str, Counter] = defaultdict(Counter)
-    names: dict[str, str] = {}
-    for x in analysis["rows"]:
-        person_key = x["user_id"] or "name:" + str(x["user_name"])
-        person = people.setdefault(person_key, {"user_id": x["user_id"], "user_name": x["user_name"], "seconds": 0, "plays": 0})
-        person["seconds"] += x["watched_seconds"]
-        person["plays"] += int(x["plays"])
-        if x["artist_id"]:
-            artists_by_person[person_key][x["artist_id"]] += x["watched_seconds"]
-            names[x["artist_id"]] = x["artist"] or ""
-    for person_key, person in people.items():
-        top = sorted(artists_by_person[person_key].items(), key=lambda pair: (-pair[1], names.get(pair[0], "")))
-        person["artist_id"] = top[0][0] if top else None
-        person["artist"] = names.get(top[0][0], "") if top else ""
-    return sorted(people.values(), key=lambda c: (-c["seconds"], str(c["user_name"] or "").lower()))
+    names = {x["artist_id"]: x["artist"] or "" for x in analysis["rows"] if x["artist_id"]}
+    listeners = []
+    for person, plays in _people(analysis["rows"]):
+        seconds: Counter = Counter()
+        for x in plays:
+            if x["artist_id"]:
+                seconds[x["artist_id"]] += x["watched_seconds"]
+        top = min(seconds, key=lambda artist: (-seconds[artist], names[artist]), default=None)
+        listeners.append({**person, "plays": sum(1 for x in plays if x["plays"]), "artist_id": top, "artist": names.get(top, "")})
+    return listeners
 
 
 # ---------------------------------------------------------------------------
@@ -174,7 +169,7 @@ def _ranking(analysis: dict[str, Any], key: str, fields: tuple[str, ...], limit:
         people[value].add(str(x["user_id"] or x["user_name"]))
     for value, group in groups.items():
         group["listener_count"] = len(people[value])
-    # A tie by the name: at that moment it is still under its key (fields[0] - "interpret", "album").
+    # A tie by the name: at that moment it is still under its key (fields[0] - "artist", "album").
     return sorted(groups.values(), key=lambda s: (-s["seconds"], str(s.get(fields[0]) or "").lower()))[:limit]
 
 
@@ -219,7 +214,7 @@ def music_genres(analysis: dict[str, Any]) -> list[dict[str, Any]]:
     seconds_by_genre: Counter = Counter()
     plays_by_genre: Counter = Counter()
     for x in analysis["rows"]:
-        for genre in {z.strip() for z in str(x["genres"] or "").split("|") if z.strip()}:
+        for genre in set(split_genres(x["genres"])):
             seconds_by_genre[genre] += x["watched_seconds"]
             plays_by_genre[genre] += int(x["plays"])
     return [{"genre": z, "seconds": s, "plays": plays_by_genre[z]} for z, s in sorted(seconds_by_genre.items(), key=lambda pair: (-pair[1], pair[0]))]

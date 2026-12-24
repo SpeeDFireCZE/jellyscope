@@ -1,11 +1,4 @@
-{# A Settings section: language, time and version
-
-   Included from `settings.html` through `{% include %}`, so it has the same
-   context - variables are not passed, they are simply available.
-
-   Macros are imported here, not in the parent: relying on a
-   `{% from %}` leaking in from somewhere means a dependency that is not
-   visible and works only by chance. #}
+{# A Settings section: language, time and version #}
 
 {# ================================================================== #}
 {# ------------------------------------------------------------------ #}
@@ -47,7 +40,7 @@
                 <span class="version-new-note">{{ _("you have") }} v{{ version_info.version }} &middot; {{ _("what is new") }}</span>
             {% else %}
                 <strong>{{ _("New translations") }}</strong><br>
-                <span class="version-new-note">{{ version_info.new_translations }} {{ _("files on GitHub") }} &middot; {{ _("download") }}</span>
+                <span class="version-new-note">{{ _n("{n} files on GitHub", version_info.new_translations) }} &middot; {{ _("download") }}</span>
             {% endif %}
         </span>
     </button>

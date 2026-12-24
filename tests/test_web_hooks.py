@@ -439,11 +439,9 @@ READ_ONLY: dict[str, str] = {}
 # Literal template classes without a rule or a script: the markup's meaning or a test reads them.
 HOOKS: dict[str, str] = {
     "dash-no-permission": "a test finds the card without the right by it",
-    "filter-chips": "names the chips of the filter; styled through .chip",
     "hero-card": "names the hero card; styled through .card",
     "hero-number": "names the hero number; styled by its parent",
     "period-form": "a test finds the period form by it",
-    "page-note": "names the note under a page heading",
     "s1": "the first of the s1/s2/s3 lights; only s2 and s3 get a delay",
     "downloading": "tests find the downloading card by it",
     "tree-group": "names a group of the rights tree; role=group carries it",

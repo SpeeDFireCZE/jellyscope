@@ -7,7 +7,7 @@ import json
 import logging
 from typing import Any
 
-from .. import db, scanner
+from .. import db, same_title, scanner
 from ..jellyfin import extract_streams as jellyfin_streams
 from ..jellyfin import id_forms
 from ..jellyfin import extract_tech_from_item as jellyfin_tech
@@ -27,7 +27,6 @@ def _plays_waiting_for(item_id: str) -> int:
         with db.connect() as conn:
             conn.execute(f"UPDATE playback SET item_id = ? WHERE item_id IN ({', '.join('?' * len(other_forms))})",
                          (item_id, *other_forms))
-            conn.commit()
     return int(db.query_value("SELECT COUNT(*) FROM playback WHERE item_id = ?", (item_id,), default=0) or 0)
 
 
@@ -36,14 +35,14 @@ def create_from_jellyfin(found: list[dict[str, Any]]) -> dict[str, int]:
 
     Two steps for every item:
 
-      1. **We have the same episode in the library already, only under another ItemId** (the file was
-         re-encoded, the library rescanned) - the records are rewritten to it and so get a link to the
+      1. **We have the same title in the library already, only under another ItemId** (a second copy, one in
+         a library Jellyscope does not read) - the records are rewritten to it and so get a link to the
          right detail.
       2. **It is not in the library, but Jellyfin knows it - we create it.** This is the essential part:
          the id in the imported history **is** the Jellyfin id, so as soon as the item exists, the records
          point at it by themselves. And with the item come the tmdb_id, the series, the episode numbers
-         and the technical data, so everything else starts working - merging by tmdb, filing under the
-         series, statistics, the link.
+         and the technical data, so everything else starts working - telling the title in another file,
+         filing under the series, statistics, the link.
 
     An item without a library is no tragedy: the first full sync fills it in, since it knows which
     library the item came from. And when it disappears from Jellyfin meanwhile, it is marked as archived
@@ -63,6 +62,7 @@ def create_from_jellyfin(found: list[dict[str, Any]]) -> dict[str, int]:
     libraries = _libraries_by_path()
     use_jellyfin_tech = db.get_setting("tech_source") == "jellyfin"
 
+    titles = _library_titles() if found else {}
     linked = created = filled = rows = 0
     for item in found:
         item_id = str(item.get("Id") or "")
@@ -78,16 +78,19 @@ def create_from_jellyfin(found: list[dict[str, Any]]) -> dict[str, int]:
         if db.query_one("SELECT id FROM items WHERE id = ?", (item_id,)):
             continue
 
-        # A series or a season: they have no file, the sync does not know them and as a library item they
-        # would end up in the archive. See the docstring.
-        if str(item.get("Type") or "") not in scanner.MANAGED_TYPES:
+        # A series has no file, the sync does not know it and as a library item it would end up in the archive. See
+        # the docstring. Anything else that is no film nor episode (a home video, a channel) belongs nowhere.
+        kind = str(item.get("Type") or "")
+        if kind == "Series":
             result = _episodes_under_series(item_id, item)
             linked += result["linked"]
             filled += result["filled"]
             rows += result["row_count"]
             continue
+        if kind not in scanner.MANAGED_TYPES:
+            continue
 
-        target = _episode_in_library(item)
+        target = _under_another_id(item, titles)
         if target:
             with db.connect() as conn:
                 cursor = conn.execute(
@@ -232,49 +235,14 @@ def _library_for(item: dict[str, Any],
     return None
 
 
-def _episode_in_library(item: dict[str, Any]) -> dict[str, Any] | None:
-    """Find in the library the same episode Jellyfin has just described.
+def _library_titles() -> same_title.Titles:
+    """Everything in the library to look a title up in: a live one before an archived one, a main copy before another."""
+    return same_title.titles(db.query_all(f"SELECT {', '.join(same_title.COLUMNS)} FROM items"
+                                          " ORDER BY is_missing, CASE WHEN main_id IS NULL THEN 0 ELSE 1 END, id"))
 
-    First by identity (the series' tmdb + season + episode) - the same measure a re-encoded file is
-    recognised by. When tmdb is missing, the series' id and the numbers are tried. When more than one comes
-    out, we do not touch it: wrongly assigned history is worse than orphaned.
-    """
-    season = item.get("ParentIndexNumber")
-    episode = item.get("IndexNumber")
-    if season is None or episode is None:
-        return None
 
-    identity = scanner.item_identity(item)
-    if identity:
-        tmdb, r, d = identity
-        matches = db.query_all(
-            """SELECT id, name, series_name FROM items
-                WHERE tmdb_id = ? AND COALESCE(parent_index_number, -1) = ?
-                  AND COALESCE(index_number, -1) = ? LIMIT 2""",
-            (tmdb, r, d),
-        )
-        if len(matches) == 1:
-            return matches[0]
-
-    series = item.get("SeriesId")
-    if series:
-        matches = db.query_all(
-            """SELECT id, name, series_name FROM items
-                WHERE series_id = ? AND parent_index_number = ?
-                  AND index_number = ? LIMIT 2""",
-            (series, season, episode),
-        )
-        if len(matches) == 1:
-            return matches[0]
-
-    series_name = item.get("SeriesName")
-    if series_name:
-        matches = db.query_all(
-            """SELECT id, name, series_name FROM items
-                WHERE LOWER(series_name) = LOWER(?) AND parent_index_number = ?
-                  AND index_number = ? LIMIT 2""",
-            (series_name, season, episode),
-        )
-        if len(matches) == 1:
-            return matches[0]
-    return None
+def _under_another_id(item: dict[str, Any], titles: same_title.Titles) -> dict[str, Any] | None:
+    """The same title in the library, only under another id. By a name only an episode: its series and its numbers tell it,
+    a film may be a remake."""
+    by = same_title.EVERY_MARK if item.get("Type") == "Episode" else (same_title.BY_TMDB,)
+    return next(iter(same_title.same(scanner.title_row(item), titles, by)), None)

@@ -70,6 +70,7 @@ Both survive a restart - one is in a table, the other in the settings.
 from __future__ import annotations
 
 import asyncio
+import functools
 import glob
 import logging
 import os
@@ -77,16 +78,16 @@ import re
 import shutil
 import sqlite3
 import subprocess
+import tempfile
 import threading
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, UTC
 from pathlib import Path
 from typing import Any
 from collections.abc import Awaitable, Callable, Iterator
 
-from . import applog, db, i18n, purge, scanner, web_sessions
-from .i18n import translate as _t
+from . import accounts, applog, db, formatting, i18n, purge, scanner, schema_names, web_sessions
 from .config import BASE_DIR, load_config
 
 log = logging.getLogger("jellyscope.tasks")
@@ -94,6 +95,11 @@ log = logging.getLogger("jellyscope.tasks")
 
 class BackupError(i18n.TranslatableError):
     """A backup or a restore that failed for a reason a person can act on (a key and its values)."""
+
+
+class DamagedDatabase(BackupError):
+    """The database file, or the backup of it, is not whole."""
+
 
 # How often the scheduler wakes up and checks whether something is due.
 TICK_SECONDS = 60
@@ -182,6 +188,16 @@ class Task:
         return f"task_{self.key}_mode"
 
 
+def _recorded(kind: str) -> Callable[[Callable[[], Awaitable[scanner.Outcome]]], Callable[[], Awaitable[dict[str, Any]]]]:
+    """A task's work under its record in the task log, see scanner.run_recorded."""
+    def wrap(work: Callable[[], Awaitable[scanner.Outcome]]) -> Callable[[], Awaitable[dict[str, Any]]]:
+        @functools.wraps(work)
+        async def run() -> dict[str, Any]:
+            return await scanner.run_recorded(kind, work)
+        return run
+    return wrap
+
+
 async def _run_sync() -> dict[str, Any]:
     """The library synchronisation - and with the source 'ffprobe' the measuring right away.
 
@@ -205,6 +221,8 @@ async def _run_sync() -> dict[str, Any]:
 
     if db.get_setting("tech_source") != "ffprobe":
         return result
+    if scanner.stopped_late():
+        return {**result, "status": "stopped"}
 
     tech = await scanner.run_tech_scan(only_missing=True)
     result["tech"] = tech
@@ -215,7 +233,7 @@ async def _run_sync() -> dict[str, Any]:
 
 async def _run_recent() -> dict[str, Any]:
     # Expired sign-in sessions go with the most frequent task that is on by default (and at start).
-    web_sessions.clean_up()
+    await asyncio.to_thread(web_sessions.clean_up)
     # The task determines the boundary itself from the last known title -
     # see scanner.sync_recent().
     return await scanner.sync_recent()
@@ -231,74 +249,46 @@ async def _run_purge() -> dict[str, Any]:
         return await _purge_run()
 
 
-async def _purge_run() -> dict[str, Any]:
+@_recorded("purge")
+async def _purge_run() -> scanner.Outcome:
     """Clears out the history older than the set boundary.
 
     The task runs only when it is on - the scheduler watches that. Still we
     ask here again: `purge.enabled()` is the only gate before deleting data
     and the task can be started by hand with a button too.
     """
-    scan_id = scanner.start_task_log("purge")
-    # The whole run is guarded, not only the deleting: an unexpected error in the overview or the backup before it
-    # (a database locked by a VACUUM) left the run "running" in Settings -> Tasks until the next restart.
-    try:
-        if not purge.enabled():
-            scanner.finish_task_log(scan_id, "ok",
-                                    message="Clearing out is switched off, nothing was deleted.")
-            return {"status": "ok", "deleted": 0}
+    if not purge.enabled():
+        return "ok", "Clearing out is switched off, nothing was deleted.", {}
 
-        # A backup only when something will be deleted: copying 5 GB every night
-        # for zero deleted rows would be work that protects nobody.
-        if purge.overview()["leaving"]:
-            backup = await backup_before_delete()
-            if backup.get("status") != "ok":
-                message = i18n.Message("Nothing is deleted without a backup: {reason}",
-                                       reason=backup.get("reason") or i18n.Message("the backup failed"))
-                log.warning("clean-up stopped: %s", message)
-                scanner.finish_task_log(scan_id, "error", message=message)
-                return {"status": "error", "deleted": 0, "message": message.translated()}
+    # A backup only when something will be deleted: copying 5 GB every night
+    # for zero deleted rows would be work that protects nobody.
+    if (await asyncio.to_thread(purge.overview))["leaving"]:
+        backup = await backup_before_delete()
+        if backup.get("status") != "ok":
+            message = i18n.Message("Nothing is deleted without a backup: {reason}",
+                                   reason=backup.get("reason") or i18n.Message("the backup failed"))
+            log.warning("clean-up stopped: %s", message)
+            return "error", message, {}
 
-        result = await asyncio.to_thread(purge.delete_old)
-
-        deleted = result["deleted"]
-        scanner.finish_task_log(
-            scan_id, "ok", total=deleted, ok=deleted,
-            # Days are at least purge.MIN_DAYS (30), so one form of the word serves.
-            message=(i18n.Message("Cleared out {n} playbacks older than {days} days.", n=deleted, days=result["days"])
-                     if deleted else
-                     i18n.Message("Nothing here is older than {days} days.", days=result["days"])))
-    except Exception as exc:  # noqa: BLE001 - an unexpected error belongs into the log too
-        scanner.finish_task_log(scan_id, "error", message=exc)
-        raise
-    return {"status": "ok", **result}
+    result = await asyncio.to_thread(purge.delete_old)
+    deleted = result["deleted"]
+    # Days are at least purge.MIN_DAYS (30), so one form of the word serves.
+    message = (i18n.Message("Cleared out {n} playbacks older than {days} days.", n=deleted, days=result["days"]) if deleted else
+               i18n.Message("Nothing here is older than {days} days.", days=result["days"]))
+    return "ok", message, {"total": deleted, "ok": deleted}
 
 
-async def _run_updates() -> dict[str, Any]:
-    """Asks GitHub whether a newer release came out.
-
-    `forced=True` on purpose: when to ask is decided by this task's schedule,
-    not by the own daily brake inside `updates`. That one would otherwise
-    decide twice and the time set in the schedule would not hold.
-    """
+@_recorded("updates")
+async def _run_updates() -> scanner.Outcome:
+    """Asks GitHub whether a newer release came out."""
     from . import updates
 
-    # The run goes into the task log: Settings → Tasks shows when it last ran and how it ended.
-    scan_id = scanner.start_task_log("updates")
-    try:
-        result = await updates.check(forced=True)
-    except Exception as error:   # noqa: BLE001 - a run in the tasks' log must not stay hanging as "running"
-        scanner.finish_task_log(scan_id, "error", message=error)
-        raise
+    result = await updates.check()
     if result.get("status") == "error":
-        scanner.finish_task_log(scan_id, "error", message=result.get("message") or "The check failed.")
-        return {"status": "error",
-                "message": result.get("message") or _t("The check failed.")}
+        return "error", result.get("message") or "The check failed.", {}
     if result.get("is_newer"):
-        message = i18n.Message("Version {version} is available.", version=result.get("found_one") or "?")
-        scanner.finish_task_log(scan_id, "ok", message=message)
-        return {"status": "ok", "message": message.translated()}
-    scanner.finish_task_log(scan_id, "ok", message="You are running the latest release.")
-    return {"status": "ok", "message": _t("You are running the latest release.")}
+        return "ok", i18n.Message("Version {version} is available.", version=result.get("found_one") or "?"), {}
+    return "ok", "You are running the latest release.", {}
 
 
 def rotation_days() -> int:
@@ -325,25 +315,19 @@ def next_rotation() -> date | None:
     return last + timedelta(days=rotation_days()) if last else None
 
 
-async def _rotate_logs() -> dict[str, Any]:
+@_recorded("logrotate")
+async def _rotate_logs() -> scanner.Outcome:
     """Turns the application and API logs at once - the manual "Run now" too."""
-    scan_id = scanner.start_task_log("logrotate")
-    try:
-        count = rotation_count()
-        result = await asyncio.to_thread(applog.rotate, count)
-        db.set_setting(applog.LAST_ROTATION_KEY, date.today().isoformat())
-        message = i18n.Message("Rotated: {files}. {count} old logs are kept.",
-                               files=", ".join(result["rotated"]) or "-", count=count)
-        if result["errors"]:
-            message = i18n.join_messages([message, "; ".join(result["errors"])])
-            log.warning("log rotation: %s", "; ".join(result["errors"]))
-        state = "error" if result["errors"] and not result["rotated"] else "ok"
-        scanner.finish_task_log(scan_id, state, message=message)
-    except Exception as exc:  # noqa: BLE001 - the run in the task log must not stay "running"
-        scanner.finish_task_log(scan_id, "error", message=exc)
-        raise
-    log.info("log rotation: %s", ", ".join(result["rotated"]) or "-")
-    return {"status": state, "message": message.translated()}
+    count = rotation_count()
+    result = await asyncio.to_thread(applog.rotate, count)
+    await asyncio.to_thread(db.set_setting, applog.LAST_ROTATION_KEY, date.today().isoformat())
+    files = ", ".join(result["rotated"]) or "-"
+    message = i18n.Message("Rotated: {files}. {count} old logs are kept.", files=files, count=count)
+    if result["errors"]:
+        message = i18n.join_messages([message, "; ".join(result["errors"])])
+        log.warning("log rotation: %s", "; ".join(result["errors"]))
+    log.info("log rotation: %s", files)
+    return "error" if result["errors"] and not result["rotated"] else "ok", message, {}
 
 
 async def _run_logrotate() -> dict[str, Any]:
@@ -359,7 +343,8 @@ async def _run_logrotate() -> dict[str, Any]:
     return await _rotate_logs()
 
 
-async def _run_notifications() -> dict[str, Any]:
+@_recorded("notifications")
+async def _run_notifications() -> scanner.Outcome:
     """Goes through the watched things and sends what is needed.
 
     An interval task, not a daily one: when the collector stops collecting, it
@@ -368,34 +353,17 @@ async def _run_notifications() -> dict[str, Any]:
     """
     from . import notifications
 
-    # The run goes into the task log like any other: by it the scheduler tells when the next one is due.
-    scan_id = scanner.start_task_log("notifications")
-    try:
-        result = await notifications.check()
-    except Exception as error:   # noqa: BLE001 - a run in the tasks' log must not stay hanging as "running"
-        scanner.finish_task_log(scan_id, "error", message=error)
-        raise
-    scanner.finish_task_log(scan_id, "error" if result.get("status") == "error" else "ok",
-                            message=result.get("task_log") or "")
-    return result
+    return await notifications.check()
 
 
-async def _run_arr() -> dict[str, Any]:
-    """Pulls the new history from all connected *Arr apps.
-
-    All the work is in arr.registry.synchronize_all() - the synchronisation of
-    one app is started by the "Sync now" button in Settings → *Arr
-    too. Here the run is only written into the tasks' log (by it the scheduler
-    tells when the next one is due) and the result is translated into a sentence.
-    """
+@_recorded("arr")
+async def _run_arr() -> scanner.Outcome:
+    """Pulls the new history from all connected *Arr apps (arr.registry.synchronize_all - the synchronisation of one
+    app is started by the "Sync now" button in Settings → *Arr too)."""
     from .arr import registry  # only here: the apps pull in the httpx client and its settings
 
-    scan_id = scanner.start_task_log("arr")
     if not registry.connected():
-        message = "No *Arr app is connected."  # the key: the task log is read in the reader's language
-        scanner.finish_task_log(scan_id, "ok", message=message)
-        return {"status": "ok", "message": message}
-
+        return "ok", "No *Arr app is connected.", {}
     results = await registry.synchronize_all()
     parts, failed = [], 0
     for app, result in results.items():
@@ -408,133 +376,74 @@ async def _run_arr() -> dict[str, Any]:
             parts.append(i18n.Message("{name}: error - {error}", name=name, error=result["error"]))
         else:
             parts.append(i18n.Message("{name}: {n} new records", name=name, n=result["new_count"]))
-    message = i18n.join_messages(parts, "; ")
-    state = "error" if failed else "ok"
-    scanner.finish_task_log(scan_id, state, total=len(results), ok=len(results) - failed, failed=failed,
-                            message=message)
-    return {"status": state, "message": message.translated()}
+    return ("error" if failed else "ok", i18n.join_messages(parts, "; "),
+            {"total": len(results), "ok": len(results) - failed, "failed": failed})
 
 
-async def _run_seerr() -> dict[str, Any]:
-    """Pulls all requests from Seerr (seerr.synchronize).
-
-    The "Sync now" button in Settings → Seerr starts the same
-    function. Here the run is only written into the tasks' log (by it the
-    scheduler tells when the next one is due) and the result is translated
-    into a sentence.
-    """
+@_recorded("seerr")
+async def _run_seerr() -> scanner.Outcome:
+    """Pulls all requests from Seerr (seerr.synchronize - the "Sync now" button in Settings → Seerr starts it too)."""
     from . import seerr  # only here: seerr pulls in the httpx client and its settings
 
-    scan_id = scanner.start_task_log("seerr")
     if not seerr.is_connected():
-        message = "Seerr is not connected."  # the key: the task log is read in the reader's language
-        scanner.finish_task_log(scan_id, "ok", message=message)
-        return {"status": "ok", "message": message}
+        return "ok", "Seerr is not connected.", {}
     try:
         result = await seerr.synchronize()
     except seerr.SeerrError as error:
-        # ALREADY_RUNNING: the button and the task met - it is pulling already.
-        state = "ok" if error.template == seerr.sync.ALREADY_RUNNING else "error"
-        scanner.finish_task_log(scan_id, state, message=error)
-        return {"status": state, "message": i18n.error_text(error)}
-    except Exception as error:   # noqa: BLE001 - a run in the tasks' log must not stay hanging as "running"
-        # A locked database, an error in a conversion... The synchronisation
-        # wrote the state already; here the run is ended, so the scheduler
-        # knows when the next one is due.
-        log.exception("Seerr sync failed")
-        scanner.finish_task_log(scan_id, "error", message=error)
-        return {"status": "error", "message": i18n.error_text(error)}
-    message = i18n.Message("{n} requests added, {total} in Seerr, {deleted} deleted.", n=result["new_count"],
-                           total=result["total"], deleted=result["deleted_count"])
-    scanner.finish_task_log(scan_id, "ok", total=result["total"], message=message)
-    return {"status": "ok", "message": message.translated()}
+        return _unless_running(error, seerr.sync.ALREADY_RUNNING)
+    return "ok", i18n.Message("{n} requests added, {total} in Seerr, {deleted} deleted.", n=result["new_count"],
+                              total=result["total"], deleted=result["deleted_count"]), {"total": result["total"]}
 
 
-async def _run_music() -> dict[str, Any]:
-    """Pulls the artists, albums and tracks of Jellyfin's music libraries (music.synchronize).
+def _unless_running(error: i18n.TranslatableError, already_running: str) -> scanner.Outcome:
+    """A sync that ended with an error - or only met the "Sync now" button, which is pulling already."""
+    return "ok" if error.template == already_running else "error", error, {}
 
-    Here the run is only written into the tasks' log (by it the scheduler
-    tells when the next one is due) and the result is translated into a sentence.
-    """
+
+@_recorded("music")
+async def _run_music() -> scanner.Outcome:
+    """Pulls the artists, albums and tracks of Jellyfin's music libraries (music.synchronize)."""
     from . import music  # only here: music pulls in the Jellyfin client
 
-    scan_id = scanner.start_task_log("music")
     try:
         result = await music.synchronize()
     except music.MusicError as error:
-        state = "ok" if error.template == music.ALREADY_RUNNING else "error"
-        scanner.finish_task_log(scan_id, state, message=error)
-        return {"status": state, "message": i18n.error_text(error)}
-    except Exception as error:   # noqa: BLE001 - a run in the tasks' log must not stay hanging as "running"
-        log.exception("music sync failed")
-        scanner.finish_task_log(scan_id, "error", message=error)
-        return {"status": "error", "message": i18n.error_text(error)}
+        return _unless_running(error, music.ALREADY_RUNNING)
     if not result.get("library_count"):
-        message = "Jellyfin has no music library."  # the key: the task log is read in the reader's language
-        scanner.finish_task_log(scan_id, "ok", message=message)
-        return {"status": "ok", "message": message}
-    message = i18n.Message("Music: new items {n}; read artists {artists}, albums {albums}, tracks {tracks}.",
-                           n=result["new_count"], artists=result["artist_count"], albums=result["album_count"],
-                           tracks=result["track_count"])
-    scanner.finish_task_log(scan_id, "ok", total=result["track_count"], message=message)
-    return {"status": "ok", "message": message.translated()}
+        return "ok", "Jellyfin has no music library.", {}
+    return "ok", i18n.Message("Music: new items {n}; read artists {artists}, albums {albums}, tracks {tracks}.",
+                              n=result["new_count"], artists=result["artist_count"], albums=result["album_count"],
+                              tracks=result["track_count"]), {"total": result["track_count"]}
 
 
-async def _run_books() -> dict[str, Any]:
-    """Pulls the e-books and audiobooks of Jellyfin's books libraries (books.synchronize).
-
-    Here the run is only written into the tasks' log (by it the scheduler
-    tells when the next one is due) and the result is translated into a sentence.
-    """
+@_recorded("books")
+async def _run_books() -> scanner.Outcome:
+    """Pulls the e-books and audiobooks of Jellyfin's books libraries (books.synchronize)."""
     from . import books  # only here: books pulls in the Jellyfin client
 
-    scan_id = scanner.start_task_log("books")
     try:
         result = await books.synchronize()
     except books.BooksError as error:
-        state = "ok" if error.template == books.ALREADY_RUNNING else "error"
-        scanner.finish_task_log(scan_id, state, message=error)
-        return {"status": state, "message": i18n.error_text(error)}
-    except Exception as error:   # noqa: BLE001 - a run in the tasks' log must not stay hanging as "running"
-        log.exception("books sync failed")
-        scanner.finish_task_log(scan_id, "error", message=error)
-        return {"status": "error", "message": i18n.error_text(error)}
+        return _unless_running(error, books.ALREADY_RUNNING)
     if not result.get("library_count"):
-        message = "Jellyfin has no books library."  # the key: the task log is read in the reader's language
-        scanner.finish_task_log(scan_id, "ok", message=message)
-        return {"status": "ok", "message": message}
-    message = i18n.Message("Books: new items {n}; read items {items}.", n=result["new_count"], items=result["item_count"])
-    scanner.finish_task_log(scan_id, "ok", total=result["item_count"], message=message)
-    return {"status": "ok", "message": message.translated()}
+        return "ok", "Jellyfin has no books library.", {}
+    return ("ok", i18n.Message("Books: new items {n}; read items {items}.", n=result["new_count"], items=result["item_count"]),
+            {"total": result["item_count"]})
 
 
-async def _run_tidy() -> dict[str, Any]:
-    """Tidying the data in the background.
-
-    All the work is in importers.tidy_data() - here the result is only
-    translated into the sentence you see by the task. The button in Settings
-    starts the same function, so the manual and the automatic run cannot part
-    ways.
-    """
+@_recorded("tidy")
+async def _run_tidy() -> scanner.Outcome:
+    """Tidying the data in the background: importers.tidy_data() - the button in Settings starts the same function, so
+    the manual and the automatic run cannot part ways. Here the result is only translated into a sentence."""
     from . import importers  # only here - importers pull in scanner and tasks
 
-    # The run goes into the task log: Settings → Tasks shows when it last ran and how it ended.
-    scan_id = scanner.start_task_log("tidy")
-    try:
-        result = await importers.tidy_data()
-    except Exception as error:   # noqa: BLE001 - a run in the tasks' log must not stay hanging as "running"
-        scanner.finish_task_log(scan_id, "error", message=error)
-        raise
+    result = await importers.tidy_data()
     if not result["parts"]:
-        scanner.finish_task_log(scan_id, "ok", message="There was nothing to tidy, the history is in order.")
-        return {"status": "ok",
-                "message": _t("There was nothing to tidy, the history is in order.")}
-
+        return "ok", "There was nothing to tidy, the history is in order.", {}
     message = i18n.join_messages([i18n.Message(template, **values) for template, values in result["parts"]], ", ")
     if result["left"]:
         message = i18n.join_messages([message, i18n.Message("{n} records remain unassigned.", n=result["left"])], ". ")
-    scanner.finish_task_log(scan_id, "ok", message=message)
-    return {"status": "ok", "message": message.translated()}
+    return "ok", message, {}
 
 
 TASKS: dict[str, Task] = {
@@ -585,10 +494,10 @@ TASKS: dict[str, Task] = {
             key="notifications",
             name="Notifications",
             description=(
-                "Checks that the collector is collecting and that the disk is not filling up, and on the chosen "
-                "day sends the weekly summary. A message goes out on change only. A watchdog that keeps "
-                "talking gets muted, and then the message that mattered is missed. Where it sends and what it "
-                "watches is in Notifications."
+                "Checks that the collector is collecting, that no disk is filling up and that the last backup "
+                "was made, and on the chosen day sends the weekly summary. A message goes out on change only. A "
+                "watchdog that keeps talking gets muted, and then the message that mattered is missed. Where it "
+                "sends and what it watches is in Notifications."
             ),
             interval_setting="notifications_minutes",
             default_minutes=15,
@@ -742,6 +651,19 @@ def backup_folder(reason: str = "") -> str:
     return target
 
 
+def folder_problem(target: str) -> i18n.Message | None:
+    """Why backups cannot go into this folder, or None: it is made as a backup would make it, and a file is tried in it."""
+    try:
+        Path(target).mkdir(parents=True, exist_ok=True)
+    except (OSError, ValueError) as error:              # ValueError: a zero byte in the text
+        return i18n.Message("The folder cannot be created: {error}", error=error)
+    try:
+        with tempfile.TemporaryFile(dir=target):
+            return None
+    except OSError as error:
+        return i18n.Message("The folder cannot be written to: {error}", error=error)
+
+
 def fallback_backup_folder() -> Path:
     """Where the backup before deleting goes when no folder is set: data/backups beside the application - or
     data/zalohy, the folder of an installation from before 1.9.0, while it exists."""
@@ -787,74 +709,71 @@ async def _write_backup(reason: str) -> dict[str, Any]:
     # A backup made for a reason (before deleting, restoring, converting) has a record of its own kind: under
     # "backup" it reset the regular backup's interval. The record comes first, so a backup without a folder leaves a
     # failed one - without it the page said "never" and an interval task tried again every minute.
-    scan_id = scanner.start_task_log(f"backup-{reason}" if reason else "backup")
+    scan_id = await asyncio.to_thread(scanner.start_task_log, f"backup-{reason}" if reason else "backup")
     target = backup_folder(reason)
     if not target:
         failure = i18n.Message("No folder for backups is set.")
-        scanner.finish_task_log(scan_id, "error", message=failure)
+        await asyncio.to_thread(scanner.finish_task_log, scan_id, "error", message=failure)
         return {"status": "error", "message": failure.translated(), "reason": failure}
 
-    target_dir = Path(target)
+    # All the work on the folder in a thread: it may be a share that wakes up for ten seconds or does not answer at
+    # all, and on the event loop no page and no snapshot of the collector went through meanwhile.
+    def work() -> tuple[Path, int, int]:
+        made = make_backup(Path(target), reason)
+        return made, made.stat().st_size, _prune_backups(Path(target))
 
     try:
-        target_dir.mkdir(parents=True, exist_ok=True)
-    except OSError as exc:
-        scanner.finish_task_log(scan_id, "error", message=exc)
-        failure = i18n.Message("The folder cannot be created: {error}", error=exc)
-        return {"status": "error", "message": failure.translated(), "reason": failure}
-
-    stamp = datetime.now(UTC).strftime("%Y%m%d-%H%M%S")
-    database = db.database_config()
-
-    # Each database is backed up its own way. SQLite has backing up built in,
-    # PostgreSQL has its own tool pg_dump for it.
-    name = f"jellyscope-{stamp}" + (f"-{reason}" if reason else "")
-    suffix = ".sql" if database.is_postgres else ".db"
-    # The stamp has seconds. Two backups in the same second (forgetting twice
-    # in a row) would otherwise overwrite each other - and the first one is
-    # exactly the one a person will want to go back to.
-    destination = _free_name(target_dir, name, suffix)
-    if database.is_postgres:
-        runner = lambda: _write_whole(lambda path: _dump_postgres(database, path), destination)  # noqa: E731
-    else:
-        runner = lambda: _write_whole(lambda path: _backup_sqlite(database, path), destination)  # noqa: E731
-
-    try:
-        size = await asyncio.to_thread(runner)
+        destination, size, removed = await asyncio.to_thread(work)
     except Exception as exc:  # noqa: BLE001
         log.exception("the backup failed")
-        scanner.finish_task_log(scan_id, "error", message=exc)
+        await asyncio.to_thread(scanner.finish_task_log, scan_id, "error", message=exc)
         failure = i18n.Message("The backup failed: {error}", error=exc)
         return {"status": "error", "message": failure.translated(), "reason": failure}
 
-    # A backup is the whole database - the accounts' passwords included (if
-    # only as fingerprints) and who played what when. For the same reason as
-    # database.json, then, only for the owner. On Windows there is no `chmod`,
-    # the folder's rights hold there.
-    try:
-        destination.chmod(0o600)
-    except OSError:
-        pass
-
-    removed = _prune_backups(target_dir)
     written = f"{destination.name} ({size / 1024 / 1024:.1f} MB)"
-
-    scanner.finish_task_log(
-        scan_id, "done", total=1, ok=1,
-        message=(i18n.Message("{file}, older ones deleted: {removed}", file=written, removed=removed)
-                 if removed else written),
-    )
+    await asyncio.to_thread(
+        scanner.finish_task_log, scan_id, "done", total=1, ok=1,
+        message=(i18n.Message("{file}, older ones deleted: {removed}", file=written, removed=removed) if removed else written))
     return {"status": "ok", "file": str(destination), "size": size, "removed": removed}
 
 
+def make_backup(folder: Path, reason: str = "") -> Path:
+    """One backup of the database into `folder` - checked, whole and its owner's only. Returns the file.
+
+    Each database is backed up its own way: SQLite has backing up built in, PostgreSQL has its own tool pg_dump.
+    """
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise BackupError("The folder cannot be created: {error}", error=exc) from exc
+    config = db.database_config()
+    stamp = datetime.now(UTC).strftime("%Y%m%d-%H%M%S")
+    destination = _free_name(folder, f"jellyscope-{stamp}" + (f"-{reason}" if reason else ""),
+                             ".sql" if config.is_postgres else ".db")
+    _write_whole(lambda path: (_dump_postgres(config, path) if config.is_postgres
+                               else _backup_sqlite(config, path, check=reason != BACKUP_BEFORE_RESTORE)), destination)
+    return destination
+
+
 def _free_name(folder: Path, name: str, suffix: str) -> Path:
-    """The first free name: name, name-2, name-3… (also free of a backup being written under it, .partial)"""
-    target = folder / f"{name}{suffix}"
-    number = 2
-    while target.exists() or _partial(target).exists():
-        target = folder / f"{name}-{number}{suffix}"
+    """The first free name: name, name-2, name-3… - taken at once by an empty private .partial.
+
+    The stamp has seconds. Two backups in the same second (forgetting twice in a row) would otherwise write into the
+    same file - and the first one is exactly the one a person will want to go back to. A backup is the whole database
+    (the accounts' password hashes, the apps' keys), so it is born for its owner only. On Windows the folder's rights
+    hold.
+    """
+    number = 1
+    while True:
+        target = folder / (f"{name}{suffix}" if number == 1 else f"{name}-{number}{suffix}")
         number += 1
-    return target
+        if target.exists():
+            continue
+        try:
+            os.close(os.open(_partial(target), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+        except FileExistsError:
+            continue
+        return target
 
 
 def _partial(destination: Path) -> Path:
@@ -900,15 +819,14 @@ def _private_paths(data: Path) -> tuple[list[Path], list[Path], set[Path]]:
     configured: set[Path] = set()
     database = db.database_config()
     if not database.is_postgres:
-        path = Path(database.path)
-        path = path if path.is_absolute() else BASE_DIR / path
+        path = BASE_DIR / database.path
         configured |= {path.with_name(path.name + suffix) for suffix in ("", "-wal", "-shm", "-journal")}
     update_backups = BASE_DIR / "data" / "before-update"       # deploy/update.sh's copies of the database
     folders = [BASE_DIR / "data", applog.log_dir(), update_backups]
     files += _entries(applog.log_dir(), "*") + _entries(update_backups, "*")
     target = db.get_setting("backup_path", "").strip()
-    for folder in {fallback_backup_folder(), *([Path(target)] if target else [])}:
-        backups = _entries(folder, "jellyscope-*.db") + _entries(folder, "jellyscope-*.sql")
+    for folder in _backup_folders():
+        backups = _backup_files(folder)
         if target and folder == Path(target):
             configured |= set(backups)
         else:
@@ -916,6 +834,17 @@ def _private_paths(data: Path) -> tuple[list[Path], list[Path], set[Path]]:
         if folder.resolve().is_relative_to(data):
             folders.append(folder)
     return files + sorted(configured), folders, configured
+
+
+def _backup_folders() -> list[Path]:
+    """Every folder with backups: the one set in Settings and the fallback one (the copies made before deleting go there
+    while none is set)."""
+    return list(dict.fromkeys(Path(folder) for folder in (db.get_setting("backup_path", "").strip(), fallback_backup_folder()) if folder))
+
+
+def _backup_files(folder: Path) -> list[Path]:
+    """The backups in a folder, of either database; none when the folder cannot be read."""
+    return _entries(folder, "jellyscope-*.db") + _entries(folder, "jellyscope-*.sql")
 
 
 def _entries(folder: Path, pattern: str) -> list[Path]:
@@ -955,65 +884,86 @@ def remove_partial_backups() -> int:
     (a restart through execv, a stopped container, a crash) gets no exception: the file stayed for good - the size
     of the database each time, seen by neither Settings nor the pruning. Called before anything writes a backup.
     """
-    target = db.get_setting("backup_path", "").strip()
-    folders = {fallback_backup_folder(), *([Path(target)] if target else [])}
-    removed = 0
-    for folder in folders:
-        try:
-            leftovers = list(folder.glob("jellyscope-*.partial"))
-        except OSError:
-            continue
-        for leftover in leftovers:
-            try:
-                leftover.unlink()
-                removed += 1
-            except OSError as exc:
-                log.warning("backup %s could not be deleted: %s", leftover.name, exc)
-    return removed
+    return sum(_deleted(leftover) for folder in _backup_folders() for leftover in _entries(folder, "jellyscope-*.partial"))
 
 
-def _write_whole(write: Callable[[Path], int], destination: Path) -> int:
+def _deleted(backup: Path) -> bool:
+    """Deletes a backup's file. Returns whether it worked; a failure is in the log."""
+    try:
+        backup.unlink()
+    except OSError as exc:
+        log.warning("backup %s could not be deleted: %s", backup.name, exc)
+        return False
+    return True
+
+
+def _write_whole(write: Callable[[Path], None], destination: Path) -> None:
     """Writes a backup by `write` under a temporary name and gives it its own only when it is whole.
 
     A backup that fails half-way (a full disk, PostgreSQL gone in the middle of the export) must not stay
     with a backup's name: Settings would offer it for a restore and the pruning would count it, pushing
-    out the good ones. The same as jellyscope.conversion.backup_before.
+    out the good ones.
     """
     partial = _partial(destination)
     try:
-        size = write(partial)
+        write(partial)
         partial.replace(destination)
     except BaseException:
         partial.unlink(missing_ok=True)
         raise
-    return size
 
 
-def _backup_sqlite(config: Any, destination: Path) -> int:
-    """A SQLite backup through the built-in function `backup()`.
+def _backup_sqlite(config: Any, destination: Path, check: bool = True) -> None:
+    """A SQLite backup through the built-in function `backup()`. check=False: the state before a restore is kept as it
+    is - it is exactly a damaged database a person restores over.
 
     Not plain copying of the file: when the database is being written to just
     then, a copy of the bytes can catch an unfinished transaction and a damaged
     file comes about. The built-in backup makes a consistent snapshot even
     while running.
     """
-    path = Path(config.path)
-    if not path.is_absolute():
-        path = BASE_DIR / path
-
-    source = sqlite3.connect(path)
+    source = sqlite3.connect(BASE_DIR / config.path)
     try:
-        # Born private: the copy is the whole database (the accounts' password hashes, the apps' keys) - not
-        # readable to others even while it is being written. An existing file (a partial one) keeps its rights.
-        destination.touch(mode=0o600)
         target = sqlite3.connect(destination)
         try:
             source.backup(target)
         finally:
             target.close()
+        # A page copied is not a page read: a damaged database gives a damaged copy without a word, and in a week the
+        # rotation would have only such copies left.
+        if check:
+            copy = _as_it_lies(destination)
+            try:
+                damage = _damage(copy)
+            finally:
+                copy.close()
+            if damage:
+                raise DamagedDatabase("The database file is damaged: {detail}" if _damage(source) else
+                                      "The backup is damaged: {detail}", detail=damage)
     finally:
         source.close()
-    return destination.stat().st_size
+
+
+def _as_it_lies(path: Path) -> sqlite3.Connection:
+    """A backup opened as immutable: read-only, without locks and without the journal files a WAL database leaves beside
+    it - those need shared memory, which a network share may not have. By an encoded URI: a # or ? in the folder's name
+    would end the path."""
+    return sqlite3.connect(path.resolve().as_uri() + "?mode=ro&immutable=1", uri=True)
+
+
+# What quick_check says of a value that does not fit its column. The file is whole then and the row is copied as it is.
+_NOT_DAMAGE = re.compile(r"\S+ value in |CHECK constraint failed in ")
+
+
+def _damage(conn: sqlite3.Connection) -> str:
+    """What SQLite's own check finds broken in a database file (it leaves out the content of the indexes). "" = whole."""
+    try:
+        found = [str(row[0]) for row in conn.execute("PRAGMA quick_check")]
+    except sqlite3.DatabaseError as error:
+        if not db.is_damaged(error):
+            raise                                # a share that stopped answering says nothing about the file
+        found = [str(error)]
+    return "; ".join(" ".join(line.split()) for line in found if line != "ok" and not _NOT_DAMAGE.match(line))[:300]
 
 
 # Where PostgreSQL's client tools lie on the single systems.
@@ -1053,9 +1003,9 @@ def available_pg_dumps(configured_path: str = "") -> list[tuple[int, str]]:
 
     if configured_path:
         path = Path(configured_path)
-        if path.is_dir():
+        if os.path.isdir(path):
             path = path / "pg_dump"
-        if path.is_file():
+        if os.path.isfile(path):
             return [(_tool_version(str(path)), str(path))]
 
     on_path = shutil.which("pg_dump")
@@ -1073,11 +1023,6 @@ def available_pg_dumps(configured_path: str = "") -> list[tuple[int, str]]:
 
 def server_version() -> int:
     """The major version of the PostgreSQL server. 0 = we do not know (or it is SQLite)."""
-    return _server_major(None)
-
-
-def _server_major(config: Any) -> int:
-    """The major version of the server we connect to. 0 = we do not know."""
     try:
         number = db.query_value("SHOW server_version_num", default=0)
         return int(number) // 10000 if number else 0
@@ -1085,21 +1030,21 @@ def _server_major(config: Any) -> int:
         return 0
 
 
-def _choose_pg_dump(config: Any) -> str:
+def _choose_pg_dump() -> str:
     """Chooses a pg_dump this server can manage - or gives advice."""
     candidates = available_pg_dumps(db.get_setting("pg_dump_path", "").strip())
-    server = _server_major(config)
+    server = server_version()
 
     if not candidates:
         raise BackupError(
             "pg_dump could not be found. It is part of PostgreSQL's client tools - install them, or back up "
             "the database your own way and switch this task off.")
 
-    # The newest that is enough for the server. When we do not know the
-    # server's version, we simply take the newest available - it is the best guess.
-    for version, path in candidates:
-        if not server or version >= server:
-            return path
+    # The closest that is enough for the server: a newer pg_dump writes what an older server does not know, and the
+    # backup could not be put back. When we do not know the server's version, the newest is the best guess.
+    enough = [path for version, path in candidates if version >= server]
+    if enough:
+        return enough[-1] if server else enough[0]
 
     best, where = candidates[0]
     raise BackupError(
@@ -1144,19 +1089,35 @@ def _sql_value(value: Any) -> str:
     return "'" + text.replace("'", "''") + "'"
 
 
-def _read_export(source: Path) -> str:
-    """An own export as it is written: without translating line ends (a text-mode read turns \r into \n - an
-    export of 1.8.x and one before 1.9.0 have bare carriage returns in their texts).
+def _export_parts(source: Path, size: int = 4_000_000) -> Iterator[str]:
+    """An own export in parts of about `size` characters, each of whole statements - all of them run in one
+    transaction. As one text and one query it took the application three times its size of memory and the server
+    ten times.
 
-    An older export made on Windows is the exception: text mode wrote every \n as \r\n there, inside a text
-    too, so its header line ends with \r\n. It is read with universal newlines, as before - kept as it is,
-    every line feed of a text would come back as \r\n. (Our writers write \n on every system now.)"""
-    with source.open(encoding="utf-8", newline="") as file:
-        content = file.read()
-    first_line = content[:content.find("\n") + 1]
-    if first_line.startswith("--") and first_line.endswith("\r\n"):
-        return content.replace("\r\n", "\n").replace("\r", "\n")
-    return content
+    Line ends are read as they are (a text-mode read turns \r into \n - an export of 1.8.x and one before 1.9.0 have
+    bare carriage returns in their texts). An older export made on Windows is the exception: text mode wrote every \n
+    as \r\n there, inside a text too, so its header line ends with \r\n. It is read with universal newlines - kept as
+    it is, every line feed of a text would come back as \r\n. (Our writers write \n on every system now.)
+
+    A statement ends with ";" at the end of a line outside a text; an apostrophe in a text is doubled (_sql_value),
+    so outside one their count is even. The schema before the first row goes as one part: its comments have single
+    apostrophes.
+    """
+    with source.open("rb") as file:
+        windows = file.readline().endswith(b"\r\n")
+    with source.open(encoding="utf-8", newline=None if windows else "") as file:
+        part: list[str] = []
+        length = quotes = 0
+        rows = False
+        for line in file:
+            rows = rows or line.startswith("INSERT INTO ")
+            part.append(line)
+            length += len(line)
+            quotes += line.count("'") if rows else 0
+            if rows and length >= size and quotes % 2 == 0 and line.endswith(";\n"):
+                yield "".join(part)
+                part, length = [], 0
+        yield "".join(part)
 
 
 def _table_rows(conn: Any, table: str) -> Iterator[dict[str, Any]]:
@@ -1180,7 +1141,7 @@ def _sequence_id_tables() -> set[str]:
     return set(re.findall(r"CREATE TABLE IF NOT EXISTS (\w+) \(\s*id\s+BIGSERIAL\b", schema))
 
 
-def _dump_own(destination: Path) -> int:
+def _dump_own(destination: Path) -> None:
     """A PostgreSQL backup by our own means, when pg_dump is not available.
 
     `pg_dump` is the better tool and stays the first choice. But it cannot
@@ -1206,10 +1167,8 @@ def _dump_own(destination: Path) -> int:
     already" (settings) and already new hourly sums of Prowlarr, and after a
     restore the same events would be counted a second time.
     """
-    from . import db as _db          # only here, so no circular import comes about
-
     row_total = 0
-    with destination.open("w", encoding="utf-8", newline="\n") as out, _db.connect() as conn:
+    with destination.open("w", encoding="utf-8", newline="\n") as out, db.connect() as conn:
         if conn.is_postgres:
             # Must be the transaction's first statement: from the first query on it reads from the snapshot.
             conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
@@ -1241,28 +1200,25 @@ def _dump_own(destination: Path) -> int:
         # It used to take schema.sql for SQLite here and translate it - but
         # PostgreSQL does not know `AUTOINCREMENT`, so the backup could not be
         # restored at all. It was found out only by a restore on a real server.
-        out.write(_db.SCHEMA_POSTGRES.read_text(encoding="utf-8"))
+        out.write(db.SCHEMA_POSTGRES.read_text(encoding="utf-8"))
         out.write("\n\n")
         # Columns that came only with a migration (db.MIGRATIONS): the schema
         # does not know them and without them the INSERTs below would not go
         # into a clean database. `IF NOT EXISTS`, so a restore into a running
         # database breaks nothing.
-        for table, columns in _db.MIGRATIONS.items():
+        for table, columns in db.MIGRATIONS.items():
             for column, kind in columns.items():
                 out.write(f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS "
                           f"{column} {kind};\n")
         out.write("\n")
 
         sequence_tables = _sequence_id_tables()
-        tables = list(BACKED_UP_TABLES)
-        # The bin of forgotten viewers is not in the schema (it comes about with the first forgetting), but the
-        # restore drops it - without it here a forgotten viewer could not be brought back after a restore (audit
-        # 14 Dec 2026, A3-10). Its shape as db._ensure_playback_bin makes it.
-        if _db.columns_of(conn, _db.PLAYBACK_BIN):
-            out.write(f"CREATE TABLE IF NOT EXISTS {_db.PLAYBACK_BIN} AS SELECT * FROM playback WHERE 1=0;\n"
-                      f"ALTER TABLE {_db.PLAYBACK_BIN} ADD COLUMN IF NOT EXISTS event_id INTEGER;\n\n")
-            tables.append(_db.PLAYBACK_BIN)
-        for table in tables:
+        # The bin of forgotten viewers is not in the schema, but the restore drops it - without it here a forgotten
+        # viewer could not be brought back after a restore (audit 14 Dec 2026, A3-10). Its shape as
+        # db._ensure_playback_bin makes it.
+        out.write(f"CREATE TABLE IF NOT EXISTS {db.PLAYBACK_BIN} AS SELECT * FROM playback WHERE 1=0;\n"
+                  f"ALTER TABLE {db.PLAYBACK_BIN} ADD COLUMN IF NOT EXISTS event_id INTEGER;\n\n")
+        for table in (*BACKED_UP_TABLES, db.PLAYBACK_BIN):
             count, columns = 0, None
             for row in _table_rows(conn, table):
                 if columns is None:
@@ -1288,10 +1244,9 @@ def _dump_own(destination: Path) -> int:
         out.write("COMMIT;\n")
 
     log.info("built-in PostgreSQL backup: %d rows", row_total)
-    return destination.stat().st_size
 
 
-def _dump_postgres(config: Any, destination: Path) -> int:
+def _dump_postgres(config: Any, destination: Path) -> None:
     """A PostgreSQL backup through `pg_dump`.
 
     We could write our own copying of the tables, but it would be a worse
@@ -1306,21 +1261,49 @@ def _dump_postgres(config: Any, destination: Path) -> int:
     # When no usable pg_dump is found, not backing up at all would be the
     # worst solution - see `_dump_own()`.
     try:
-        tool = _choose_pg_dump(config)
+        tool = _choose_pg_dump()
     except RuntimeError as exc:
         log.warning("pg_dump cannot be used (%s), falling back to the built-in export", exc)
-        return _dump_own(destination)
-    return _pg_dump(tool, config, destination)
+        _dump_own(destination)
+        return
+    _pg_dump(tool, config, destination)
 
 
-def _pg_dump(tool: str, config: Any, destination: Path) -> int:
-    """Runs pg_dump `tool` into `destination`. Returns the size; an error is a BackupError."""
-    environment = dict(os.environ)
-    # The password is passed in an environment variable, not on the command
-    # line - a process's arguments are visible to everyone on the machine.
-    if config.password:
-        environment["PGPASSWORD"] = config.password
+def _client(tool: str, config: Any) -> list[str]:
+    """The start of a command of PostgreSQL's client tools (pg_dump, psql) for this database."""
+    return [tool, "-h", config.host, "-p", str(config.port), "-U", config.user, "-d", config.database, "--no-password"]
 
+
+def _client_environment(config: Any) -> dict[str, str]:
+    """Its environment: the password goes in a variable, not on the command line - a process's arguments are visible
+    to everyone on the machine."""
+    return {**os.environ, **({"PGPASSWORD": config.password} if config.password else {})}
+
+
+# Jellyscope's own tables and views, and every view made over them - the administrator's own, say for Grafana.
+_OURS_AND_VIEWS = """
+    WITH RECURSIVE ours AS (
+        SELECT oid FROM pg_class WHERE relnamespace = current_schema()::regnamespace AND relkind IN ('r', 'p', 'v')
+           AND relname = ANY(?)
+        UNION
+        SELECT r.ev_class FROM ours JOIN pg_depend d ON d.refobjid = ours.oid AND d.refclassid = 'pg_class'::regclass
+               AND d.classid = 'pg_rewrite'::regclass JOIN pg_rewrite r ON r.oid = d.objid)
+    SELECT n.nspname AS schema_name, c.relname AS name FROM ours JOIN pg_class c ON c.oid = ours.oid
+      JOIN pg_namespace n ON n.oid = c.relnamespace ORDER BY 1, 2"""
+
+
+def _dumped() -> list[str]:
+    """The switches that tell pg_dump what belongs into the backup. Another application may live in the same database:
+    its tables are not ours to copy, and no restore got past them ("relation already exists"). A view over our tables
+    goes with them when the restore drops them, so it is in the backup too."""
+    with db.connect() as conn:
+        rows = conn.execute(_OURS_AND_VIEWS, (sorted(_jellyscope_tables()),)).fetchall()
+    quoted = ['.'.join('"' + str(part).replace('"', '""') + '"' for part in (row["schema_name"], row["name"])) for row in rows]
+    return [switch for name in quoted for switch in ("-t", name)]
+
+
+def _pg_dump(tool: str, config: Any, destination: Path) -> None:
+    """Runs pg_dump `tool` into `destination`; an error is a BackupError."""
     # pg_dump opens the file itself (the -f switch), instead of us slipping it
     # our own descriptor through redirecting the output.
     #
@@ -1332,18 +1315,15 @@ def _pg_dump(tool: str, config: Any, destination: Path) -> int:
     # responsible for the file and a possible error is its own, understandable
     # ("could not open output file ...: Permission denied").
     result = subprocess.run(
-        [tool, "-h", config.host, "-p", str(config.port),
-         "-U", config.user, "-d", config.database, "--no-password",
-         "-f", str(destination)],
+        [*_client(tool, config), *_dumped(), "-f", str(destination)],
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
-        env=environment,
+        env=_client_environment(config),
         timeout=1800,
         check=False,
     )
 
     if result.returncode != 0:
-        destination.unlink(missing_ok=True)
         detail = result.stderr.decode("utf-8", errors="replace").strip()[:300]
         if detail:
             raise BackupError("pg_dump reported an error: {detail}", detail=detail)
@@ -1351,10 +1331,7 @@ def _pg_dump(tool: str, config: Any, destination: Path) -> int:
 
     # An empty file is worse than none: it would pass for a finished backup.
     if not destination.exists() or destination.stat().st_size == 0:
-        destination.unlink(missing_ok=True)
         raise BackupError("pg_dump ended without an error, but the file is empty.")
-
-    return destination.stat().st_size
 
 
 def _prune_backups(directory: Path) -> int:
@@ -1371,33 +1348,14 @@ def _prune_backups(directory: Path) -> int:
     room to take from each other.
     """
     keep = db.get_int_setting("backup_keep", 1, 365, 7)
-    try:
-        all_files = (list(directory.glob("jellyscope-*.db"))
-                     + list(directory.glob("jellyscope-*.sql")))
-        queues: dict[bool, list[Path]] = {True: [], False: []}
-        conversion_backups = []
-        for file in all_files:
-            if BACKUP_BEFORE_CONVERSION in file.name:
-                conversion_backups.append(file)
-            else:
-                queues[BACKUP_BEFORE_DELETE in file.name or OLD_BACKUP_BEFORE_DELETE in file.name].append(file)
-    except OSError:
-        return 0
+    queues: dict[bool, list[Path]] = {True: [], False: []}
+    for file in _backup_files(directory):
+        # Only files named the way backups are named: a copy the administrator put aside under a name of their
+        # own (or a database called jellyscope-….db in the same folder) is not ours to delete.
+        if _BACKUP_NAME.fullmatch(file.name) and BACKUP_BEFORE_CONVERSION not in file.name:   # those: prune_conversion_backups
+            queues[BACKUP_BEFORE_DELETE in file.name or OLD_BACKUP_BEFORE_DELETE in file.name].append(file)
 
-    removed = 0
-    # The backup before the conversion counts its days by the date in its name (jellyscope-YYYYMMDD-…).
-    oldest = date.today() - timedelta(days=CONVERSION_BACKUP_DAYS)
-    for file in conversion_backups:
-        try:
-            made = datetime.strptime(file.name.split("-")[1], "%Y%m%d").date()
-        except (IndexError, ValueError):
-            continue
-        if made < oldest:
-            try:
-                file.unlink()
-                removed += 1
-            except OSError:
-                pass
+    removed = prune_conversion_backups(directory)
     for files in queues.values():
         readable = []
         for file in files:
@@ -1417,36 +1375,37 @@ def _prune_backups(directory: Path) -> int:
     return removed
 
 
+def prune_conversion_backups(*folders: Path) -> int:
+    """Deletes the backups before the conversion that are past their days - counted by the date in the name
+    (jellyscope-YYYYMMDD-…). Without a folder: in the one set and in the fallback one. Also at the start: the backup
+    task is off by default, and with it off the copy (the whole database with its keys) stayed for good."""
+    oldest = (date.today() - timedelta(days=CONVERSION_BACKUP_DAYS)).strftime("%Y%m%d")
+    return sum(_deleted(file) for folder in folders or _backup_folders() for file in _backup_files(folder)
+               if BACKUP_BEFORE_CONVERSION in file.name and _BACKUP_NAME.fullmatch(file.name) and file.name.split("-")[1] < oldest)
+
+
+def _is_live(path: Path) -> bool:
+    """Is it the running database? One called jellyscope-….db in the backup folder would be offered among its backups,
+    with a Delete button."""
+    config = db.database_config()
+    return not config.is_postgres and os.path.realpath(path) == os.path.realpath(BASE_DIR / config.path)
+
+
 def list_backups() -> list[dict[str, Any]]:
-    """The backups lying in the folder now - so the UI shows that they work. None in the demo (backup_file)."""
-    target = db.get_setting("backup_path", "").strip()
-    if not target or load_config().demo_mode:
+    """The backups lying in the folder now, all of them - so the UI shows that they work. None in the demo (backup_file)."""
+    if load_config().demo_mode:
         return []
-
-    directory = Path(target)
-    if not directory.is_dir():
-        return []
-
     found = []
-    try:
-        paths = list(directory.glob("jellyscope-*.db")) + list(directory.glob("jellyscope-*.sql"))
-    except OSError:
-        return []
-    for path in paths:
+    for path in {path.name: path for folder in reversed(_backup_folders()) for path in _backup_files(folder)}.values():
+        if _is_live(path):
+            continue
         try:
             found.append((path, path.stat()))
         except OSError:
             continue        # vanished meanwhile, a link to nothing: the others are listed all the same
-    result = []
-    for path, stat in sorted(found, key=lambda pair: pair[1].st_mtime, reverse=True)[:10]:
-        result.append({
-            "name": path.name,
-            "size_bytes": stat.st_size,
-            "created_at": datetime.fromtimestamp(
-                stat.st_mtime, tz=UTC
-            ).strftime(db.TIME_FORMAT),
-        })
-    return result
+    return [{"name": path.name, "size_bytes": stat.st_size,
+             "created_at": datetime.fromtimestamp(stat.st_mtime, tz=UTC).strftime(db.TIME_FORMAT)}
+            for path, stat in sorted(found, key=lambda pair: pair[1].st_mtime, reverse=True)]
 
 
 def backup_file(name: str) -> Path | None:
@@ -1459,16 +1418,13 @@ def backup_file(name: str) -> Path | None:
     administrator, and a backup holds the visitors' addresses the demo hides everywhere else (audit 14 Dec 2026,
     A9-05) - download, restore and delete all go through here.
     """
-    target = db.get_setting("backup_path", "").strip()
-    if not target or not name or load_config().demo_mode:
-        return None
-    if name != Path(name).name:
+    if load_config().demo_mode or name != Path(name).name:
         return None
     if not name.startswith("jellyscope-") or not name.endswith((".db", ".sql")):
         return None
-
-    path = Path(target) / name
-    return path if path.is_file() else None
+    # os.path, not Path.is_file(): that one raises for a folder that may not be entered or a share that died, and this
+    # is the page where the folder is put right (the audit of 22 Dec 2026).
+    return next((folder / name for folder in _backup_folders() if os.path.isfile(folder / name) and not _is_live(folder / name)), None)
 
 
 # By what a backup Jellyscope made itself is told (see `_dump_own`). Such one
@@ -1518,13 +1474,20 @@ def restore_backup(name: str) -> dict[str, Any]:
 
     # A safeguard: what is there now is stored first.
     try:
-        safety = _backup_before_restore(config)
+        safety = make_backup(Path(backup_folder(BACKUP_BEFORE_RESTORE)), BACKUP_BEFORE_RESTORE)
     except Exception as exc:  # noqa: BLE001
         log.exception("the safety backup before restoring could not be made")
         return {"status": "error",
                 "message": i18n.translate_with(
                     "The current state could not be backed up first: {error}. So the restore did not start.",
                     None, error=i18n.error_text(exc))}
+
+    # Everybody signs in again after a restore, and an address blocked then and unblocked since must not be refused at
+    # it: today's blocks hold.
+    try:
+        blocks = accounts.stored_blocks()
+    except Exception:  # noqa: BLE001 - a damaged database is what people restore over: the backup's blocks hold then
+        blocks = None
 
     try:
         if config.is_postgres:
@@ -1542,27 +1505,12 @@ def restore_backup(name: str) -> dict[str, Any]:
     # Everybody signs in again - before the restart the page asks for next (web_sessions.reset).
     try:
         web_sessions.reset()
+        if blocks is not None:
+            accounts.put_blocks_back(blocks)
+        scanner.finish_restored_backup()
     except Exception:  # noqa: BLE001 - the backup is restored; a failure here must not hide that
-        log.exception("the sign-in sessions could not be reset after the restore")
+        log.exception("the restored database could not be tidied (sign-in sessions, blocks, the record of the backup)")
     return {"status": "ok", "file": name, "safety": safety.name}
-
-
-def _backup_before_restore(config: Any) -> Path:
-    """Stores the current state before the restore overwrites it."""
-    folder = Path(db.get_setting("backup_path", "").strip())
-    stamp = datetime.now(UTC).strftime("%Y%m%d-%H%M%S")
-    if config.is_postgres:
-        target = folder / f"jellyscope-{stamp}-{BACKUP_BEFORE_RESTORE}.sql"
-        _write_whole(lambda path: _dump_postgres(config, path), target)
-    else:
-        target = folder / f"jellyscope-{stamp}-{BACKUP_BEFORE_RESTORE}.db"
-        _write_whole(lambda path: _backup_sqlite(config, path), target)
-    # The whole database, like any backup: for the owner only (see _run_backup).
-    try:
-        target.chmod(0o600)
-    except OSError:
-        pass
-    return target
 
 
 def _restore_sqlite(config: Any, source: Path) -> None:
@@ -1578,23 +1526,18 @@ def _restore_sqlite(config: Any, source: Path) -> None:
     restore is undone or the file damaged. The built-in `backup()` into the
     live database goes through its locks and its journal like any write: it
     waits for a write under way, and the others see the restored content.
-
-    The backup is opened by an encoded URI (a # or ? in the folder's name would
-    end the path) as immutable: read-only, without the journal files a WAL
-    database would otherwise leave beside it.
     """
-    conn = sqlite3.connect(source.resolve().as_uri() + "?mode=ro&immutable=1", uri=True)
+    conn = _as_it_lies(source)
     try:
+        # Before anything is overwritten: a file cut off or zeroed on its way opens well and is copied as it is.
+        if damage := _damage(conn):
+            raise DamagedDatabase("The backup is damaged: {detail}", detail=damage)
         tables = {r[0] for r in conn.execute(
             "SELECT name FROM sqlite_master WHERE type = 'table'")}
         if "playback" not in tables or "items" not in tables:
             raise BackupError("There are no Jellyscope tables in the file - it is not its backup.")
 
-        target = Path(config.path)
-        if not target.is_absolute():
-            target = BASE_DIR / target
-
-        live = sqlite3.connect(target, timeout=60.0)
+        live = sqlite3.connect(BASE_DIR / config.path, timeout=60.0)
         try:
             conn.backup(live)
         finally:
@@ -1604,32 +1547,26 @@ def _restore_sqlite(config: Any, source: Path) -> None:
 
 
 def _jellyscope_tables() -> set[str]:
-    """Every table name Jellyscope has had: today's schema and the bin, both names of every entry of the
-    rename map (schema_names), the old shared *Arr tables and the orphaned api_pouziti."""
-    from . import schema_names
-
+    """Every table name a release of Jellyscope has had: today's schema and the bin, both names of every entry of the
+    rename map (schema_names)."""
     # A TABLE named like the lock view is the bin of 1.8.x (a restored backup of it, before the restart).
     return (set(db.TABLES) | {db.PLAYBACK_BIN, schema_names.LOCK_VIEW} | {t.old for t in schema_names.TABLES}
-            | {t.new for t in schema_names.TABLES} | set(db._OLD_ARR_TABLES) | {"api_pouziti"})
+            | {t.new for t in schema_names.TABLES})
 
 
 def _jellyscope_drops(conn: Any) -> list[str]:
     """The statements that drop every table of Jellyscope there is - of either names - so a restored backup
     is the only content; the restart after the restore converts it (jellyscope.conversion). Tables of
     anything else stay."""
-    from . import schema_names
+    from . import conversion          # only here: it needs this module itself
 
-    rows = conn.execute("SELECT table_name AS name FROM information_schema.tables"
-                        " WHERE table_schema = current_schema() AND table_type = 'BASE TABLE'").fetchall()
     views = {str(dict(r)["name"]) for r in conn.execute(
         "SELECT table_name AS name FROM information_schema.views WHERE table_schema = current_schema()").fetchall()}
     # The lock view first (schema_names.LOCK_VIEW), when it is a view: a backup of 1.8.x brings a TABLE of its
     # name (dropped with the tables below - a second restore before the restart), and the restart after the
     # restore makes the view again.
     drops = [f"DROP VIEW {schema_names.LOCK_VIEW}"] if schema_names.LOCK_VIEW in views else []
-    return drops + [
-        f"DROP TABLE IF EXISTS {table} CASCADE"
-        for table in sorted({str(dict(r)["name"]) for r in rows} & _jellyscope_tables())]
+    return drops + [f"DROP TABLE IF EXISTS {table} CASCADE" for table in sorted(conversion._own_tables(conn))]
 
 
 def _drop_jellyscope_tables(conn: Any) -> None:
@@ -1640,15 +1577,15 @@ def _drop_jellyscope_tables(conn: Any) -> None:
 
 def _restore_postgres(config: Any, source: Path) -> None:
     """Replays a backup into PostgreSQL."""
-    head = source.read_text(encoding="utf-8", errors="replace")[:200]
+    with source.open(encoding="utf-8", errors="replace") as file:
+        head = file.read(200)
 
     if _is_own_export(head):
         # Our own export is plain SQL we wrote ourselves - we know its shape,
         # so we can run it directly. First every table of Jellyscope goes (of
         # either names - an old backup brings the old ones), in the same
         # transaction as the export: a failure leaves the database as it was.
-        content = _read_export(source)
-        if not content.rstrip().endswith("COMMIT;"):
+        if not _tail(source).rstrip().endswith("COMMIT;"):
             # An export cut off half-way (an older version wrote it straight under the final name) holds
             # only part of the tables: replayed, it would drop them all and commit what is there.
             raise BackupError("The backup is incomplete - its writing was cut off before the end")
@@ -1660,14 +1597,14 @@ def _restore_postgres(config: Any, source: Path) -> None:
             # mark, texts with per cents. The file is finished SQL without
             # parameters; it should run as it is.
             with conn._raw.cursor() as cursor:
-                cursor.execute(content)
+                for part in _export_parts(source):
+                    cursor.execute(part)
             # Exports written before 14 Dec 2026 do not move the id sequences (A3-01): the tables were dropped
             # above, so every sequence would start at 1 again under rows that hold higher ids. Of either names: an
             # export of 1.8.x brings zapomenuti, which the conversion renames with its counter as it is (the final
             # review). A table not there is skipped.
             from . import dbmigrate
             dbmigrate._fix_sequences(conn, sorted(_jellyscope_tables()))
-            conn.commit()
         db.close_pool()
         return
 
@@ -1689,35 +1626,58 @@ def _restore_postgres(config: Any, source: Path) -> None:
     with db.connect() as conn:
         drops = _jellyscope_drops(conn)
 
-    environment = dict(os.environ)
-    if config.password:
-        environment["PGPASSWORD"] = config.password
-
-    result = subprocess.run(
-        [tool, "-h", config.host, "-p", str(config.port), "-U", config.user,
-         "-d", config.database, "--no-password", "-v", "ON_ERROR_STOP=1", "--single-transaction",
-         *(["-c", "; ".join(drops)] if drops else []), "-f", str(source)],
-        stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-        env=environment, timeout=3600, check=False,
-    )
-    if result.returncode != 0:
-        detail = result.stderr.decode("utf-8", errors="replace").strip()[:300]
+    # The notices of the drops ("drop cascades to...") would fill the message and cut the error itself off.
+    code, detail = _psql([*_client(tool, config), "-X", "-q", "-v", "ON_ERROR_STOP=1", "--single-transaction",
+                          "-c", "; ".join(["SET client_min_messages = warning", *drops]), "-f", "-"],
+                         source, _client_environment(config))
+    if code != 0:
         if detail:
             raise BackupError("psql reported an error: {detail}", detail=detail)
-        raise BackupError("psql ended with code {code}.", code=result.returncode)
+        raise BackupError("psql ended with code {code}.", code=code)
     db.close_pool()
 
 
+def _psql(command: list[str], source: Path, environment: dict[str, str]) -> tuple[int, str]:
+    """Runs psql and gives it a pg_dump file. Returns its exit code and the end of what it complained about.
+
+    The dump goes through our hands because pg_dump 17 writes "SET transaction_timeout" for an older server too, and
+    that one does not know it: every restore stopped there (the client in our image is 17).
+    """
+    older_server = 0 < server_version() < 17
+    with source.open("rb") as dump, tempfile.TemporaryFile() as errors:
+        process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=errors, env=environment)
+        with suppress(BrokenPipeError):          # psql stopped on an error: its reason is below
+            for _ in range(100):                 # the settings are at the top; the rest goes as it is
+                line = dump.readline()
+                if not (older_server and line.startswith(b"SET transaction_timeout")):
+                    process.stdin.write(line)
+            shutil.copyfileobj(dump, process.stdin, 1 << 20)
+        with suppress(BrokenPipeError):
+            process.stdin.close()
+        try:
+            code = process.wait(timeout=3600)
+        finally:
+            process.kill()                       # past the hour; nothing happens to one that ended
+        errors.seek(0)
+        return code, errors.read().decode("utf-8", errors="replace").strip()[-300:]
+
+
 PG_DUMP_END = "-- PostgreSQL database dump complete"
+# A backup's name: the UTC stamp, what it was made before, the number of a second one in the same second.
+_BACKUP_NAME = re.compile(r"jellyscope-\d{8}-\d{6}(-[a-z]+-[a-z]+)?(-\d+)?\.(db|sql)")
+
+
+def _tail(source: Path) -> str:
+    """The last 4 KB of a file."""
+    with source.open("rb") as file:
+        file.seek(0, os.SEEK_END)
+        file.seek(max(0, file.tell() - 4096))
+        return file.read().decode("utf-8", errors="replace")
 
 
 def _pg_dump_is_whole(source: Path) -> bool:
     """Whether a pg_dump file reached its end: the closing comment pg_dump writes last, within its final lines."""
-    with source.open("rb") as file:
-        file.seek(0, os.SEEK_END)
-        file.seek(max(0, file.tell() - 4096))
-        tail = file.read().decode("utf-8", errors="replace")
-    return PG_DUMP_END in tail
+    return PG_DUMP_END in _tail(source)
 
 
 def _find_psql() -> str | None:
@@ -1735,14 +1695,12 @@ def _find_psql() -> str | None:
 def delete_backup(name: str) -> bool:
     """Deletes one backup. Returns whether it worked."""
     path = backup_file(name)
-    if path is None:
-        return False
-    try:
-        path.unlink()
-    except OSError as exc:
-        log.warning("backup %s could not be deleted: %s", name, exc)
+    if path is None or not _deleted(path):
         return False
     log.info("backup deleted: %s", name)
+    from . import conversion          # only here: it needs this module itself
+    if (conversion.noted_backup() or {}).get("file") == name:
+        db.set_setting(conversion.NOTICE_CLOSED_SETTING, "1")
     return True
 
 
@@ -1849,8 +1807,7 @@ def status(task: Task) -> dict[str, Any]:
     row["switchable"] = task.switchable
     # A task that does not run every day: the date when it really does something.
     upcoming = task.next_run() if task.next_run else None
-    row["next_date"] = (upcoming.strftime("%d.%m.")
-                          if upcoming and upcoming > date.today() else "")
+    row["next_date"] = formatting.day_label(upcoming) if upcoming and upcoming > date.today() else ""
     return row
 
 
@@ -1913,7 +1870,9 @@ def _minutes_elapsed(last: dict[str, Any]) -> float:
         started = datetime.strptime(str(last["started_at"]).replace("T", " ")[:19], db.TIME_FORMAT)
     except (TypeError, ValueError):
         return 0.0
-    return (datetime.now(UTC) - started.replace(tzinfo=UTC)).total_seconds() / 60
+    minutes = (datetime.now(UTC) - started.replace(tzinfo=UTC)).total_seconds() / 60
+    # A run in the future: the clock was ahead then and was put right. Without this the task waited until that time.
+    return minutes if minutes > -5 else float("inf")
 
 
 def last_automatic_run(task: Task) -> datetime | None:
@@ -1925,7 +1884,11 @@ def last_automatic_run(task: Task) -> datetime | None:
     the library changes again between noon and morning.
     """
     text = db.get_setting(_last_run_key(task), "")
-    return _local_time(text) if text else None
+    last = _local_time(text) if text else None
+    # A stamp in the future (the clock was ahead and was put right) would hold the task back until that time: it
+    # counts as a run of yesterday.
+    now = datetime.now()
+    return now - timedelta(days=1) if last and last > now + timedelta(hours=2) else last
 
 
 def _last_run_key(task: Task) -> str:
@@ -1959,26 +1922,52 @@ def _daily_task_due(task: Task, now: datetime, target: datetime) -> bool:
 
 
 def _is_due(task: Task) -> bool:
-    if not is_enabled(task):
-        return False
-
-    if is_daily(task):
-        now = datetime.now()
-        return _daily_task_due(task, now, _todays_target(task, now))
-
-    last = scanner.last_scan(task.log_kind)
-    minutes = interval_minutes(task)
-    if minutes <= 0:
-        return False
-    if last is None:
-        return True
-    return _minutes_elapsed(last) >= minutes
+    return _minutes_until_due(task, scanner.last_scan(task.log_kind)) == 0
 
 
 # The tasks running right now (in this process - the app runs one). The scheduler and "Run now" both start a task
 # through run_guarded, so the same task never runs twice at once (28. 11. 2026: "if it runs when it is to start again,
 # it must not start again"); different tasks may run side by side as before.
 _running: set[str] = set()
+# The tasks that do nothing while another one holds the scan's lock (scanner.task_lock).
+NEEDS_SCAN_LOCK = frozenset({"sync", "recent"})
+# A backup is being restored (restore_alone): no task starts and nobody changes anything until the restart - or until
+# the restore failed.
+_restoring = False
+
+
+def restoring() -> bool:
+    """Is a backup being restored, or was it a moment ago and the application restarts now?"""
+    return _restoring
+
+
+def anything_running() -> bool:
+    """Does something that writes into the database run - a task of any kind, a sync started by its own button, an
+    import, a backup? A backup restored under it would get its rows and its marks "read until now": what lies between
+    the backup and today would never be downloaded again."""
+    from . import books, music, seerr
+    from .arr import registry
+
+    return (scanner.is_scan_running() or data_job_running() or bool(_running - OWN_LOOP)
+            or any(app.sync_running() for app in registry.APPS.values())
+            or seerr.sync_running() or music.sync_running() or books.sync_running())
+
+
+async def restore_alone(name: str) -> dict[str, Any]:
+    """Restores a backup (restore_backup) with nothing else writing beside it: refused while anything runs, and from
+    here on no task starts (_tick, run_guarded) and the web takes no changes (web.base.require_admin) - until the
+    restart the caller asks for, or until the restore failed."""
+    global _restoring
+    if anything_running():       # no await between the check and the mark: nothing can slip in between
+        return {"status": "busy", "message": "Another task is already running, wait for it to finish."}
+    _restoring = True
+    result: dict[str, Any] = {}
+    try:
+        async with scanner.task_lock():
+            result = await asyncio.to_thread(restore_backup, name)
+    finally:
+        _restoring = result.get("status") == "ok"
+    return result
 
 
 def is_running(key: str) -> bool:
@@ -1988,7 +1977,7 @@ def is_running(key: str) -> bool:
 
 async def run_guarded(task: Task, runner: Callable[[], Awaitable[dict[str, Any]]]) -> dict[str, Any]:
     """Runs the task unless it runs already - then nothing starts. The mark goes with the end, an error included."""
-    if task.key in _running:     # no await between the check and the mark: nothing can slip in between
+    if task.key in _running or _restoring:     # no await between the check and the mark: nothing can slip in between
         return {"status": "running", "message": "This task is already running."}
     _running.add(task.key)
     try:
@@ -2066,6 +2055,10 @@ def _start_now(task: Task) -> bool:
         return False
     if not _is_due(task):
         return False
+    if task.key in NEEDS_SCAN_LOCK and scanner.is_scan_running():
+        # An analysis or the download of the map started by hand holds the lock: tried again in a minute. Started now
+        # it would end at once as "busy" - and a daily sync would be lost for the day without a word.
+        return False
     # A daily one counts as handled also when it is running right now (started by hand) - it runs at its time after
     # all - so it does not start again right after the manual run ends.
     if is_daily(task):
@@ -2081,6 +2074,8 @@ async def _tick(own_loop: bool = False) -> None:
     """One pass of the scheduler: the due tasks one after another (each runs to its end before the next), then the
     deferred compaction. A task running right now is not started again (run_guarded). `own_loop`: only the tasks
     of OWN_LOOP (their own loop), otherwise all the others."""
+    if _restoring:
+        return
     for task in TASKS.values():
         if (task.key in OWN_LOOP) != own_loop:
             continue
@@ -2091,8 +2086,6 @@ async def _tick(own_loop: bool = False) -> None:
         log.info("scheduled task: %s", i18n.UiName(task.name))
         try:
             result = await run_guarded(task, task.runner)
-        except asyncio.CancelledError:
-            raise
         except Exception:  # noqa: BLE001 - one failing task must not hold up the ones after it
             log.exception("task %s failed", task.key)
             continue
@@ -2123,8 +2116,6 @@ async def _loop(own_loop: bool) -> None:
     while True:
         try:
             await _tick(own_loop)
-        except asyncio.CancelledError:
-            raise
         except Exception:  # noqa: BLE001
             log.exception("the task scheduler failed")
 

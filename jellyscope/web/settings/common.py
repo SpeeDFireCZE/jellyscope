@@ -4,14 +4,15 @@ A part of the subpackage web/settings (see jellyscope/web/settings/__init__.py).
 from __future__ import annotations
 
 import time
+from collections.abc import Callable
 from fastapi import Request, UploadFile
 from fastapi.responses import RedirectResponse
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from ... import db, importers, jellyfin, scanner, tasks
+from ... import db, i18n, importers, jellyfin, scanner, services, tasks
 from ...i18n import translate as _t
-from ..base import BACK_TO_IMPORT, CAPACITY_UNITS, _clamp, _flash, _import_message
+from ..base import BACK_TO_IMPORT, CAPACITY_UNITS, _backup_failed, _clamp, _flash, _import_message, log, on_loop
 
 
 # The draft of the database settings.
@@ -114,16 +115,32 @@ def _zone_exists(name: str) -> bool:
     return True
 
 
+# The last counting of _tidy_counts: (the data it was made over, the counts).
+_COUNTED: tuple[Any, dict[str, Any]] = (None, {})
+
+
 def _tidy_counts() -> dict[str, Any]:
     """How many records of the history "Data tidy-up" has something to do with.
 
     It shows in two places (Tasks and History import) and the same every
     time - hence one function. Otherwise a new count would be added in two
     places and one would be forgotten sooner or later.
+
+    Counted anew only when the data have changed: a play or a title came or went, a task ended, the history was
+    rewritten. Over 200 000 plays it takes five seconds, and every save on the page draws it again.
     """
+    global _COUNTED
+    data = (*(db.query_one("SELECT (SELECT COUNT(*) FROM playback) AS plays, (SELECT MAX(id) FROM playback) AS last_play,"
+                           " (SELECT COUNT(*) FROM items) AS titles, (SELECT COUNT(*) FROM items WHERE is_missing = 1) AS missing") or {}).values(),
+            scanner.tasks_version(), db.get_setting(db.PLAYS_REWRITTEN_KEY, ""))
+    if _COUNTED[0] != data:
+        _COUNTED = (data, _count_for_tidying())
+    return _COUNTED[1]
+
+
+def _count_for_tidying() -> dict[str, Any]:
     return {
         "duplicate_rows": importers.duplicate_playback_count(),
-        "misplaced_rows": len(importers.misplaced_episode_rows()),
         "orphan_rows": importers.orphan_playback_count(),
         "orphan_items": importers.orphan_items_count(),
         "stale_name_rows": importers.stale_name_rows(),
@@ -155,11 +172,118 @@ async def _import_from_file(request: Request, file: UploadFile,
     return RedirectResponse(BACK_TO_IMPORT, status_code=303)
 
 
-# Settings is split into sections. It used to be one long page
-# nothing could be found on - and on top everything was computed at once at every
-# opening, including the row counts of the database and the list of backups on the disk.
-#
-# Now only what belongs to the open section is loaded.
+# The warning after an address change of an app with downloaded data (a translation key - one string).
+ADDRESS_CHANGE = "The {name} address changed and the downloaded history is from the old address. If it is another instance, use Delete downloaded data, otherwise the two histories mix."
+
+
+def save_or_test(request: Request, account: dict[str, Any], app: Any, prefix: str, section: str, *,
+                 enabled: str, url: str, api_key: str, action: str, name: Callable[[], str], record_count: Callable[[], int],
+                 own: dict[str, Any] | None = None, afterwards: Callable[[], Any] = lambda: None) -> RedirectResponse:
+    """Saves or tests the connection of an *Arr app or of Seerr - by the button the form was sent with.
+
+    Both buttons are in the same form, so the test works with what is
+    filled in, not with what is saved (the same as with Jellyfin). After the test
+    what was filled in is held as a draft: the form is drawn again with it
+    and the key that was tried holds for the following Save too - it does not go
+    back into the page, so a person would otherwise have to type it again.
+
+    `prefix` starts the app's settings and names its draft. `name` gives what the messages call it (asked when they are
+    written: a test may have just found out which app answers), `own` are its own settings as typed, for the draft,
+    and `afterwards` runs after a test and after a save that succeeded.
+    """
+    back = RedirectResponse(f"/settings?section={section}", status_code=303)
+    key = api_key.strip() or services.draft_key(url, _draft_read(account, prefix) or {})
+    # A key that does not pass the check (a character outside ASCII) is not put into the
+    # draft: otherwise the next Test or Save with an empty field would try it again
+    # instead of the saved one and the administrator would get the same error until the draft expires.
+    filled = {"enabled": enabled == "1", "url": url.strip(), "api_key": "" if services.key_error(key) else key}
+    saved_url = app.stored_settings()["url"]
+
+    if action == "test":
+        _draft_save(account, prefix, {**filled, **(own or {})})
+        saved_key = db.get_setting(f"{prefix}_api_key", "")
+        # The saved key goes only to its own server (a Save is refused the same way, by save_settings).
+        refused = services.key_refused(url, key, saved_url, saved_key)
+        if refused:
+            _flash(request, refused, "error")
+            return back
+        ok, text = on_loop(app.check_connection, url, key or saved_key)
+        if ok:
+            _flash(request, "Connection works: {name} {version}", "success", name=name(), version=text)
+        else:
+            _flash(request, "The connection failed: {reason}", "error", reason=text)
+        afterwards()
+        return back
+
+    error = app.save_settings(enabled == "1", url, key)
+    if error:
+        # A failed save must not throw away what the person filled in.
+        _draft_save(account, prefix, filled)
+        _flash(request, error, "error")
+        return back
+    _draft_clear(account, prefix)
+    _flash(request, "{name} settings saved.", "success", name=name())
+    afterwards()
+    # Another address and downloaded data: it may be another instance (HD and 4K,
+    # a reinstall). Its record ids start from 1 again and an upsert would silently
+    # mix both histories. It must not delete by itself (it may be just a new name
+    # of the same machine) - it only says so.
+    if saved_url and app.stored_settings()["url"].rstrip("/") != saved_url.rstrip("/") and record_count():
+        _flash(request, ADDRESS_CHANGE, "warning", name=name())
+    return back
+
+
+async def sync_now(request: Request, app: Any, name: str, connected: bool) -> dict[str, Any] | None:
+    """Synchronises an *Arr app or Seerr at once. The caller says how it ended; None = it did not, and why is said here.
+
+    It runs within the request (not in the background), so that the result shows right
+    in the message. With a home library it is a few seconds; the first synchronisation
+    of a huge history may take longer - then the task does it for the person.
+    """
+    if not connected:
+        _flash(request, "Enable the app and save its address and API key first.", "error")
+        return None
+    try:
+        return await app.synchronize()
+    except services.ServiceError as error:
+        _flash(request, "Sync failed: {reason}", "error", reason=error.translated())
+    except Exception as error:   # noqa: BLE001 - the error is shown, the page must not fall
+        log.exception("%s sync failed", name)
+        _flash(request, "Sync failed: {reason}", "error", reason=i18n.error_text(error))
+    return None
+
+
+async def delete_downloaded(request: Request, app: Any, name: str, section: str) -> RedirectResponse:
+    """Deletes what was downloaded from an *Arr app or from Seerr - after a database backup, not without it, and never
+    during a synchronisation."""
+    back = RedirectResponse(f"/settings?section={section}", status_code=303)
+    if app.sync_running():
+        _flash(request, "{name} sync is running right now, the downloaded data cannot be deleted yet. Try again in a moment.",
+               "error", name=name)
+        return back
+    if _backup_failed(request, await tasks.backup_before_delete(),
+                      "The downloaded data was not deleted because the backup before it failed: {reason}"):
+        return back
+    try:
+        count = await app.delete_downloaded_data()      # in a thread, under the synchronisation lock
+    except services.ServiceError as error:      # a synchronisation started during the backup
+        _flash(request, error.translated(), "error")
+        return back
+    _flash(request, "Deleted {n} downloaded records from {name}.", "success", n=count, name=name)
+    return back
+
+
+def time_from_form(hour: str, minute: str, saved: str, default: str) -> str:
+    """"HH:MM" from the form's two fields.
+
+    `_clamp` guards the range and pads with a zero (typed "3" and "5" is "03:05"), `valid_time` is the last safeguard:
+    what still would not fit the shape is saved as the default, not as a broken schedule. A cleared or nonsense field
+    keeps the saved part (zero would silently turn it into midnight).
+    """
+    saved_hour, saved_minute = saved.split(":")
+    return tasks.valid_time(f"{int(_clamp(hour, 0, 23, int(saved_hour))):02d}:{int(_clamp(minute, 0, 59, int(saved_minute))):02d}", default)
+
+
 def _weekdays() -> list[tuple[int, str]]:
     """(number, name) for the day choice - Monday is zero, as in Python."""
     names = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
@@ -178,22 +302,11 @@ def _capacity_for_form() -> dict[str, Any]:
             "capacity_unit_name": unit}
 
 
-def _generation_mismatch() -> bool:
-    """Does the server report another generation than the one chosen by hand?"""
-    chosen = db.get_setting(jellyfin.GENERATION_KEY, "auto")
+def _generation_mismatch(chosen: str = "") -> bool:
+    """Does the server report another generation than the one chosen by hand (saved, or `chosen` in a draft)?"""
+    chosen = chosen or db.get_setting(jellyfin.GENERATION_KEY, "auto")
     detected = db.get_setting(jellyfin.VERSION_KEY, "")
     if chosen not in ("12", "10") or not detected:
         return False
     return jellyfin.server_version(detected)[0] != int(chosen)
 
-
-def _save_secret(key: str, value: str) -> None:
-    """Saves a password/token only when something came.
-
-    The saved value is not written into the form (see db.SECRET_SETTINGS),
-    so an empty field means "leave as it was" - otherwise every save of the
-    other fields would delete the password.
-    """
-    value = (value or "").strip()
-    if value:
-        db.set_setting(key, value)

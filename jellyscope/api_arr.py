@@ -16,16 +16,15 @@ from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from fastapi import Depends
-
-from . import access, api_query, db
+from . import access, api, api_query, db
 from .api_query import ApiError
+from .services import one_load
 
 # The addresses an app has (api_endpoints.Endpoint.apps tells the same to the documentation).
 DOWNLOADERS = ("sonarr", "radarr", "lidarr", "readarr")
 HAS = {"queue": DOWNLOADERS, "calendar": DOWNLOADERS, "indexers": ("prowlarr",)}
 
-PARAMS: dict[str, set[str]] = {
+api.KNOWN_PARAMS |= {
     "/api/v1/arr": set(),
     "/api/v1/arr/{app}/queue": set(),
     "/api/v1/arr/{app}/calendar": {"days"},
@@ -33,7 +32,6 @@ PARAMS: dict[str, set[str]] = {
     "/api/v1/arr/{app}/stats": {"days"},
     "/api/v1/arr/{app}/indexers": {"days"},
 }
-LISTS: dict[str, dict[str, dict[str, str]]] = {}
 
 
 # ---------------------------------------------------------------------------
@@ -55,10 +53,13 @@ def download_stats(days: int, state: dict[str, Any], *, events: Callable[..., di
     since_release, downloads = pace.get("since_release") or {}, pace.get("downloads") or {}
     return {
         "days": days,
+        # Episodes, films, albums, books - a season pack is as many as it has episodes. `downloads` are the releases, as
+        # `failed` and the indexers' numbers; `imported` are files.
         "grabbed": len(analysis.get("grabs_list") or []),
+        "downloads": len(analysis.get("downloads") or []),
         "imported": len(analysis.get("imports") or []),
         "upgrades": int((upgrades(days, analysis=analysis) or {}).get("count") or 0),
-        "failed": int(failures(days) or 0),
+        "failed": int(failures(days, analysis=analysis) or 0),
         "release_to_download_median_seconds": _whole_seconds(since_release.get("median")),
         "release_to_download_p90_seconds": _whole_seconds(since_release.get("p90")),
         "grab_to_import_median_seconds": _whole_seconds(downloads.get("median")),
@@ -66,7 +67,8 @@ def download_stats(days: int, state: dict[str, Any], *, events: Callable[..., di
         "cutoff_unmet": state.get("cutoff"),
         "indexers": [{"name": row.get("name"), "grabbed": int(row.get("downloads") or 0),
                       "imported": int(row.get("imported") or 0), "failed": int(row.get("failed") or 0),
-                      "success_share": round(float(row.get("success") or 0), 4)}
+                      # None = nothing that can be matched has finished; 0 would say that everything failed.
+                      "success_share": None if row.get("success") is None else round(float(row["success"]), 4)}
                      for row in reliability(days, analysis=analysis)],
     }
 
@@ -94,23 +96,25 @@ def _admin(token: dict[str, Any]) -> bool:
 
 
 def _text(value: Any, admin: bool) -> str | None:
-    return (str(value) if value else None) if admin else None
+    return str(value) if admin and value else None
 
 
 def _unavailable(part: str) -> dict[str, Any]:
     return {"available": False, "reason": "app_not_answering", part: None}
 
 
-async def overview(token: dict[str, Any]) -> dict[str, Any]:
+@api.router.get("/arr", name="arr_overview")
+async def overview(token: api.Token, query: api.Question) -> dict[str, Any]:
     registry = _registry()
     connected = set(registry.connected())
     apps = list(registry.APPS.items())
-    # In the server's own event loop: the live states share their memory and locks with the cards.
-    live = await asyncio.gather(*(app.live_state() if key in connected else asyncio.sleep(0, None)
+    # In the server's own event loop: the live states share their one-minute memory with the cards.
+    live = await asyncio.gather(*(one_load(app.live_state) if key in connected else asyncio.sleep(0, None)
                                   for key, app in apps))
+    synced = await asyncio.to_thread(lambda: {key: app.sync_state() for key, app in apps if key in connected})
     rows = []
     for (key, app), state in zip(apps, live):
-        sync = app.sync_state() if key in connected else {}
+        sync = synced.get(key, {})
         health = (state or {}).get("health")
         rows.append({"app": key, "name": app.name, "connected": key in connected,
                      "warnings": len(health) if isinstance(health, list) else None,
@@ -118,10 +122,11 @@ async def overview(token: dict[str, Any]) -> dict[str, Any]:
     return {"apps": rows}
 
 
-async def queue(token: dict[str, Any], key: str) -> dict[str, Any]:
-    app = _app(key, "queue")
+@api.router.get("/arr/{app}/queue", name="arr_queue")
+async def queue(app: str, token: api.Token, query: api.Question) -> dict[str, Any]:
+    found = _app(app, "queue")
     admin = _admin(token)
-    state, downloads = await asyncio.gather(app.live_state(), app.downloading(False))
+    state, downloads = await asyncio.gather(one_load(found.live_state), found.downloading(False))
     if not (state.get("available") and downloads.get("available")):
         return {**_unavailable("queue"), "errors": None}
     items = []
@@ -143,9 +148,10 @@ async def queue(token: dict[str, Any], key: str) -> dict[str, Any]:
 LIVE_CALENDAR_DAYS = 7
 
 
-async def calendar(token: dict[str, Any], key: str, days: int) -> dict[str, Any]:
-    app = _app(key, "calendar")
-    state = await app.live_state()
+@api.router.get("/arr/{app}/calendar", name="arr_calendar")
+async def calendar(app: str, token: api.Token, query: api.Question) -> dict[str, Any]:
+    days = api_query.integer(query, "days", LIVE_CALENDAR_DAYS, 1, 90)
+    state = await one_load(_app(app, "calendar").live_state)
     if not state.get("available") or state.get("calendar") is None:
         return _unavailable("calendar")
     # The live state holds the app's calendar for LIVE_CALENDAR_DAYS ahead: a longer window asked for is answered
@@ -158,53 +164,30 @@ async def calendar(token: dict[str, Any], key: str, days: int) -> dict[str, Any]
                          for c in state["calendar"] if (c.get("at") or "") <= until]}
 
 
-async def health(token: dict[str, Any], key: str) -> dict[str, Any]:
-    app = _app(key, "health")
+@api.router.get("/arr/{app}/health", name="arr_health")
+async def health(app: str, token: api.Token, query: api.Question) -> dict[str, Any]:
     admin = _admin(token)
-    state = await app.live_state()
+    state = await one_load(_app(app, "health").live_state)
     if not state.get("available") or state.get("health") is None:
         return _unavailable("health")
     return {"available": True, "reason": None,
             "health": [{"type": h.get("type") or None, "message": _text(h.get("message"), admin)} for h in state["health"]]}
 
 
-async def statistics(key: str, days: int, part: str = "stats") -> dict[str, Any]:
+async def _statistics(key: str, part: str, query: api_query.Query) -> dict[str, Any]:
     """The app's statistics of the period (the database) with what its live state knows (missing, providers,
     indexers now); the database's work in a thread, so the server does not stop for it."""
-    app = _app(key, part)
-    state = await app.live_state()
-    function = app.api_indexers if part == "indexers" else app.api_stats
-    return await asyncio.to_thread(function, days, state)
+    days, app = api._query_days(query), _app(key, part)
+    state = await one_load(app.live_state)
+    return await asyncio.to_thread(app.api_indexers if part == "indexers" else app.api_stats, days, state)
 
 
-def install(api) -> None:
-    """Puts the routes straight on the API's router with its dependencies (see api_music.install)."""
-    @api.router.get("/arr", name="arr_overview")
-    async def _overview(token: dict[str, Any] = Depends(api.may_open_path),
-                        query: api_query.Query = Depends(api.request_query)) -> dict[str, Any]:
-        return await overview(token)
+@api.router.get("/arr/{app}/stats", name="arr_stats")
+async def statistics(app: str, token: api.Token, query: api.Question) -> dict[str, Any]:
+    return await _statistics(app, "stats", query)
 
-    @api.router.get("/arr/{app}/queue", name="arr_queue")
-    async def _queue(app: str, token: dict[str, Any] = Depends(api.may_open_path),
-                     query: api_query.Query = Depends(api.request_query)) -> dict[str, Any]:
-        return await queue(token, app)
 
-    @api.router.get("/arr/{app}/calendar", name="arr_calendar")
-    async def _calendar(app: str, token: dict[str, Any] = Depends(api.may_open_path),
-                        query: api_query.Query = Depends(api.request_query)) -> dict[str, Any]:
-        return await calendar(token, app, api_query.integer(query, "days", LIVE_CALENDAR_DAYS, 1, 90))
+@api.router.get("/arr/{app}/indexers", name="arr_indexers")
+async def indexers(app: str, token: api.Token, query: api.Question) -> dict[str, Any]:
+    return await _statistics(app, "indexers", query)
 
-    @api.router.get("/arr/{app}/stats", name="arr_stats")
-    async def _stats(app: str, token: dict[str, Any] = Depends(api.may_open_path),
-                     query: api_query.Query = Depends(api.request_query)) -> dict[str, Any]:
-        return await statistics(app, api._query_days(query))
-
-    @api.router.get("/arr/{app}/indexers", name="arr_indexers")
-    async def _indexers(app: str, token: dict[str, Any] = Depends(api.may_open_path),
-                        query: api_query.Query = Depends(api.request_query)) -> dict[str, Any]:
-        return await statistics(app, api._query_days(query), "indexers")
-
-    @api.router.get("/arr/{app}/health", name="arr_health")
-    async def _health(app: str, token: dict[str, Any] = Depends(api.may_open_path),
-                      query: api_query.Query = Depends(api.request_query)) -> dict[str, Any]:
-        return await health(token, app)

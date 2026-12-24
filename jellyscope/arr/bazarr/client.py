@@ -87,13 +87,10 @@ class BazarrClient(HttpClient):
     async def missing(self, kind: str, length: int, timeout: httpx.Timeout | None = None) -> dict[str, Any]:
         """The first `length` episodes or movies without subtitles - only the languages they lack - and `total`.
 
-        Read by the sync for the card of missing subtitles, with a long `timeout` (two big lists).
+        Read by the sync for the card of missing subtitles, with a long `timeout` (two big lists); the live state asks for
+        one record, for the `total`.
         """
         return await self._page(MISSING_PATHS[kind], MISSING_FIELDS, 0, length, timeout=timeout)
-
-    async def badges(self) -> dict[str, Any]:
-        """The counts for Bazarr's header: `episodes` and `movies` (subtitles missing), `providers` (throttled), `status` (warnings)."""
-        return await self._object("badges")
 
     async def providers(self) -> list[dict[str, Any]]:
         """The enabled subtitle providers: `name`, `status` ("Good" or the error's name), `retry` (when Bazarr tries again)."""

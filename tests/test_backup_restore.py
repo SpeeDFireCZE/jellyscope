@@ -203,7 +203,7 @@ fresh_start(grow=False)
 real_backup_sqlite = tasks._backup_sqlite
 
 
-def failing_copy(config, destination: Path) -> int:
+def failing_copy(config, destination: Path, check: bool = True) -> None:
     destination.write_bytes(b"SQLite format 3\x00" + b"\x00" * 4000)
     raise OSError("disk I/O error")
 

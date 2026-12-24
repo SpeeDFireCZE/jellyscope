@@ -129,7 +129,7 @@ def moment(text: str) -> datetime:
 ERRORS = ("not responding", "could not", "not answering", "Traceback")
 
 db.init_db()
-demodata.prepare(quiet=True)
+demodata.prepare()
 series = demo_world.series()
 titles = {entry["title"] for entry in series}
 seed_warnings = list(WARNINGS)
@@ -178,7 +178,7 @@ check({row["name"] for row in sources["clients"]} == set(demo_world.DOWNLOAD_CLI
 check(len(sources["qualities"]) >= 4 and len(sources["groups"]) >= 4, "several qualities and release groups")
 stored_titles = {row["title"] for row in db.query_all("SELECT DISTINCT title FROM sonarr_event")}
 check(stored_titles == titles, f"the history names the demo's series ({sorted(stored_titles)})")
-library = stats.sonarr_library()
+library = stats.sonarr_library(range(1000))
 check(sorted(library) == [entry["number"] for entry in series]
       and all(library[entry["number"]]["detail_url"] == f"/series/{entry['jellyfin_id']}" for entry in series),
       f"every series is paired with the library by its ids ({sorted(library)})")
@@ -297,7 +297,7 @@ base = datetime.now(UTC).replace(microsecond=0)
 
 def downloading_at(at: datetime) -> str:
     demo_world.now = lambda: at
-    sonarr.progress._memory = None      # the card reads the queue again
+    sonarr.progress.QUEUE.memory = None      # the card reads the queue again
     return card("arr_sonarr_downloading")[1]
 
 
@@ -339,7 +339,7 @@ check(isinstance(recent, list) and bool(recent) and all(moment(r["date"]) >= sin
 
 demo_world.now = lambda: base
 whole = answer("GET", "queue", page=1, pageSize=200, includeUnknownSeriesItems="true", includeSeries="true", includeEpisode="true") or {}
-blocks = sonarr.progress.blocks(whole.get("records") or [])
+blocks = sonarr.progress.QUEUE.blocks(whole.get("records") or [])
 states = [block["state"] for block in blocks]
 check(2 <= len(blocks) <= 4 and whole.get("totalRecords") == len(whole.get("records") or []),
       f"the queue: 2-4 downloads ({len(blocks)}, {whole.get('totalRecords')} records)")

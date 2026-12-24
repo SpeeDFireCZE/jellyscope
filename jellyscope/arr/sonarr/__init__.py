@@ -6,11 +6,11 @@ here and need not know which file a name lives in:
 * `client` - the API v3 client (`SonarrClient`), the error without the key in its text
   (`SonarrError`), the app's name (`NAME`). It touches nothing in the package.
 * `settings` - on, address and key, a "connected" Sonarr, the connection test.
-* `sync` - the history fetched into the database (upsert, an hour of overlap), the state of the
-  last sync, deleting the downloaded data.
+* `sync` - the history fetched into the database: what a record of it means (how it is read, stored and
+  deleted is shared: ../history_sync.py).
 * `live` - the live state (queue, missing, cutoff, calendar, health) with the one-minute cache
   `live.CACHE`.
-* `progress` - the live downloads for the card "Stahuje se" (downloading): the queue by series with
+* `progress` - the live downloads for the card "Downloading": the queue by series with
   progress, the refresh command only while something downloads, a short cache.
 * `posters` - the provisional poster of a series that is still downloading (from Sonarr, through
   the image store), the clean-up once the series arrives in the library, the poster for Seerr's
@@ -31,7 +31,6 @@ from .posters import clean_up_posters, own_posters, poster_missing, provisional_
 from .progress import download_state
 from .settings import check_connection, is_connected, save_settings, stored_settings
 from .sync import (
-    delete_data,
     delete_downloaded_data,
     event_count,
     event_from_history,
@@ -48,7 +47,6 @@ __all__ = [
     "SonarrError",
     "check_connection",
     "clean_up_posters",
-    "delete_data",
     "delete_downloaded_data",
     "download_state",
     "event_count",

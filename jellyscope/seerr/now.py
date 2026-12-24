@@ -18,7 +18,6 @@ their own language.
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import time
 from collections.abc import Awaitable
 from typing import Any
@@ -26,7 +25,7 @@ from typing import Any
 import httpx
 
 from .. import db
-from ..services import LIVE_TIMEOUT
+from ..services import LIVE_TIMEOUT, settings_fingerprint
 from . import latest, live
 from .client import SeerrClient, SeerrError
 
@@ -61,7 +60,7 @@ async def _load(url: str, key: str, transport: httpx.AsyncBaseTransport | None) 
 async def _cached(transport: httpx.AsyncBaseTransport | None) -> dict[str, Part]:
     """Both live cards' states through the one-minute cache `live.CACHE[live.CACHE_NAME]`."""
     url, key = db.get_settings_together("seerr_url", "seerr_api_key")
-    fingerprint = url + "|" + hashlib.sha256(key.encode()).hexdigest()
+    fingerprint = settings_fingerprint(url, key)
     cached = live.CACHE.get(live.CACHE_NAME)
     if cached and cached[1] == fingerprint and time.monotonic() - cached[0] < live.TTL:
         return cached[2]

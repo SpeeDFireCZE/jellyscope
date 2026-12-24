@@ -28,7 +28,12 @@ Jinja environment and checks, without rendering:
       each part of a dotted name counts, and the maps of old names (OLD_NAME_MAPS) do not make a name known;
   (l) every `card.<name>` a template reads is a field of cards.Card - templates call a card `card`
       everywhere, and Jinja draws a missing attribute as an empty string, so a field renamed in Python
-      but not in a template would only show as an empty spot on a page.
+      but not in a template would only show as an empty spot on a page;
+  (m) every password field says what a password manager may do with it: current-password or new-password.
+      Browsers ignore autocomplete="off" there and fill the saved password of Jellyscope into the field of an
+      API key - and the next Save stores it as the key;
+  (n) a field with a visible label carries its words in its aria-label too: a person who controls the page by voice
+      says what they see (WCAG 2.5.3).
 
 Traps: every check runs once more over a temporary folder with planted faults and has to report
 each of them - a check that cannot fail would pass over anything.
@@ -361,6 +366,30 @@ def unprovided(trees: dict[str, nodes.Template], provided: set[str]) -> list[str
     return found
 
 
+def _tags(text: str, name: str) -> list[tuple[int, str]]:
+    """(line, tag) of every <name ...> of a template; a `>` inside an attribute does not end it."""
+    return [(text.count("\n", 0, m.start()) + 1, m.group(0))
+            for m in re.finditer(rf"""<{name}\b(?:[^>"']|"[^"]*"|'[^']*')*>""", text)]
+
+
+def open_password_fields(texts: dict[str, str]) -> list[str]:
+    """(m) Password fields without autocomplete="current-password" or "new-password"."""
+    return [f"{name}:{line}" for name, text in texts.items() for line, tag in _tags(text, "input")
+            if 'type="password"' in tag and not re.search(r'autocomplete="(?:current|new)-password"', tag)]
+
+
+def label_words_lost(texts: dict[str, str]) -> list[str]:
+    """(n) Fields whose aria-label lacks the text key of their visible <label for>."""
+    lost = []
+    for name, text in texts.items():
+        labels = dict(re.findall(r"""<label for="([^"{]+)"[^>]*>\s*{{ _\(["'](.+?)["']\) }}""", text))
+        for line, tag in _tags(text, "(?:input|select|textarea)"):
+            field, spoken = re.search(r'\bid="([^"{]+)"', tag), re.search(r'aria-label="([^"]*)"', tag)
+            if field and spoken and field.group(1) in labels and labels[field.group(1)] not in spoken.group(1):
+                lost.append(f"{name}:{line} {field.group(1)}")
+    return lost
+
+
 def english(name: str) -> bool:
     return any(fnmatch.fnmatch(name, pattern) for pattern in ENGLISH)
 
@@ -441,6 +470,10 @@ idle_imports = unused_imports(trees)
 check(not idle_imports, f"(e) every macro a template imports is used there ({idle_imports})")
 
 print()
+print("--- fields ---")
+check(not open_password_fields(texts), f"(m) every password field says what a password manager may do ({open_password_fields(texts)})")
+check(not label_words_lost(texts), f"(n) an aria-label keeps the words of the visible label ({label_words_lost(texts)})")
+
 print("--- comments in English ---")
 english_names = [name for name in texts if english(name)]
 stale = [pattern for pattern in ENGLISH if not any(fnmatch.fnmatch(name, pattern) for name in texts)]
@@ -504,6 +537,11 @@ with tempfile.TemporaryDirectory() as folder:
           "(k) a renamed part of a dotted name is found, a dotted name that exists is not")
     check(unknown_card_attributes({"d.html": ENV.parse("{{ card.key }}\n{{ card.klic }}{{ row.klic }}")}, {"key"})
           == ["d.html:2 card.klic"], "(l) a card attribute that is no field of Card is found, other objects are not")
+    fields = {"f.html": '<input type="password" name="a"\n autocomplete="off">\n<input type="password" autocomplete="new-password">'
+                        '<label for="h">{{ _("At what time") }}</label><input id="h" aria-label="{{ _(\'Hour\') }}">'
+                        '<label for="i">{{ _("From") }}</label><input id="i" aria-label="{{ _(\'From\') }} - {{ _(\'Hour\') }}">'}
+    check(open_password_fields(fields) == ["f.html:1"], "(m) a password field with autocomplete off is found")
+    check(label_words_lost(fields) == ["f.html:3 h"], "(n) an aria-label without the words of the label is found")
     check(czech_comments("orphan.html", trap_texts["orphan.html"]) == ["orphan.html:1: č"],
           "(g) a Czech comment is found")
     check(not czech_comments("q.html", '{# the menu item "Přehled" and „Knihovna“ #}'),

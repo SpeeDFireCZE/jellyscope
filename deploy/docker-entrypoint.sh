@@ -56,6 +56,12 @@ if [ "$(id -u)" = "0" ]; then
         fi
     fi
 
+    # The application's own home: setpriv leaves root's, a folder the
+    # application may not enter. PostgreSQL's library (the driver, pg_dump)
+    # looks for a client certificate there, takes the refusal for an error and
+    # goes on without encryption - or not at all, where the server insists.
+    export HOME=/home/jellyscope
+
     # And from here on as the application. setpriv drops the root
     # privileges and hands over; `exec` keeps the process as PID 1, so
     # the signals from `docker stop` still arrive where they should.

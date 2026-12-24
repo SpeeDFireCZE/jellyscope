@@ -88,7 +88,7 @@ namespace = runpy.run_path('demo.py', run_name='not_main')     # its environment
 from jellyscope import db, demodata
 print('DATABASE', db.database_config().kind, db.database_config().path)
 db.init_db()
-demodata.prepare(quiet=True)
+demodata.prepare()
 """, home)
 check(demo.returncode == 0, "the demo prepares its data", demo.stderr[-1500:])
 check(facts(real) == before, "the real database is untouched (data, connection, no demo account)", f"({facts(real)})")
@@ -102,7 +102,7 @@ refused = run("""
 from jellyscope import db, demodata
 db.init_db()
 try:
-    demodata.prepare(quiet=True)
+    demodata.prepare()
     print('PREPARED')
 except demodata.NotADemoDatabase as error:
     print('REFUSED', error)
@@ -156,7 +156,7 @@ inside = run("""
 from fastapi.testclient import TestClient
 from jellyscope import accounts, db, demodata, tasks, web
 db.init_db()
-demodata.prepare(quiet=True)
+demodata.prepare()
 from pathlib import Path
 import os
 target = Path(os.environ['JELLYSCOPE_HOME']) / 'data' / 'backups'

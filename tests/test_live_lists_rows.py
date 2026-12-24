@@ -145,7 +145,7 @@ for app, module, client_name, handler_of, client_of, responses in APPS:
 
     def page_of(client: Any, module: Any = module, app: str = app) -> str:
         module.live.CACHE.clear()
-        module.progress._memory = None
+        module.progress.QUEUE.memory = None
         return client.get(f"/arr/{app}?days=365").text
 
     check_lists(app, page_of, tuple(f"arr_{app}_{card}" for card in ("queue", "calendar", "health")))

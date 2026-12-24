@@ -26,6 +26,8 @@ def api_stats(days: int, state: dict[str, Any]) -> dict[str, Any]:
                        "share": round(float(row.get("share") or 0) / 100, 4),
                        "score": None if row.get("score") is None else round(float(row["score"]), 1)}
                       for row in stats.bazarr_providers(days, analysis=analysis)],
-        "providers_now": [{"name": row.get("name"), "throttled": not row.get("fine", True), "reason": row.get("state") or None}
-                          for row in state.get("providers") or []],
+        # None = not known: Bazarr does not answer. [] would say that none is enabled.
+        "providers_now": None if state.get("providers") is None else [
+            {"name": row.get("name"), "throttled": not row.get("fine", True), "reason": row.get("state") or None}
+            for row in state["providers"]],
     }

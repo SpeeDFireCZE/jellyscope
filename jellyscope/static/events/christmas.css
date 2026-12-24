@@ -66,14 +66,6 @@
 @keyframes event-fall { from { transform: translateY(-18px); } to { transform: translateY(calc(var(--h) + 18px)); } }
 @keyframes event-sway { from { transform: translateX(-8px) rotate(-25deg); } to { transform: translateX(8px) rotate(25deg); } }
 
-/* Without motion: the system says "reduce motion", or the account switched it off. */
-@media (prefers-reduced-motion: reduce) {
-    :root[data-event="christmas"] .brand-logo *,
-    :root[data-event="christmas"] .brand-ornaments * { animation: none !important; }
-}
-:root[data-event="christmas"][data-event-motion="0"] .brand-logo *,
-:root[data-event="christmas"][data-event-motion="0"] .brand-ornaments * { animation: none !important; }
-
 /* The game: a gift (games/christmas.js). It sways until somebody unwraps it. */
 .event-scene .gift-whole {
     transform-box: fill-box;

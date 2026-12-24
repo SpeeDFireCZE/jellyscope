@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import importlib
 import os
 import sys
 import tempfile
@@ -91,11 +92,13 @@ def health(*messages: str) -> dict[str, Any]:
                                            "wiki_url": "https://wiki.servarr.com/x"} for m in messages]}
 
 
-def indexers(*failing: str) -> dict[str, Any]:
+def indexers(*failing: str, off: tuple[str, ...] = (), known: bool = True) -> dict[str, Any]:
+    """Prowlarr's state: `off` are switched off by hand, `known` False = its answer about the blocks did not come."""
     names = ["Alpha", "Beta", "Gamma"]
-    return {"available": True, "health": [], "indexers": [
-        {"id": n, "name": name, "enabled": True, "blocked_until": "2026-12-18 22:00:00" if name in failing else None,
-         "failing_since": "2026-12-18 21:00:00" if name in failing else None, "reported": False}
+    blocked = {name for name in failing if known and name not in off}
+    return {"available": True, "health": [], "unavailable_count": len(blocked) if known else None, "indexers": [
+        {"id": n, "name": name, "enabled": name not in off, "blocked_until": "2026-12-18 22:00:00" if name in blocked else None,
+         "failing_since": "2026-12-18 21:00:00" if name in blocked else None, "reported": False}
         for n, name in enumerate(names, 1)]}
 
 
@@ -131,13 +134,36 @@ look()
 check(sent == [], "the same problems again: nothing")
 world["sonarr"] = health("Download client unavailable")
 look()
-check([d["message"] for d in events("arr.health.resolved")] == ["Indexers unavailable"], "a problem gone: resolved")
+check([(d["app"], d["message"]) for d in events("arr.health.resolved")] == [("sonarr", "Indexers unavailable")],
+      "a problem gone: resolved, with its app")
 world["sonarr"] = None
 look()
 check(sent == [], "Sonarr not answering: no change of its problems")
 world["sonarr"] = health("Download client unavailable")
 look()
-check(sent == [], "a restart (the state is in the database): nothing again")
+check(sent == [], "Sonarr answers again with the same problem: nothing")
+importlib.reload(watch)                 # a new process: only what the database keeps is left
+watch.JellyfinClient = FakeJellyfin
+look()
+check(sent == [], "a restart (the state is in the database): nothing again", repr(sent))
+
+# A check that got worse: IndexerStatusCheck is a warning while some indexers fail and an error when all do. With the
+# type in the key the receiver got "problem (error)" and right after it "resolved (warning)" (the audit, A1-09).
+def one_check(kind: str) -> dict[str, Any]:
+    return {"available": True, "health": [{"type": kind, "source": "IndexerStatusCheck", "wiki_url": "",
+                                           "message": f"Indexers unavailable ({kind})"}]}
+
+
+world["sonarr"] = one_check("warning")
+look()
+world["sonarr"] = one_check("error")
+look()
+check([(event, data["type"]) for event, data in sent] == [("arr.health.problem", "error")],
+      "a warning that becomes an error: the problem once more, nothing resolved", repr(sent))
+world["sonarr"] = health("Download client unavailable")
+look()
+check([d["type"] for d in events("arr.health.resolved")] == ["error"], "and it resolves once, as it was last",
+      repr(events("arr.health.resolved")))
 
 # --- a stale state is forgotten -------------------------------------------------------------------------------------------------
 for hook in store.list_webhooks():
@@ -155,8 +181,21 @@ look()
 world["prowlarr"] = indexers("Beta")
 look()
 down = events("prowlarr.indexer.down")
-check(len(down) == 1 and down[0]["indexer"] == "Beta" and down[0]["since"] == "2026-12-18 21:00:00",
-      "an indexer starts failing: prowlarr.indexer.down", repr(down))
+check(down == [{"indexer": "Beta", "since": "2026-12-18T21:00:00Z", "until": "2026-12-18T22:00:00Z"}],
+      "an indexer starts failing: prowlarr.indexer.down, its times like every other", repr(down))
+# One unanswered question about the blocks (it has 3 seconds) said "works again" and the next pass "fails" (A1-12).
+world["prowlarr"] = indexers("Beta", known=False)
+look()
+check(sent == [], "Prowlarr does not say who is blocked: no change", repr(sent))
+world["prowlarr"] = indexers("Beta")
+look()
+check(sent == [], "and says it again: still none", repr(sent))
+world["prowlarr"] = indexers("Beta", off=("Beta",))
+look()
+check(sent == [], "a failing indexer switched off by hand does not work again", repr(sent))
+world["prowlarr"] = indexers("Beta")
+look()
+check(len(events("prowlarr.indexer.down")) == 1, "switched on and failing again: that is news", repr(sent))
 world["prowlarr"] = indexers()
 look()
 check(events("prowlarr.indexer.up") == [{"indexer": "Beta"}], "it works again: prowlarr.indexer.up", repr(sent))
@@ -184,14 +223,14 @@ world["jellyfin_up"] = True
 # --- the collector, the disk, the summary -----------------------------------------------------------------------------------------
 store.save_webhook(None, "Jellyscope", "https://flow.example/hook", "",
                    ["jellyscope.collector.silent", "jellyscope.collector.recovered", "jellyscope.summary"], True)
-db.set_setting(collector.LAST_POLL_KEY, datetime.now().strftime(notifications.TIME_FORMAT))
+db.set_setting(collector.LAST_POLL_KEY, datetime.now().strftime(db.TIME_FORMAT))
 look()
 db.set_setting(collector.LAST_POLL_KEY, "2026-01-01 00:00:00")
 look()
 silent = events("jellyscope.collector.silent")
 check(len(silent) == 1 and "error" in silent[0] and silent[0].get("minutes", 0) > 60, "the collector silent: one message",
       repr(silent))
-db.set_setting(collector.LAST_POLL_KEY, datetime.now().strftime(notifications.TIME_FORMAT))
+db.set_setting(collector.LAST_POLL_KEY, datetime.now().strftime(db.TIME_FORMAT))
 look()
 check(len(events("jellyscope.collector.recovered")) == 1, "and back")
 
@@ -213,6 +252,30 @@ asyncio.run(watch.watch_once(now))
 check(not events("jellyscope.summary"), "a switched-off summary sends nothing")
 
 check(set(watch.SOURCES) == set(catalog.POLLED), "the watcher knows every source of the catalog")
+
+# --- the disks ----------------------------------------------------------------------------------------------------------------
+# One key for all disks: while Archive was under the limit, Movies running out in 3 days told nobody (A1-13).
+store.save_webhook(None, "Disks", "https://flow.example/hook", "", ["jellyscope.disk.running_out"], True)
+low: list[dict[str, Any]] = []
+real_low = getattr(notifications, "disks_running_out", None)
+notifications.disks_running_out = lambda told=None: list(low)
+archive = {"key": "dev-a", "disk": "Archive", "days": 9, "free_bytes": 10**9}
+movies = {"key": "dev-m", "disk": "Movies", "days": 3, "free_bytes": 10**10}
+look()
+low[:] = [archive]
+look()
+check(events("jellyscope.disk.running_out") == [{"disk": "Archive", "days": 9, "free_bytes": 10**9}],
+      "a disk under the limit: jellyscope.disk.running_out", repr(sent))
+low[:] = [movies, {**archive, "days": 8}]
+look()
+check([d["disk"] for d in events("jellyscope.disk.running_out")] == ["Movies"], "another one: its own message", repr(sent))
+low[:] = [{**archive, "days": 8}]
+look()
+low[:] = [movies, archive]
+look()
+check([d["disk"] for d in events("jellyscope.disk.running_out")] == ["Movies"], "freed and filling again: told again",
+      repr(sent))
+notifications.disks_running_out = real_low
 
 # --- the review's findings M5, M15, M16, M17 ---------------------------------------------------------------------------------
 import json  # noqa: E402
@@ -242,9 +305,31 @@ check(all(any(key.startswith(p) for p in db.UNLOGGED_SETTINGS)
           for key in ("webhook_state_collector", "webhook_summary_sent", "webhook_state_update")),
       "the watcher's records are not written into the settings log")
 
-old_state = {"at": (datetime.now(UTC) - timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M:%SZ"), "items": {"x": {"n": 1}}}
-db.set_setting(watch._key("stale"), json.dumps(old_state))
-check(watch.changes("stale", {}) == ([], []), "a state not looked at for two hours is only the baseline (no old 'gone')")
+# Down, announced, and then the server was off for a night: the receiver still thinks Jellyfin is down. A state older
+# than half an hour counted as a first look, so "recovered" never came - and what broke meanwhile was never told (A1-03).
+world["jellyfin_up"] = False
+look()
+check(len(events("jellyfin.unreachable")) == 1, "(Jellyfin goes down)")
+real_utcnow, real_datetime = db.utcnow, watch.__dict__.get("datetime")
+
+
+class Tomorrow(datetime):
+    @classmethod
+    def now(cls, tz: Any = None) -> datetime:
+        return super().now(tz) + timedelta(hours=14)
+
+
+watch.datetime = Tomorrow
+world["jellyfin_up"] = True
+look()
+check(events("jellyfin.recovered") == [{"url_host": "jellyfin.example"}], "14 hours without a look: still recovered",
+      repr(sent))
+watch.datetime = real_datetime
+stored = json.dumps({"at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"), "items": {"IndexerStatusCheck|warning": {"n": 1}}})
+db.set_setting(watch._key("arr_health_sonarr"), stored)
+look()
+check(events("arr.health.problem") == [] and events("arr.health.resolved") == [],
+      "a state written by 1.10.2 (other keys) is only a baseline: the update tells nothing twice", repr(sent))
 
 store.save_webhook(None, "Health 2", "https://flow.example/hook", "", ["arr.health.problem", "arr.health.resolved"], True)
 world["sonarr"] = {"available": True, "health": [{"type": "warning", "source": "IndexerStatusCheck", "wiki_url": "",
@@ -260,7 +345,7 @@ collector.store_error(i18n.Message("Unexpected error: {error}", error="boom"))
 db.set_setting(collector.LAST_POLL_KEY, "2026-01-01 00:00:00")
 watch.forget("collector")
 look()
-db.set_setting(collector.LAST_POLL_KEY, datetime.now().strftime(notifications.TIME_FORMAT))
+db.set_setting(collector.LAST_POLL_KEY, datetime.now().strftime(db.TIME_FORMAT))
 look()
 db.set_setting(collector.LAST_POLL_KEY, "2026-01-01 00:00:00")
 look()

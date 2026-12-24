@@ -36,7 +36,7 @@ os.environ["JELLYFIN_API_KEY"] = "test-key"
 
 from fastapi.testclient import TestClient  # noqa: E402
 
-from jellyscope import access, accounts, db, notifications, web  # noqa: E402
+from jellyscope import access, accounts, db, notifications, tasks, web  # noqa: E402
 
 failures = 0
 
@@ -58,24 +58,32 @@ SAVING_FORMS = {
 # /settings/database switches the database; the rest start, delete, restore or download something.
 # Settings away from every default, so a field the route no longer finds shows as a change.
 AWAY_FROM_DEFAULTS = {
-    "ui_max_streams": "7", "ui_max_viewers": "9", "ui_max_rows": "13", "ui_max_rows_mobile": "4",
+    "ui_max_streams": "7", "ui_max_streams_mobile": "4", "ui_max_viewers": "9", "ui_max_viewers_mobile": "6",
+    "ui_max_rows": "13", "ui_max_rows_mobile": "4",
     "ui_max_rows_arr": "11", "ui_max_rows_arr_mobile": "3", "ui_max_rows_seerr": "12", "ui_max_rows_seerr_mobile": "6",
-    "ui_max_rows_music": "14", "ui_max_rows_music_mobile": "2", "ui_map_zoom": "wheel", "ui_map_podklad": "osm",
+    "ui_max_rows_music": "14", "ui_max_rows_music_mobile": "2", "ui_map_zoom": "wheel", "ui_map_base": "osm",
     "ui_skin": "classic", "ui_exact_time": "1", "ui_events": "0", "ui_year_review": "0", "ui_self_refresh": "0",
     "dashboard_name": "Rodina",
-    "ui_dashboard": "1",
+    "ui_dashboard": "1", "ui_default_page": "video", "ui_language": "es", "app_timezone": "Asia/Tokyo",
     "notify_smtp_enabled": "1", "notify_smtp_host": "smtp.example.test", "notify_smtp_port": "2525",
     "notify_smtp_user": "sender-user", "notify_smtp_sender": "from@example.test",
     "notify_smtp_recipient": "to@example.test", "notify_smtp_tls": "0", "notify_smtp_verify": "0",
-    "notify_telegram_chat": "12345",
+    "notify_smtp_password": "secret-smtp", "notify_discord_enabled": "1", "notify_discord_webhook": "https://discord.example.test/x",
+    "notify_telegram_enabled": "1", "notify_telegram_token": "secret-token", "notify_telegram_chat": "12345",
     "notify_event_space": "0", "notify_event_collector": "1", "notify_event_summary": "1",
     "notify_space_days": "21", "notify_summary_day": "3", "notify_summary_time": "07:15", "notify_quiet_minutes": "45",
     notifications.text_key("collector_down", "subject"): "Collector stopped",
     notifications.text_key("collector_down", "body"): "It has been quiet for {minutes} min",
-    "logrotate_days": "9", "logrotate_count": "4",
-    "poll_interval": "17", "tech_source": "ffprobe", "ffprobe_concurrency": "5",
-    "api_key_limit_enabled": "1", "api_key_limit": "6",
+    "logrotate_days": "9", "logrotate_count": "5", "history_retention_days": "777",
+    # The page has pg_dump's path on PostgreSQL only: the save on SQLite must not empty it.
+    "backup_path": str(Path(_tmp) / "backups"), "backup_keep": "17", "pg_dump_path": "/opt/pg/bin/pg_dump",
+    "poll_interval": "17", "tech_source": "ffprobe", "ffprobe_concurrency": "5", "ffprobe_path": "/opt/ffprobe",
+    "path_mappings": '[{"from": "/a", "to": "/b"}]',
+    "api_key_limit_enabled": "1", "api_key_limit": "6", access.LOGIN_KEY: "1",
 }
+# Settings with a default no saving form writes: the connection has a form of its own, which tests it; the version is
+# what the server said.
+NOT_IN_A_SAVING_FORM = {"jellyfin_url", "jellyfin_api_key", "jellyfin_generation", "jellyfin_version"}
 # A tick box shows a lost field only from "1" (an unticked box sends nothing, like a lost one), a
 # text field only when filled - so the forms go round twice: once as above, once with every 0/1
 # flipped and every area of both groups ticked, then unticked.
@@ -170,6 +178,11 @@ def settings() -> dict[str, str]:
 
 def seeds(flipped: bool) -> dict[str, str]:
     out = {k: ({"0": "1", "1": "0"}.get(v, v) if flipped else v) for k, v in AWAY_FROM_DEFAULTS.items()}
+    for number, task in enumerate(tasks.TASKS.values()):
+        out[task.enabled_setting] = "1" if flipped else "0"
+        out[task.time_setting], out[task.interval_setting] = f"01:{10 + number}", str(37 + number)
+        if task.switchable:
+            out[task.mode_setting] = "daily" if flipped else "interval"
     for group in (access.READER, access.VIEWER):
         out[f"{group}_anonymise"] = "1" if flipped else "0"
         out[access.MAY_HAVE_KEY_SETTING.format(who=group)] = "1" if flipped else "0"
@@ -215,6 +228,10 @@ def round_trip(flipped: bool) -> set[str]:
     return seen
 
 
+unseeded = set(db.DEFAULT_SETTINGS) - set(seeds(False)) - NOT_IN_A_SAVING_FORM
+check(not unseeded, f"every setting with a default is set away from it - at its default a lost field does not show ({sorted(unseeded)})")
+at_default = {k for k, v in seeds(False).items() if db.DEFAULT_SETTINGS.get(k) == v} & {k for k, v in seeds(True).items() if db.DEFAULT_SETTINGS.get(k) == v}
+check(not at_default, f"...in at least one of the two rounds ({sorted(at_default)})")
 for flipped in (False, True):
     print(f"--- every saving form, sent back as the page writes it ({'0/1 flipped' if flipped else 'as seeded'}) ---")
     seen = round_trip(flipped)

@@ -60,10 +60,9 @@ class Plan:
     sequences: list[tuple[str, str]] = field(default_factory=list)    # PostgreSQL: (old, new)
     settings: list[tuple[str, str, str]] = field(default_factory=list)  # (old key, new key, action)
     values: list[tuple[str, str, str, str]] = field(default_factory=list)  # (table, column, old, new)
-    # JSON to rewrite: (table, column, {old text: new text}) by their names after the renames; a setting is
-    # ("settings", its new key, ...).
+    # JSON to rewrite: (table, column, {old text: new text}) by their names after the renames; the plain value of a
+    # setting is ("settings", its new key, ...).
     json_cells: list[tuple[str, str, dict[str, str]]] = field(default_factory=list)
-    drops_data: bool = False        # a dropped table holds rows (an orphaned one): the backup comes first
     # Cells of a JSON target that are no JSON: (table, column, how many), kept as they are and logged. No work
     # by itself (they stay no JSON - every start would convert again).
     unreadable_json: list[tuple[str, str, int]] = field(default_factory=list)
@@ -75,7 +74,7 @@ class Plan:
         or their default): no data to save first, and the backup made before the real conversion stays the
         way back the stripe offers."""
         return not (self.tables or self.columns or self.indexes or self.constraints or self.sequences
-                    or self.settings or self.values or self.json_cells or self.drops_data or self.conflicts)
+                    or self.settings or self.values or self.json_cells or self.conflicts)
 
     def __bool__(self) -> bool:
         return any((self.drop_tables, self.tables, self.columns, self.drop_columns, self.indexes, self.constraints,
@@ -89,6 +88,14 @@ def _tables(conn: db.Connection) -> set[str]:
     else:
         rows = conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall()
     return {str(dict(row)["name"]) for row in rows}
+
+
+def _own_tables(conn: db.Connection) -> set[str]:
+    """The tables Jellyscope has, under either name. A PostgreSQL database may be shared with another application: its
+    tables are not ours to count or to copy (and one with capital letters, "Series" of Sonarr, stopped the upgrade)."""
+    from .tasks import _jellyscope_tables
+
+    return _tables(conn) & _jellyscope_tables()
 
 
 def _indexes(conn: db.Connection) -> set[str]:
@@ -190,10 +197,6 @@ def _plan_tables(conn: db.Connection, names: Any, result: Plan) -> dict[str, str
             for sequence, column in _sequences(conn, now):
                 if sequence == f"{table.old}_{column}_seq":
                     result.sequences.append((sequence, f"{table.new}_{renamed.get(column, column)}_seq"))
-    for orphan in getattr(names, "ORPHANED_TABLES", ()):
-        if orphan in existing:              # read by nothing; its rows go into the backup first
-            result.drop_tables.append(orphan)
-            result.drops_data = result.drops_data or _has_rows(conn, orphan)
     return physical
 
 
@@ -208,42 +211,16 @@ def _plan_settings(conn: db.Connection, names: Any, result: Plan) -> None:
             result.settings.append((old, new, "move"))
             continue
         # Both keys (a manual restore into a live database): the old value is compared as the map makes it.
-        old_value = _setting_in_new_words(names, new, stored[old])
+        old_value = getattr(names, "SETTING_VALUES", {}).get(new, {}).get(stored[old], stored[old])
         default = db.DEFAULT_SETTINGS.get(new)
-        if _same_setting(names, new, stored[new], old_value):
+        if stored[new] == old_value:
             result.settings.append((old, new, "drop_old"))
         elif stored[new] == default:
             result.settings.append((old, new, "replace"))      # the new key only holds its default
-        elif _same_setting(names, new, old_value, default):
+        elif old_value == default:
             result.settings.append((old, new, "keep_new"))     # the old key only holds the default
         else:
             result.conflicts.append((BOTH_SETTINGS, {"old": old, "new": new}))
-
-
-def _setting_in_new_words(names: Any, key: str, value: Any) -> Any:
-    """A setting's stored value as the conversion makes it under its new key: its plain value by SETTING_VALUES,
-    its JSON by JSON_KEYS / JSON_VALUES."""
-    if not isinstance(value, str):
-        return value
-    value = getattr(names, "SETTING_VALUES", {}).get(key, {}).get(value, value)
-    target = ("settings", key)
-    keys = getattr(names, "JSON_KEYS", {}).get(target, {})
-    values = {k: m for (t, k), m in getattr(names, "JSON_VALUES", {}).items() if t == target}
-    return (json_converted(value, keys, values) or value) if keys or values else value
-
-
-def _same_setting(names: Any, key: str, first: Any, second: Any) -> bool:
-    """The same value - a JSON setting by its content, not by how the text is formatted."""
-    if first == second:
-        return True
-    target = ("settings", key)
-    if not (isinstance(first, str) and isinstance(second, str) and (
-            target in getattr(names, "JSON_KEYS", {}) or any(t == target for t, _ in getattr(names, "JSON_VALUES", {})))):
-        return False
-    try:
-        return json.loads(first) == json.loads(second)
-    except ValueError:
-        return False
 
 
 def _plan_values(conn: db.Connection, names: Any, result: Plan, physical: dict[str, str]) -> None:
@@ -316,30 +293,21 @@ def _plan_json(conn: db.Connection, names: Any, result: Plan, physical: dict[str
         table, column = target
         keys = keys_by_target.get(target, {})
         values = {key: mapping for (t, key), mapping in values_by_target.items() if t == target}
-        if table == "settings":
-            if "settings" not in existing:
-                continue
-            sources = [column, *(old for old, new in names.SETTING_KEYS.items() if new == column)]
-            marks = ", ".join("?" for _ in sources)
-            counted = [(dict(r)["value"], 1) for r in conn.execute(
-                f"SELECT value FROM settings WHERE key IN ({marks})", tuple(sources)).fetchall()]
-        else:
-            now = physical.get(table, table if table in existing else None)
-            if now is None:
-                continue
-            columns = conn.table_columns(now)
-            renames = next((t.columns for t in names.TABLES if t.new == table), {})
-            column_now = column if column in columns else next((o for o, n in renames.items() if n == column and o in columns), None)
-            if column_now is None:
-                continue
-            counted = [(dict(r)["v"], int(dict(r)["n"])) for r in conn.execute(
-                f"SELECT {column_now} AS v, COUNT(*) AS n FROM {now} WHERE {column_now} IS NOT NULL"
-                f" GROUP BY {column_now}").fetchall()]
-        changes = {str(text): new for text, _ in counted
-                   if text is not None and (new := json_converted(str(text), keys, values)) is not None}
+        now = physical.get(table, table if table in existing else None)
+        if now is None:
+            continue
+        columns = conn.table_columns(now)
+        renames = next((t.columns for t in names.TABLES if t.new == table), {})
+        column_now = column if column in columns else next((o for o, n in renames.items() if n == column and o in columns), None)
+        if column_now is None:
+            continue
+        counted = [(str(dict(r)["v"]), int(dict(r)["n"])) for r in conn.execute(
+            f"SELECT {column_now} AS v, COUNT(*) AS n FROM {now} WHERE {column_now} IS NOT NULL"
+            f" GROUP BY {column_now}").fetchall()]
+        changes = {text: new for text, _ in counted if (new := json_converted(text, keys, values)) is not None}
         if changes:
             result.json_cells.append((table, column, changes))
-        unreadable = sum(n for text, n in counted if text is not None and str(text).strip() and not _is_json(str(text)))
+        unreadable = sum(n for text, n in counted if text.strip() and not _is_json(text))
         if unreadable:
             result.unreadable_json.append((table, column, unreadable))
     # A plain value of one setting: the same rewrite of the cell's text, by the setting's own map.
@@ -448,8 +416,8 @@ def fingerprint(conn: db.Connection, table: str, columns: list[str],
     """(rows, sha256 of the rows) of `table` with `columns` in this order; `values` maps a column's
     old values to the new ones first, so the old shape and the converted one give the same print.
 
-    The print does not depend on the order of the rows: a mapped value in the primary key orders the rows
-    differently after the conversion (akce < dotaz, but zebra > query). Each row is hashed alone; the sorted
+    The print does not depend on the order of the rows: a mapped value in an index orders the rows differently
+    after the conversion (souhrn < titulky, but summary > subtitles). Each row is hashed alone; the sorted
     hashes make the print."""
     mapped = [(values or {}).get(column, {}) for column in columns]
     hashes = []
@@ -493,9 +461,6 @@ def _expected_settings(before: dict[str, Any], found: Plan) -> dict[str, Any]:
         value = expected.pop(old)
         if action in ("move", "replace"):
             expected[new] = value                   # the old value; drop_old and keep_new: the new key's own
-    for table, column, old, new in found.values:
-        if (table, column) == ("settings", "value"):
-            expected = {k: (new if v == old else v) for k, v in expected.items()}
     for table, key, changes in found.json_cells:
         if table == "settings" and key in expected and str(expected[key]) in changes:
             expected[key] = changes[str(expected[key])]
@@ -503,10 +468,9 @@ def _expected_settings(before: dict[str, Any], found: Plan) -> dict[str, Any]:
 
 
 def _counts(conn: db.Connection, skip: set[str]) -> dict[str, int]:
-    """The rows of every table but `skip` - and but SQLite's own tables (sqlite_sequence, which `_autoincrement_rows`
-    checks by name; sqlite_stat1/4 of ANALYZE, whose rows go with a dropped table or index)."""
-    return {t: int(dict(conn.execute(f"SELECT COUNT(*) AS n FROM {t}").fetchone())["n"])
-            for t in sorted(_tables(conn) - skip) if not t.startswith("sqlite_")}
+    """The rows of every table of ours but `skip`. (SQLite's own are not among them: `_autoincrement_rows` checks
+    sqlite_sequence by name, the rows of sqlite_stat1/4 go with a dropped table or index.)"""
+    return {t: int(dict(conn.execute(f"SELECT COUNT(*) AS n FROM {t}").fetchone())["n"]) for t in sorted(_own_tables(conn) - skip)}
 
 
 SQLITE_SEQUENCE = "sqlite_sequence"
@@ -558,10 +522,10 @@ def _table_constraints(conn: db.Connection, table: str, exported: set[str]) -> l
     return found
 
 
-def _export_as_found(config: dialect.DatabaseConfig, destination: Path) -> int:
-    """PostgreSQL without pg_dump: every table of the schema as the catalog has it - its columns, types,
+def _export_as_found(config: dialect.DatabaseConfig, destination: Path) -> None:
+    """PostgreSQL without pg_dump: every table of ours as the catalog has it - its columns, types,
     defaults, primary key, unique and foreign keys - then the rows, with the header 1.8.x restores. Not the
-    schema file: that one has the new names already. Returns the size.
+    schema file: that one has the new names already.
 
     The keys are in the CREATE TABLE: a restore of 1.8.x makes its own tables first (IF NOT EXISTS skips
     ours), a restore of 1.9.0 drops the tables and takes ours - without the keys an API key of a deleted
@@ -575,12 +539,12 @@ def _export_as_found(config: dialect.DatabaseConfig, destination: Path) -> int:
     try:
         conn = db.Connection(raw, config.kind)
         conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
-        # newline="\n": on Windows text mode would write a \n inside a text as \r\n (tasks._read_export).
+        # newline="\n": on Windows text mode would write a \n inside a text as \r\n (tasks._export_parts).
         with destination.open("w", encoding="utf-8", newline="\n") as out:
             out.write(f"{OLD_EXPORT_MARK}\n-- created: {datetime.now(UTC).strftime('%Y-%m-%d %H:%M:%S')} UTC, "
                       "before the conversion to English names\n--\n"
                       "SET standard_conforming_strings = on;\nBEGIN;\n\n")
-            exported = _tables(conn)
+            exported = _own_tables(conn)
             for table in _parents_first(conn, exported):
                 columns = [dict(r) for r in conn.execute(
                     "SELECT column_name, data_type, column_default, is_nullable FROM information_schema.columns"
@@ -623,7 +587,6 @@ def _export_as_found(config: dialect.DatabaseConfig, destination: Path) -> int:
         raw.rollback()
     finally:
         raw.close()
-    return destination.stat().st_size
 
 
 def backup_before(config: dialect.DatabaseConfig) -> Path:
@@ -639,7 +602,6 @@ def backup_before(config: dialect.DatabaseConfig) -> Path:
     """
     from . import tasks
 
-    partial: Path | None = None
     folder: Path | str = "?"
     try:
         folder = Path(tasks.backup_folder(tasks.BACKUP_BEFORE_CONVERSION))
@@ -647,21 +609,13 @@ def backup_before(config: dialect.DatabaseConfig) -> Path:
         stamp = datetime.now(UTC).strftime("%Y%m%d-%H%M%S")
         destination = tasks._free_name(folder, f"jellyscope-{stamp}-{tasks.BACKUP_BEFORE_CONVERSION}",
                                        ".sql" if config.is_postgres else ".db")
-        partial = destination.with_name(destination.name + ".partial")
-        partial.unlink(missing_ok=True)
-        partial.touch(mode=0o600)               # hashes of passwords and API keys: never readable to others
-        if not config.is_postgres:
-            tasks._backup_sqlite(config, partial)
-        else:
-            _export_as_found(config, partial)
-        partial.chmod(0o600)
-        partial.replace(destination)
-    except BaseException as error:
-        if partial is not None:
-            partial.unlink(missing_ok=True)
-        if isinstance(error, db.ConversionFailed) or not isinstance(error, Exception):
-            raise
-        raise _failed([(NO_BACKUP, {"folder": str(folder), "error": error}), (NO_BACKUP_ADVICE, {})]) from error
+        tasks._write_whole(lambda path: (_export_as_found if config.is_postgres else tasks._backup_sqlite)(config, path),
+                           destination)
+    except db.ConversionFailed:
+        raise
+    except Exception as error:  # noqa: BLE001 - whatever stopped it: without the copy nothing is converted
+        advice = db.DAMAGED_ADVICE if isinstance(error, tasks.DamagedDatabase) else NO_BACKUP_ADVICE
+        raise _failed([(NO_BACKUP, {"folder": str(folder), "error": error}), (advice, {})]) from error
     return destination
 
 
@@ -677,22 +631,18 @@ def _note_backup(conn: db.Connection, backup: Path) -> None:
 
 
 def noted_backup() -> dict[str, str] | None:
-    """The backup before the conversion the administrator is to be told about: {"file", "until"}, or None
-    (no conversion, the stripe closed, the file gone - pruned after its days or deleted by hand)."""
-    from . import tasks
+    """The backup before the conversion the administrator is to be told about: {"file", "until"}, or None (no conversion,
+    its days are over, the stripe closed - by hand, or with the file: tasks.delete_backup).
 
+    Every page of the administrator asks, so the file itself is not looked at: the backup folder may be a share that
+    wakes up for seconds or one the app may not enter - and every page would wait for it, or end in an error."""
     if db.get_setting(NOTICE_CLOSED_SETTING, "") == "1":
         return None
-    try:
-        noted = json.loads(db.get_setting(BACKUP_SETTING, "") or "{}")
-    except ValueError:
+    noted = db.get_json(BACKUP_SETTING, {})
+    name, until = str(noted.get("file") or ""), str(noted.get("until") or "")
+    if name != Path(name).name or not name.startswith("jellyscope-") or until < date.today().isoformat():
         return None
-    name = str(noted.get("file") or "") if isinstance(noted, dict) else ""
-    if not name or name != Path(name).name or not name.startswith("jellyscope-"):
-        return None
-    if not (Path(tasks.backup_folder(tasks.BACKUP_BEFORE_CONVERSION)) / name).is_file():
-        return None
-    return {"file": name, "until": str(noted.get("until") or "")}
+    return {"file": name, "until": until}
 
 
 def _failed(reasons: list[tuple[str, dict[str, Any]]], advice: bool = False) -> db.ConversionFailed:
@@ -777,9 +727,9 @@ def convert(config: dialect.DatabaseConfig | None = None, names: Any = schema_na
                 # and again (a service restarted every few seconds) would fill the disk with copies. (An error
                 # while committing leaves it: whether the commit went through is not certain then.)
                 backup.unlink(missing_ok=True)
-            if isinstance(error, Exception) and not isinstance(error, db.DatabaseUnavailable):
+            if isinstance(error, Exception) and not isinstance(error, db.DatabaseUnavailable) and not db.is_damaged(error):
                 # Whatever else stopped it - a driver's error, a bug - ends in the outage page too, not in a
-                # crash of the start.
+                # crash of the start. (A damaged file has a sentence of its own, db._unopenable.)
                 raise db.ConversionFailed([(FAILED, {}), (UNEXPECTED, {"error": error})]) from error
             raise
         return summary

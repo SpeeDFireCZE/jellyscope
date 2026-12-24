@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Iterator
 from typing import Any
 
 from .. import db, i18n, scanner
@@ -12,20 +13,24 @@ from ..jellyfin import JellyfinClient, JellyfinError
 from .base import (
     ImportError_,
     _build_row,
-    _existing_keys,
     _insert,
     _language_from_source,
     _parse_time,
     duration_seconds,
+    failed_import,
     one_import_at_a_time,
+    plain,
     read_only,
 )
 from .linking import link_imported_history
 from .matching import (
     _already_there,
     _known_items,
+    _known_keys,
     _known_users,
+    _note_merged,
     _playback_index,
+    _put_back_times,
     _remember,
 )
 
@@ -54,40 +59,52 @@ PBR_QUERY_WITHOUT_ROWID = (
 # 1. Playback Reporting (a Jellyfin plugin)
 # ---------------------------------------------------------------------------
 
-def _body_without_key(client: JellyfinClient, response: Any) -> str:
-    """The start of an error answer's body without the API key: it goes into the task log, the page and the log file.
+PLUGIN_PATH = "/user_usage_stats/submit_custom_query"
 
-    A gateway's error page may repeat the request's headers. Cleaned first, cut after, as JellyfinClient._get does:
-    a key split by the cut would otherwise not be replaced and its start would leak.
+
+class PluginError(JellyfinError):
+    """The plugin itself refused the query: its status and the start of what it says."""
+
+    @property
+    def said(self) -> str:
+        return f"{self.values['status']}: {self.values['body']}"
+
+
+async def _ask_plugin(client: JellyfinClient, sql: str) -> dict[str, Any] | None:
+    """The plugin's answer to one SELECT; None = it is not installed.
+
+    A redirect, a refused key and a page that is no JSON are the connection's fault, the client says those as for
+    every other question (JellyfinClient._answer) - here they used to be a "version mismatch" of the plugin, or a
+    plugin that "answers". The start of the plugin's own error is without the API key: it goes into the task log and
+    the page, and an error page may repeat the request's headers. Cleaned first, cut after: a key split by the cut
+    would otherwise not be replaced and its start would leak.
     """
-    body = (response.text or "").strip()
-    return client._without_key(body[:300 + len(client.api_key)])[:300]
+    response = await client._client.post(PLUGIN_PATH, json={"CustomQueryString": read_only(sql), "ReplaceUserId": False})
+    if response.status_code == 404:
+        return None
+    if response.status_code >= 400 and response.status_code not in (401, 403):
+        body = client._without_key((response.text or "").strip()[:300 + len(client.api_key)])[:300]
+        raise PluginError("The plugin answered with error {status}: {body}", status=response.status_code, body=body)
+    answer = client._answer(response, PLUGIN_PATH)
+    return answer if isinstance(answer, dict) else {}
 
 
 async def playback_reporting_available() -> tuple[bool, str]:
     """Find out whether the plugin is installed and answers."""
     try:
         async with JellyfinClient(*db.jellyfin_connection()) as client:
-            response = await client._client.post(
-                "/user_usage_stats/submit_custom_query",
-                json={"CustomQueryString":
-                          read_only("SELECT COUNT(*) FROM PlaybackActivity"),
-                      "ReplaceUserId": False},
-            )
+            answer = await _ask_plugin(client, "SELECT COUNT(*) FROM PlaybackActivity")
+    except PluginError as exc:
+        # Here too we write out what the plugin said - "error 500" without it tells nobody where to look.
+        return False, i18n.error_text(exc)
     except Exception as exc:  # noqa: BLE001
         return False, i18n.translate_with("Could not ask Jellyfin: {error}", None, error=i18n.error_text(exc))
-
-    if response.status_code == 404:
+    if answer is None:
         return False, "The Playback Reporting plugin is not installed in Jellyfin."
-    if response.status_code >= 400:
-        # Here too we write out the answer's body - "error 500" without it tells nobody where to look.
-        return False, i18n.translate_with("The plugin answered with error {status}: {body}", None,
-                                          status=response.status_code, body=_body_without_key(client, response))
 
     try:
-        results = (response.json() or {}).get("results") or []
-        count = int(results[0][0]) if results and results[0] else 0
-    except (ValueError, IndexError, TypeError):
+        count = int(answer["results"][0][0])
+    except (KeyError, ValueError, IndexError, TypeError):
         return True, "The plugin answers, but the number of records could not be read."
 
     return True, i18n.translate_plural("The plugin was found, it holds {n} records.", count)
@@ -96,58 +113,45 @@ async def playback_reporting_available() -> tuple[bool, str]:
 @one_import_at_a_time
 async def import_playback_reporting(min_seconds: int = 60) -> dict[str, Any]:
     """Take over the history from the Playback Reporting plugin."""
-    scan_id = scanner.start_task_log("import")
+    scan_id = await asyncio.to_thread(scanner.start_task_log, "import")
 
     try:
         async with JellyfinClient(*db.jellyfin_connection()) as client:
             # We try both shapes of the query. The first is richer (it holds rowid, from which we compose the
             # key against a repeated import), the second passes also where the plugin refuses rowid.
-            last_error = ""
-            payload = None
-
-            for query in (PBR_QUERY, PBR_QUERY_WITHOUT_ROWID):
-                response = await client._client.post(
-                    "/user_usage_stats/submit_custom_query",
-                    json={"CustomQueryString": read_only(query), "ReplaceUserId": False},
-                )
-                if response.status_code == 404:
-                    raise ImportError_(
-                        "The Playback Reporting plugin is not installed. "
-                        "You will find it in Jellyfin: Dashboard → Plugins → Catalog.")
-                if response.status_code < 400:
-                    payload = response.json() or {}
-                    if query is PBR_QUERY_WITHOUT_ROWID:
-                        log.info("the plugin refused rowid, using the simplified query")
-                    break
-
-                # The answer's body says what the plugin did not like. Without it "error 500" is a message one
-                # can do nothing with.
-                last_error = f"{response.status_code}: {_body_without_key(client, response)}"
-                log.warning("the plugin refused the query (%s)", last_error)
-
-            if payload is None:
-                raise ImportError_(
-                    "The Playback Reporting plugin answered with error {error}\n\n"
-                    "The most common cause is a VERSION MISMATCH: a plugin built against an older Jellyfin "
-                    "crashes before it even gets to its data and returns only \"Error processing request\". "
-                    "It cannot be fixed from Jellyscope - the plugin's endpoint is then dead for any query.\n\n"
-                    "Jellyfin's log tells for sure; look for submit_custom_query in it. If "
-                    "MissingMethodException stands there, it is exactly this case.\n\n"
-                    "What to do:\n"
-                    "  * upload the plugin's data from a file - see \"API import not working?\" right below "
-                    "this button,\n"
-                    "  * or bring the history over from a Jellystat backup,\n"
-                    "  * or wait for a version of the plugin for your Jellyfin - then the import through the "
-                    "API starts working by itself.",
-                    error=last_error)
-
+            try:
+                payload = await _ask_plugin(client, PBR_QUERY)
+            except PluginError as refused:
+                log.warning("the plugin refused the query (%s)", refused.said)
+                payload = await _ask_plugin(client, PBR_QUERY_WITHOUT_ROWID)
+                log.info("the plugin refused rowid, using the simplified query")
+        if payload is None:
+            raise ImportError_(
+                "The Playback Reporting plugin is not installed. "
+                "You will find it in Jellyfin: Dashboard → Plugins → Catalog.")
+    except PluginError as exc:
+        # What the plugin did not like is in the error. Without it "error 500" is a message one can do nothing with.
+        refusal = ImportError_(
+            "The Playback Reporting plugin answered with error {error}\n\n"
+            "The most common cause is a VERSION MISMATCH: a plugin built against an older Jellyfin "
+            "crashes before it even gets to its data and returns only \"Error processing request\". "
+            "It cannot be fixed from Jellyscope - the plugin's endpoint is then dead for any query.\n\n"
+            "Jellyfin's log tells for sure; look for submit_custom_query in it. If "
+            "MissingMethodException stands there, it is exactly this case.\n\n"
+            "What to do:\n"
+            "  * upload the plugin's data from a file - see \"API import not working?\" right below "
+            "this button,\n"
+            "  * or bring the history over from a Jellystat backup,\n"
+            "  * or wait for a version of the plugin for your Jellyfin - then the import through the "
+            "API starts working by itself.",
+            error=exc.said)
+        await asyncio.to_thread(scanner.finish_task_log, scan_id, "error", message=refusal)
+        return {"status": "error", "message": i18n.error_text(refusal)}
     except (JellyfinError, ImportError_) as exc:
-        scanner.finish_task_log(scan_id, "error", message=exc)
+        await asyncio.to_thread(scanner.finish_task_log, scan_id, "error", message=exc)
         return {"status": "error", "message": i18n.error_text(exc)}
     except Exception as exc:  # noqa: BLE001
-        log.exception("import from Playback Reporting failed")
-        scanner.finish_task_log(scan_id, "error", message=exc)
-        return {"status": "error", "message": i18n.translate_with("Unexpected error: {error}", None, error=exc)}
+        return await asyncio.to_thread(failed_import, scan_id, exc)
 
     columns = [str(c).lower() for c in (payload.get("colums") or payload.get("columns") or [])]
     results = payload.get("results") or []
@@ -200,7 +204,7 @@ async def import_playback_reporting_tsv(raw: bytes,
     The rows are processed exactly as from the API, the key against duplicates included - when the API is
     fixed later and you run the import again, nothing doubles.
     """
-    scan_id = scanner.start_task_log("import")
+    scan_id = await asyncio.to_thread(scanner.start_task_log, "import")
 
     try:
         text = raw.decode("utf-8-sig")
@@ -213,7 +217,7 @@ async def import_playback_reporting_tsv(raw: bytes,
     # a form feed, and a title with one of them would fall apart into two halves (found 22. 11. 2026).
     lines = [line.removesuffix("\r") for line in text.split("\n") if line.strip()]
     if not lines:
-        scanner.finish_task_log(scan_id, "error", message="The file is empty.")
+        await asyncio.to_thread(scanner.finish_task_log, scan_id, "error", message="The file is empty.")
         return {"status": "error", "message": "The file is empty."}
 
     split = [line.split("\t") for line in lines]
@@ -223,7 +227,7 @@ async def import_playback_reporting_tsv(raw: bytes,
     if max(len(r) for r in split) < 2:
         not_tsv = ("The file has no tabs, so it is not a Playback Reporting backup. Make one in Jellyfin: "
                    "Dashboard → Playback Reporting → Backup → Save backup.")
-        scanner.finish_task_log(scan_id, "error", message=not_tsv)   # the key, translated for the reader
+        await asyncio.to_thread(scanner.finish_task_log, scan_id, "error", message=not_tsv)   # the key, translated for the reader
         return {"status": "error", "message": not_tsv}
 
     columns, has_header = _tsv_columns(split[0])
@@ -233,30 +237,13 @@ async def import_playback_reporting_tsv(raw: bytes,
                               "Playback Reporting (TSV backup)")
 
 
-def _store_pbr(columns: list[str], results: list[Any], min_seconds: int) -> dict[str, int]:
-    """The rows' work on the database - in a thread (_process_pbr): the records and the writes used to stand on the
-    web's event loop (audit 14 Dec 2026, A4-01)."""
-    users = _known_users()
-    items = _known_items()
-    existing = _existing_keys("import:pbr:")
-    time_index = _playback_index()
-
-    rows: list[tuple[Any, ...]] = []
-    skipped_short = 0
-    skipped_duplicate = 0
-    skipped_known = 0
-
+def _read_records(columns: list[str], results: list[Any]) -> Iterator[dict[str, Any]]:
+    """The plugin's records with their time, length and key; what has no time is left out."""
     for record in results:
-        data = dict(zip(columns, record)) if columns else {}
+        data = {column: plain(value) for column, value in zip(columns, record)} if isinstance(record, (list, tuple)) else {}
         started_at = _parse_time(data.get("datecreated"))
         if not started_at:
             continue
-
-        duration = duration_seconds(data.get("playduration"))
-        if duration < min_seconds:
-            skipped_short += 1
-            continue
-
         # The record's key. `rowid` is the best, since the plugin does not change it - but when it refused it
         # (see PBR_QUERY_WITHOUT_ROWID), we compose the key from what describes the record unambiguously.
         # Without this fallback all rows of the same title would get the same key and only one of them would be
@@ -264,15 +251,40 @@ def _store_pbr(columns: list[str], results: list[Any], min_seconds: int) -> dict
         label = data.get("rowid")
         if label is None:
             label = f"{data.get('datecreated')}:{data.get('userid')}"
-        key = f"import:pbr:{label}:{data.get('itemid')}"
+        yield {**data, "started_at": started_at, "duration": duration_seconds(data.get("playduration")),
+               "key": f"import:pbr:{label}:{data.get('itemid')}"}
+
+
+def _store_pbr(columns: list[str], results: list[Any], min_seconds: int) -> dict[str, int]:
+    """The rows' work on the database - in a thread (_process_pbr): the records and the writes used to stand on the
+    web's event loop (audit 14 Dec 2026, A4-01)."""
+    users = _known_users()
+    items = _known_items()
+    _put_back_times("import:pbr:", _read_records(columns, results))
+    existing, merged = _known_keys("import:pbr:")
+    time_index = _playback_index()
+
+    rows: list[tuple[Any, ...]] = []
+    noted: list[tuple[int, str]] = []
+    skipped_short = 0
+    skipped_duplicate = 0
+    skipped_known = 0
+
+    for data in _read_records(columns, results):
+        key, started_at, duration = data["key"], data["started_at"], data["duration"]
+        if duration < min_seconds:
+            skipped_short += 1
+            continue
         if key in existing:
             skipped_duplicate += 1
             continue
         existing.add(key)
 
         # The same record may be in the database already from Jellystat or from the collector.
-        if _already_there(time_index, data.get("userid"), data.get("itemid"),
-                          started_at, duration):
+        known = 0 if key in merged else _already_there(time_index, data.get("userid"), data.get("itemid"), started_at, duration)
+        if known is not None:
+            if known:
+                noted.append((known, key))
             skipped_known += 1
             continue
         _remember(time_index, data.get("userid"), data.get("itemid"),
@@ -295,6 +307,7 @@ def _store_pbr(columns: list[str], results: list[Any], min_seconds: int) -> dict
         ))
 
     imported = _insert(rows)
+    _note_merged(noted)
     return {"imported": imported, "duplicate": skipped_duplicate, "known_elsewhere": skipped_known,
             "too_short": skipped_short}
 
@@ -321,9 +334,8 @@ async def _process_pbr(scan_id: int, columns: list[str], results: list[Any],
                 source=i18n.Message(source), imported=counts["imported"], duplicates=counts["duplicate"],
                 known=counts["known_elsewhere"], short=counts["too_short"]),
         )
-    except Exception as exc:  # noqa: BLE001 - the run in the task log must not stay "running"
-        scanner.finish_task_log(scan_id, "error", message=exc)
-        raise
+    except Exception as exc:  # noqa: BLE001 - an answer to the page, not its error 500; and the run must not stay "running"
+        return await asyncio.to_thread(failed_import, scan_id, exc)
     return {
         "status": "ok",
         "source": source,

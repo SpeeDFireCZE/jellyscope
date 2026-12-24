@@ -29,7 +29,7 @@
 <div class="kpi-row">
     {{ tile(_("Watched"), totals.hours | hours) }}
     {{ tile(_("Plays#starts"), totals.plays | number) }}
-    {{ tile(_("Distinct titles"), totals.item_count | number) }}
+    {{ tile(_("Distinct titles"), totals.item_count | number, note=_("each episode counts on its own")) }}
 </div>
 
 {# Music listening apart: it does not count into the watching above. Only with the Music
@@ -53,12 +53,12 @@
             <p class="card-note">{{ _("in hours, click a title to open it in the library") }}</p>
         </div>
         {{ charts.hbar_chart(top_items, 'label', 'hours',
-                     link_prefix='/item/', link_key='item_id', may_open=may_open) | safe }}
+                     link_prefix='', link_key='detail_url', may_open=may_open) | safe }}
     </div>
 
     <div class="card">
         <div class="card-head">
-            <h2>{{ _("Device") }}</h2>
+            <h2>{{ _("Devices") }}</h2>
             <p class="card-note">{{ _("in hours") }}</p>
         </div>
         {{ charts.hbar_chart(devices, 'label', 'hours') | safe }}

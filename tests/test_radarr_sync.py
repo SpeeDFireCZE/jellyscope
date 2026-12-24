@@ -106,7 +106,6 @@ def app_with_history(history: list[dict], requests: list[str] | None = None,
 
 
 RADARR = recorded("history_since")
-BEGINNING = "2000-01-01T00:00:00Z"
 
 print("--- A) a history record -> a row ---")
 movie = next(r for r in RADARR if r["eventType"] == "grabbed")
@@ -137,7 +136,7 @@ foreign = {**movie, "data": {**movie["data"], "protocol": "2", "releaseSource": 
 r = radarr.event_from_history(foreign)
 check(r["protocol"] == "torrent" and r["source"] == "InteractiveSearch" and r["size_bytes"] is None,
       "a numeric protocol and source translate into names, a size that is no number = unknown")
-check("app" not in r and set(r) == set(radarr.sync.COLUMNS), "the row has exactly the columns of Radarr's table")
+check("app" not in r and set(r) == set(radarr.sync.HISTORY.columns), "the row has exactly the columns of Radarr's table")
 deletion = next(r for r in RADARR if r["eventType"] == "movieFileDeleted")
 check(radarr.event_from_history(deletion)["reason"] == "Upgrade", "the reason the file was deleted (Upgrade)")
 
@@ -157,10 +156,11 @@ requests.clear()
 mark = db.get_setting("arr_radarr_last_sync", "")
 result = asyncio.run(radarr.synchronize(transport=app_with_history(RADARR, requests)))
 check(count() == n and result["new_count"] == 0, f"a repeated sync doubles nothing ({result})")
-expected = (datetime.strptime(mark, db.TIME_FORMAT) - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ") if mark else "?"
-check(requests == [f"since {expected}"], f"the second time it asks since the last sync minus an hour ({requests} vs {expected})")
+newest = str(db.query_value("SELECT MAX(happened_at) FROM radarr_event"))
+expected = min(datetime.strptime(mark, db.TIME_FORMAT) - timedelta(hours=1), datetime.strptime(newest, db.TIME_FORMAT) - timedelta(minutes=1)).strftime("%Y-%m-%dT%H:%M:%SZ") if mark else "?"
+check(requests == [f"since {expected}"], f"the second time it asks since the last sync minus an hour, never later than the newest event ({requests} vs {expected})")
 state = radarr.sync_state()
-check(set(state) == {"at", "result", "new_count", "error"} and state["result"] == "ok" and state["error"] == ""
+check(set(state) == {"at", "ok_at", "result", "new_count", "error"} and state["result"] == "ok" and state["error"] == ""
       and state["new_count"] == 0 and state["at"], f"the sync state ({state})")
 row = db.query_one("SELECT * FROM radarr_event WHERE event_type = 'grabbed' AND source = 'InteractiveSearch'")
 check(bool(row and row["indexer"] and row["title"]), "a grab by an interactive pick is in the database")
@@ -192,7 +192,7 @@ check(not [c for c in caught if "arr_radarr_state" in c or "arr_radarr_last_sync
 
 print()
 print("--- C) 5000 records (Review Focus 3) ---")
-radarr.delete_data()
+asyncio.run(radarr.delete_downloaded_data())
 big = [{**RADARR[0], "id": 100000 + i} for i in range(5000)]
 big_requests: list[str] = []
 start = time.perf_counter()
@@ -202,7 +202,7 @@ check(count() == 5000 and result["new_count"] == 5000 and result["total"] == 500
       f"5000 records in {duration:.1f} s")
 check(len(big_requests) >= 5 and not any(q.startswith("since") for q in big_requests),
       f"5000 records page by page ({len(big_requests)} requests)")
-check(radarr.delete_data() == 5000 and count() == 0 and db.get_setting("arr_radarr_last_sync", "") == "",
+check(asyncio.run(radarr.delete_downloaded_data()) == 5000 and count() == 0 and db.get_setting("arr_radarr_last_sync", "") == "",
       "deleting the downloaded data returns the count and clears the sync mark")
 asyncio.run(radarr.synchronize(transport=app_with_history(RADARR)))
 check(count() == n, "and the next sync fetches the whole history again")
@@ -288,9 +288,9 @@ admin.post("/settings/arr/radarr", data={"enabled": "1", "url": "http://nas:7878
                                           "action": "save"})
 # A minor from a review: deleting during a sync would leave the last hour with a new mark and the
 # whole history would never come back - now it is not deleted.
-radarr.sync._RUNNING.add(radarr.NAME)
+radarr.sync.HISTORY.running = True
 answer = admin.post("/settings/arr/radarr/delete")
-radarr.sync._RUNNING.discard(radarr.NAME)
+radarr.sync.HISTORY.running = False
 check(count() == n and "flash error" in answer.text, "downloaded data is not deleted during a sync")
 
 

@@ -146,7 +146,7 @@ check('<code>device</code>&nbsp;<span class="api-type">text</span>' in account
       and '<code>user_id</code>&nbsp;<span class="api-type">text</span>' in account,
       "the API guide on My account shows the fields' types with hidden names too")
 
-# The internal JSON /api/now-playing (outside the API with keys): anonymised only too.
+# Now playing: the devices and the names of whoever watches right now.
 with db.connect() as conn:
     conn.execute(
         "INSERT INTO playback (session_key, user_id, user_name, item_id, item_name,"
@@ -156,9 +156,9 @@ with db.connect() as conn:
         " 'DirectPlay', 'Android TV', 'Petruv Shield', '203.0.113.7')",
         (datetime.now(timezone.utc).strftime(db.TIME_FORMAT),) * 2)
     conn.commit()
-live = reader.get("/api/now-playing").text
-check("Petruv Shield" not in live and "203.0.113.7" not in live and '"Petr"' not in live,
-      "the internal /api/now-playing for a reader with hidden names: no real name, device or IP")
+live = reader.get("/partials/now-playing").text
+check("Duna" in live and "Petruv Shield" not in live and "203.0.113.7" not in live and "Petr" not in live,
+      "Now playing for a reader with hidden names: no real name, device or IP")
 admin = sign_in("admin", "longpassword")
 check("Petruv Shield" in admin.get("/history").text, "the administrator without hiding sees the real names")
 

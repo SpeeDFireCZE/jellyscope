@@ -96,7 +96,7 @@ admin = login("admin")
 print("--- A) without music ---")
 check(admin.get("/music/overview", follow_redirects=False).status_code == 404, "without music /music/overview = 404")
 check("/music/overview" not in menu(admin.get("/library").text), "the menu has no Music")
-check('name="ui_max_rows_music"' not in settings_form() and 'name="ui_rows_music"' not in settings_form(),
+check('name="ui_max_rows_music"' not in settings_form(),
       "Settings has no field for the music tables")
 # The user, 16. 11. 2026: the Music tab only when Jellyfin has some music - an empty music library is not enough.
 check(admin.get("/music/overview", follow_redirects=False).status_code == 404
@@ -248,10 +248,9 @@ check("V tomhle období se nic neposlouchalo." in card_html(ri.text, "music_arti
 print()
 print("--- F) Settings: the number of rows of the music tables ---")
 html = settings_form()
-check('name="ui_max_rows_music"' in html and 'name="ui_max_rows_music_mobile"' in html
-      and 'name="ui_rows_music" value="1"' in html,
+check('name="ui_max_rows_music"' in html and 'name="ui_max_rows_music_mobile"' in html,
       "with music the fields and the form's mark are there")
-admin.post("/settings/interface", data={"ui_max_rows": "10", "ui_max_rows_mobile": "5", "ui_rows_music": "1",
+admin.post("/settings/interface", data={"ui_max_rows": "10", "ui_max_rows_mobile": "5",
                                         "ui_max_rows_music": "7", "ui_max_rows_music_mobile": "3"})
 db.forget_settings()
 check(web._limits()["table_limits"]["music"] == (7, 3), f"the numbers are saved ({web._limits()['table_limits']['music']})")

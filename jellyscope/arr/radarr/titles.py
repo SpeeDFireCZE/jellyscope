@@ -27,7 +27,7 @@ from typing import Any
 
 from ... import db
 from ...jellyfin import digits_only
-from ...services import utc_time, integer
+from ...services import integer, numbers_below_zero, utc_time
 from .client import NAME, SETTINGS_PREFIX, RadarrClient, RadarrError
 
 log = logging.getLogger("jellyscope.arr")
@@ -110,11 +110,22 @@ def title_rows(records: Any) -> list[dict[str, Any]]:
 
 
 def _store(rows: list[dict[str, Any]]) -> None:
-    """Upsert the movies. A movie Radarr no longer has stays in the table - the history still points at it."""
+    """Upsert the movies. A movie Radarr no longer has stays in the table - the history still points at it.
+
+    Another movie under a known number (another `tmdb_id`): Radarr was installed anew, or restored from
+    its older backup, and counts from a smaller number again. The old movie gets a number below zero and takes along
+    the history from before the movie came to Radarr - its rows would otherwise lead to the new one.
+    """
     now = db.utcnow()
+    stored = {r["title_id"]: r["tmdb_id"] for r in db.query_all(
+        "SELECT title_id, tmdb_id FROM radarr_title WHERE tmdb_id <> ''")}
+    others = {r["title_id"]: r["added_at"] for r in rows
+              if r["tmdb_id"] and r["added_at"] and stored.get(r["title_id"], r["tmdb_id"]) != r["tmdb_id"]}
     with db.connect() as conn:
+        for number, old in numbers_below_zero(conn, "radarr_title", "title_id", list(others)):
+            conn.execute("UPDATE radarr_title SET title_id = ? WHERE title_id = ?", (number, old))
+            conn.execute("UPDATE radarr_event SET title_id = ? WHERE title_id = ? AND happened_at < ?", (number, old, others[old]))
         conn.executemany(UPSERT, [tuple({**r, "synced_at": now}[s] for s in COLUMNS) for r in rows])
-        conn.commit()
 
 
 async def _fetch_list(client: RadarrClient) -> int | None:
@@ -131,8 +142,7 @@ async def _fetch_list(client: RadarrClient) -> int | None:
     rows = await asyncio.to_thread(title_rows, records)
     del records
     await asyncio.to_thread(_store, rows)
-    db.set_setting(MARK_KEY, db.utcnow())
-    db.set_setting(MARK_KEY + "_version", LIST_VERSION)
+    await asyncio.to_thread(db.set_settings, {MARK_KEY: db.utcnow(), MARK_KEY + "_version": LIST_VERSION})
     return len(rows)
 
 
@@ -151,8 +161,6 @@ async def sync_titles(client: RadarrClient, seen: Iterable[Any] = ()) -> int:
 
 def delete_titles() -> None:
     """Delete Radarr's stored movies (together with the downloaded history)."""
+    db.set_settings({MARK_KEY: "", MARK_KEY + "_version": ""})
     with db.connect() as conn:
         conn.execute("DELETE FROM radarr_title")
-        conn.commit()
-    db.set_setting(MARK_KEY, "")
-    db.set_setting(MARK_KEY + "_version", "")

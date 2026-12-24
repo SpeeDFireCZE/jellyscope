@@ -1,7 +1,4 @@
-{# The card "Storage nobody uses" of the Insights page.
-
-   Included by the Insights page (video/insights.html) and by dashboards (cards.py,
-   key `insight_unused`) - one template, so the two places do not drift apart.
+{# The card "Storage nobody uses" of the Insights page (video/insights.html; cards.py, key `insight_unused`).
    Expects `dead (insights.dead_storage)`. #}
 {% from "_macros.html" import row_class, whole_table_button, link with context %}
 <div class="card" id="unused-space">
@@ -22,6 +19,12 @@
         {{ dead.share | percent(1) }} {{ _("of total library size") }}
         ({{ dead.library_bytes | bytes }})
     </div>
+    {% if not dead.history_complete %}
+    <p class="card-note" style="margin-top:8px">
+        {% if dead.history_from %}{{ _("The history starts {date}: what was played before that is not known here.").format(date=dead.history_from | date) }}
+        {% else %}{{ _("Nothing has been recorded yet, so everything looks unused.") }}{% endif %}
+    </p>
+    {% endif %}
 
     {% if dead.rows %}
     <div class="table-wrap" style="margin-top:18px">

@@ -14,8 +14,7 @@ from datetime import date, datetime, timedelta, UTC
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from . import i18n
-from .db import TIME_FORMAT
+from . import db, i18n
 from .i18n import translate as _t
 
 _UNITS = ["B", "KB", "MB", "GB", "TB", "PB"]
@@ -27,6 +26,17 @@ _UNITS = ["B", "KB", "MB", "GB", "TB", "PB"]
 NUMBER_SEPARATORS: dict[str, tuple[str, str]] = {"en": (".", ",")}
 _USUAL_SEPARATORS = (",", " ")
 
+# How a language writes a date when Settings -> Interface says "by the language": with the year, without it (the axis of a
+# chart) and the short names of its months. With a number for the month, "1.8.2026" in an English page is 8 January to an
+# American. A language not listed writes the numbers the application always did.
+DATE_NOTATIONS: dict[str, tuple[str, str, tuple[str, ...]]] = {
+    "en": ("{d} {month} {y}", "{d} {month}",
+           ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")),
+    "es": ("{d} {month} {y}", "{d} {month}",
+           ("ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sept", "oct", "nov", "dic")),
+}
+_USUAL_DATE: tuple[str, str, tuple[str, ...]] = ("{d}.{m}.{y}", "{d}.{m}.", ())
+
 
 def in_notation(text: str, language: str | None = None) -> str:
     """A number as Python writes it ("1,234.5") in the notation of a language (the page's by default)."""
@@ -34,26 +44,31 @@ def in_notation(text: str, language: str | None = None) -> str:
     return text.translate({ord("."): decimal, ord(","): thousands})
 
 
+def _number(value: Any) -> float | None:
+    """A value of the data as a number: an empty one is zero, what is no number is None - a template shows a dash and does
+    not fail because of it."""
+    try:
+        return float(value or 0)
+    except (TypeError, ValueError):
+        return None
+
+
 def ticks_seconds(value: Any) -> float:
     """Jellyfin's "tick" to seconds. One tick is 100 nanoseconds.
 
     An empty value is zero, not an error: the length is missing for items not
-    synchronised yet, and the template must not fail because of it.
+    synchronised yet.
     """
-    try:
-        return float(value or 0) / 10_000_000
-    except (TypeError, ValueError):
-        return 0.0
+    return (_number(value) or 0) / 10_000_000
 
 
 def bytes_human(value: Any, language: str | None = None) -> str:
     """The size of a file in units a person can read (in the notation of `language`, the page's by default)."""
-    try:
-        size = float(value or 0)
-    except (TypeError, ValueError):
+    size = _number(value)
+    if not size:
         return "-"
-    if size <= 0:
-        return "-"
+    # A library that got smaller added less than nothing.
+    sign, size = "-" if size < 0 else "", abs(size)
 
     index = 0
     while size >= 1024 and index < len(_UNITS) - 1:
@@ -62,7 +77,7 @@ def bytes_human(value: Any, language: str | None = None) -> str:
 
     # Bytes and kilobytes without a decimal place - for them it would carry
     # no information.
-    return f"{number_in_unit(size, whole=index <= 1, language=language)} {_UNITS[index]}"
+    return f"{sign}{number_in_unit(size, whole=index <= 1, language=language)} {_UNITS[index]}"
 
 
 def number_in_unit(value: float, whole: bool = False, language: str | None = None) -> str:
@@ -80,9 +95,8 @@ def number_in_unit(value: float, whole: bool = False, language: str | None = Non
 
 def hours_human(value: Any) -> str:
     """Hours as "3 h 42 min" instead of "3.7"."""
-    try:
-        hours = float(value or 0)
-    except (TypeError, ValueError):
+    hours = _number(value)
+    if hours is None:
         return "-"
     if hours <= 0:
         return "0 min"
@@ -108,14 +122,23 @@ def hours_hhmm(value: Any) -> str:
 
     Switched on in Settings -> Interface; see exact_time().
     """
-    try:
-        hours = float(value or 0)
-    except (TypeError, ValueError):
+    hours = _number(value)
+    if hours is None:
         return "-"
-    if hours < 0:
-        hours = 0.0
-    minutes = int(round(hours * 60))
+    minutes = int(round(max(0.0, hours) * 60))
     return f"{minutes // 60}:{minutes % 60:02d}"
+
+
+def _switched_on(key: str) -> bool:
+    """Is a switch of Settings -> Interface that is off by default on?"""
+    try:
+        return (db.get_setting(key, "0") or "0").strip() == "1"
+    except Exception:                       # noqa: BLE001
+        # Drawing a chart must not depend on whether the database is at
+        # hand. That happens during a migration (the settings table does not
+        # exist yet) and in tests that try just the shape of a chart.
+        # Off is the default state, so nothing is lost.
+        return False
 
 
 def exact_time() -> bool:
@@ -125,24 +148,17 @@ def exact_time() -> bool:
     are enough for most people. Whoever needs precision switches it in the
     settings.
     """
-    from .db import get_setting          # only here, so there is no cycle
+    return _switched_on("ui_exact_time")
 
-    try:
-        return (get_setting("ui_exact_time", "0") or "0").strip() == "1"
-    except Exception:                       # noqa: BLE001
-        # Drawing a chart must not depend on whether the database is at
-        # hand. That happens during a migration (the settings table does not
-        # exist yet) and in tests that try just the shape of a chart.
-        # Rounding is the default state, so nothing is lost.
-        return False
+
+def dates_by_language() -> bool:
+    """Does every language write dates its own way (DATE_NOTATIONS)? Off, they are the same in all: 1.8.2026."""
+    return _switched_on("ui_dates_by_language")
 
 
 def seconds_human(value: Any) -> str:
-    try:
-        seconds = int(value or 0)
-    except (TypeError, ValueError):
-        return "-"
-    return hours_human(seconds / 3600)
+    seconds = _number(value)
+    return "-" if seconds is None else hours_human(int(seconds) / 3600)
 
 
 def timecode(value: Any) -> str:
@@ -155,13 +171,10 @@ def timecode(value: Any) -> str:
     Hours are printed only when there are some - "00:17:04" for a
     quarter-hour episode only takes up space.
     """
-    try:
-        total = int(float(value or 0))
-    except (TypeError, ValueError):
+    total = _number(value)
+    if total is None:
         return "-"
-    total = max(0, total)
-
-    hours, rest = divmod(total, 3600)
+    hours, rest = divmod(max(0, int(total)), 3600)
     minutes, seconds = divmod(rest, 60)
     if hours:
         return f"{hours}:{minutes:02d}:{seconds:02d}"
@@ -170,11 +183,8 @@ def timecode(value: Any) -> str:
 
 def bitrate_human(value: Any) -> str:
     """The bitrate in Mb/s - the unit quality is talked about in."""
-    try:
-        bits = float(value or 0)
-    except (TypeError, ValueError):
-        return "-"
-    if bits <= 0:
+    bits = _number(value)
+    if bits is None or bits <= 0:
         return "-"
     if bits < 1_000_000:
         return f"{bits / 1000:.0f} kb/s"
@@ -219,15 +229,56 @@ def resolution_human(height: Any, width: Any = None) -> str:
 RANGE_LABELS = {"SDR": "SDR", "HDR": "HDR", "DOVI": "Dolby Vision"}
 
 
-def czech_date(iso: Any) -> str:
-    """2026-08-01 -> 1.8.2026. For the form and for sentences about a period."""
-    if not iso:
-        return ""
+def date_notation(language: str | None = None) -> tuple[str, str, tuple[str, ...]]:
+    """How a date is written now in a language (the page's by default), see DATE_NOTATIONS. The page's calendar gets it too."""
+    return DATE_NOTATIONS.get(language or i18n.current_language(), _USUAL_DATE) if dates_by_language() else _USUAL_DATE
+
+
+def _written(day: date, pattern: str, months: tuple[str, ...]) -> str:
+    return pattern.format(d=day.day, m=day.month, y=day.year, month=months[day.month - 1] if months else "")
+
+
+def _day(iso: Any) -> date | None:
     try:
-        day = date.fromisoformat(str(iso)[:10])
+        return date.fromisoformat(str(iso or "")[:10])
     except ValueError:
-        return ""
-    return f"{day.day}.{day.month}.{day.year}"
+        return None
+
+
+def date_human(iso: Any, language: str | None = None) -> str:
+    """2026-08-01 -> 1.8.2026, or 1 Aug 2026 where dates follow the language. What is no date is empty."""
+    day = _day(iso)
+    pattern, _short, months = date_notation(language)
+    return _written(day, pattern, months) if day else ""
+
+
+def day_label(day: date) -> str:
+    """A day of these weeks, without its year: 01.08., or 1 Aug."""
+    if not dates_by_language():
+        return day.strftime("%d.%m.")
+    _pattern, short, months = date_notation()
+    return _written(day, short, months)
+
+
+def moment_label(moment: datetime, numbers: bool = False) -> str:
+    """A moment of these days, without its year: 01.08. 14:05. `numbers` = whatever the settings say (the API)."""
+    return moment.strftime("%d.%m. %H:%M") if numbers else f"{day_label(moment)} {moment:%H:%M}"
+
+
+def chart_day(label: Any, axis: bool = False) -> str:
+    """The label of a chart's point: a day (2026-08-01) as dates are written, on the axis without its year - nobody asks for
+    it there and it takes space. Any other label (an hour, "02.08. 22:11") is finished already."""
+    text = str(label)
+    day = _day(text) if len(text) == 10 and dates_by_language() else None
+    if day:
+        return day_label(day) if axis else date_human(text)
+    return text[5:] if axis and re.match(r"\d{4}-", text) else text
+
+
+def month_number(name: str) -> int | None:
+    """The month a person named ("Aug", "august", "ago") in any language that writes the names."""
+    return next((number for _pattern, _short, months in DATE_NOTATIONS.values() for number, month in enumerate(months, 1)
+                 if month[:3].lower() == name[:3].lower()), None)
 
 
 def video_range_human(value: Any) -> str:
@@ -268,9 +319,7 @@ def zone():
     during the year (summer time), and a record stored in March has to be
     converted differently from a record of December.
     """
-    from .db import get_setting          # only here, so there is no cycle
-
-    name = (get_setting("app_timezone", "") or "").strip()
+    name = (db.get_setting("app_timezone", "") or "").strip()
     if not name:
         return None
     try:
@@ -282,10 +331,7 @@ def zone():
 
 def step_label(minutes: Any) -> str:
     """The length of a chart's step: "6 h", "45 min", "2 dny"."""
-    try:
-        m = int(minutes or 0)
-    except (TypeError, ValueError):
-        return "-"
+    m = int(_number(minutes) or 0)
     if m <= 0:
         return "-"
     if m < 90:
@@ -297,11 +343,15 @@ def step_label(minutes: Any) -> str:
     return plural("{n} days", days)
 
 
-# How a moment is written for a person - one pattern for every time the application prints.
-DATETIME_PATTERN = "%d.%m.%Y %H:%M"
+def local_datetime_human(value: Any, language: str | None = None) -> str:
+    """A moment in local time already (a datetime without a zone, as the tasks' schedule computes it) printed
+    like datetime_human - without converting it from UTC first."""
+    if not isinstance(value, datetime):
+        return "-"
+    return f"{date_human(value, language)} {value:%H:%M}" if dates_by_language() else value.strftime("%d.%m.%Y %H:%M")
 
 
-def datetime_human(value: Any) -> str:
+def datetime_human(value: Any, language: str | None = None) -> str:
     """A stored time (UTC) converted to the application's time and printed nicely."""
     if not value:
         return "-"
@@ -310,25 +360,18 @@ def datetime_human(value: Any) -> str:
     if parsed is None:
         return text
 
-    local = parsed.astimezone(zone())
-    return local.strftime(DATETIME_PATTERN)
+    return local_datetime_human(parsed.astimezone(zone()), language)
 
 
-def local_datetime_human(value: Any) -> str:
-    """A moment in local time already (a datetime without a zone, as the tasks' schedule computes it) printed
-    like datetime_human - without converting it from UTC first."""
-    return value.strftime(DATETIME_PATTERN) if isinstance(value, datetime) else "-"
+# A text with a count in the current language, in the form the number needs: plural("{n} records", 3).
+plural = i18n.translate_plural
 
 
-def plural(key: str, n: Any, /, **values: Any) -> str:
-    """A text with a count in the current language, in the form the number needs.
+def moment_human(value: Any) -> str:
+    """A stored time (UTC) in the application's zone, without its year - see moment_label."""
+    parsed = _parse_any(str(value or ""))
+    return moment_label(parsed.astimezone(zone())) if parsed else ""
 
-    `key` is the text without the form suffix ("{n} records"), see
-    i18n.translate_plural.
-    """
-    from . import i18n
-
-    return i18n.translate_plural(key, n, None, **values)
 
 def relative_human(value: Any) -> str:
     """"4 minutes ago" - for current data more readable than the exact time."""
@@ -376,7 +419,7 @@ def _parse_any(text: str) -> datetime | None:
 
     for parser in (
         lambda t: datetime.fromisoformat(t),
-        lambda t: datetime.strptime(t, TIME_FORMAT),
+        lambda t: datetime.strptime(t, db.TIME_FORMAT),
     ):
         try:
             parsed = parser(candidate)
@@ -452,6 +495,8 @@ def episode_code(row: Any) -> str:
 
 def register(env: Any) -> None:
     """Adds every filter to the Jinja2 environment."""
+    from jinja2 import pass_context
+
     env.filters.update({
         "bytes": bytes_human,
         "ticks": ticks_seconds,
@@ -464,14 +509,20 @@ def register(env: Any) -> None:
         "decimal": decimal,
         "percent": percent,
         # The date as a person writes it into the period filter - so it is one
-        # date on the page, not two different notations of the same.
-        "czech_date": czech_date,
+        # date on the page, not two different notations of the same. `pass_context`:
+        # a date written in a template (an example in a field) would be computed only
+        # once, in the language of the first reader.
+        "date": pass_context(lambda _context, iso: date_human(iso)),
+        "chart_day": chart_day,
         "datetime": datetime_human,
         "local_datetime": local_datetime_human,
+        "moment": moment_human,
         "relative": relative_human,
         "step_label": step_label,
         "video_range": video_range_human,
         "transcode_reasons": transcode_reasons_text,
         "episode_code": episode_code,
     })
+    # How the page's calendar and the fields of a period write dates (base.html, _macros.html).
+    env.globals["date_notation"] = date_notation
     # A number with the right word form ("1 album", "3 alba", "5 alb") - a function, it takes three keys.

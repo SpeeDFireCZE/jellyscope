@@ -650,7 +650,14 @@ fi
 # later, when you are wondering why the service keeps dying.
 
 say "Smoke test"
-if command -v curl >/dev/null; then
+if command -v curl >/dev/null && curl -sS --max-time 10 -o /dev/null "http://$TEST_HOST:$PORT/setup" 2>/dev/null; then
+    # Run again over an installation whose service is up. A second copy would
+    # work over the same data (it deletes a backup being written, closes the
+    # running tasks' records) and could not have the port anyway: the answer
+    # taken for its own came from the old one.
+    ok "the app runs already and answers on http://$TEST_HOST:$PORT - no second copy is started over its data"
+    warn "restart its service to run what was just installed"
+elif command -v curl >/dev/null; then
     SMOKE_LOG="$(mktemp)"
     # ${a[@]+...}: an empty array under `set -u` fails on bash 4.3 and older.
     ${AS_APP_USER[@]+"${AS_APP_USER[@]}"} "$VENV/bin/python" "$APP_DIR/run.py" >"$SMOKE_LOG" 2>&1 &
@@ -689,7 +696,12 @@ say "Autostart"
 # Time zone. The app groups "when do people watch" and daily totals by
 # it - without it the server would count in UTC and the chart would not
 # match the clock on the wall.
-TZ_NOW="$(timedatectl show -p Timezone --value 2>/dev/null || cat /etc/timezone 2>/dev/null || echo 'Europe/Prague')"
+#
+# timedatectl needs a running systemd and /etc/timezone is gone since Debian 13;
+# the link of /etc/localtime is everywhere.
+TZ_NOW="$(timedatectl show -p Timezone --value 2>/dev/null || cat /etc/timezone 2>/dev/null \
+          || readlink -f /etc/localtime | sed -n 's|.*/zoneinfo/||p' || true)"
+[[ -n "$TZ_NOW" ]] || TZ_NOW=UTC
 ok "time zone: $TZ_NOW"
 
 # The app's home for supervisord, which keeps its own HOME (/root) for a program with user=: git warned then that

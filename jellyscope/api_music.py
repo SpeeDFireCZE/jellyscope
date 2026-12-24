@@ -9,19 +9,17 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import Depends
-
-from . import api_query, stats
+from . import api, api_query, stats
 
 KINDS = ("artists", "albums", "tracks")
 _T, _N, _TM = api_query.TEXT, api_query.NUMBER, api_query.TIME
 
-PARAMS: dict[str, set[str]] = {
+api.KNOWN_PARAMS |= {
     "/api/v1/music/summary": {"days"},
     "/api/v1/music/top": {"days", "limit", "kind"},
     "/api/v1/music/history": {"days", "limit", "user"},
 }
-LISTS: dict[str, dict[str, dict[str, str]]] = {
+api.LISTS |= {
     "/api/v1/music/top": {"items": {"id": _T, "name": _T, "artist": _T, "album": _T, "plays": _N,
                                     "listening_seconds": _N, "listeners": _N}},
     "/api/v1/music/history": {"listens": {"started_at": _TM, "user": _T, "user_id": _T, "track": _T, "album": _T,
@@ -30,14 +28,9 @@ LISTS: dict[str, dict[str, dict[str, str]]] = {
 }
 
 
-def _api():
-    """The API module (its dependencies and helpers); imported late - it includes this router at its end."""
-    from . import api
-    return api
-
-
-def summary(query: api_query.Query) -> dict[str, Any]:
-    days = _api()._query_days(query)
+@api.router.get("/music/summary", name="music_summary")
+def summary(query: api.Question) -> dict[str, Any]:
+    days = api._query_days(query)
     analysis = stats.music_analysis(days)
     numbers = stats.music_numbers(analysis)
     return {"days": days, "listening_seconds": int(numbers["seconds"]), "plays": int(numbers["plays"]),
@@ -55,8 +48,8 @@ def _top_row(kind: str, row: dict[str, Any]) -> dict[str, Any]:
             "listeners": int(row.get("listener_count") or 0)}
 
 
-def top(query: api_query.Query) -> dict[str, Any]:
-    api = _api()
+@api.router.get("/music/top", name="music_top")
+def top(query: api.Question) -> dict[str, Any]:
     days = api._query_days(query)
     limit = api._query_limit(query, 10, 200)
     kind = api_query.choice(query, "kind", "artists", KINDS)
@@ -73,33 +66,11 @@ def _listen(row: dict[str, Any]) -> dict[str, Any]:
             "client": row.get("client"), "device": row.get("device_name"), "play_method": row.get("play_method")}
 
 
-def history(token: dict[str, Any], query: api_query.Query) -> dict[str, Any]:
-    api = _api()
+@api.router.get("/music/history", name="music_history")
+def history(token: api.Token, query: api.Question) -> dict[str, Any]:
     days = api._query_days(query)
     limit = api._query_limit(query, 50, 500)
     rows = stats.music_analysis(days, user_id=api.history_user(token, query))["rows"]
     rows = sorted(rows, key=lambda r: (r.get("started_at") or "", r.get("id") or 0), reverse=True)
-    listens = [_listen(row) for row in api._for_owner(token, rows)]
-    return {"days": days, "count": None, "listens": api_query.apply(listens, *query.for_list("listens"), limit)}
-
-
-def install(api) -> None:
-    """Puts the routes straight on the API's router, with its dependencies (called once by api at its end).
-
-    Straight, not through include_router: an included router keeps its routes' own paths (FastAPI 0.165), and the
-    rights check and the known parameters go by the route's whole path (/api/v1/music/summary).
-    """
-    @api.router.get("/music/summary", name="music_summary")
-    def _summary(query: api_query.Query = Depends(api.request_query)) -> dict[str, Any]:
-        return summary(query)
-
-    @api.router.get("/music/top", name="music_top")
-    def _top(query: api_query.Query = Depends(api.request_query)) -> dict[str, Any]:
-        return top(query)
-
-    @api.router.get("/music/history", name="music_history")
-    def _history(token: dict[str, Any] = Depends(api.may_open_path),
-                 query: api_query.Query = Depends(api.request_query)) -> dict[str, Any]:
-        data = history(token, query)
-        data["count"] = len(data["listens"])
-        return data
+    listens = api_query.apply([_listen(row) for row in api._for_owner(token, rows)], *query.for_list("listens"), limit)
+    return {"days": days, "count": len(listens), "listens": listens}

@@ -203,11 +203,6 @@ def template_keys(text: str, call: str = "_") -> list[str]:
             and c.type == "string" and d.type in ("rparen", "comma")]
 
 
-def without_comments(text: str) -> str:
-    # A commented-out `{# _("an old sentence") #}` is no use.
-    return re.sub(r"\{#.*?#\}", "", text, flags=re.S)
-
-
 print()
 print("--- no extra entry ---")
 # Every key of the template is a literal somewhere in the code - exactly, not as a
@@ -454,7 +449,7 @@ try:
     message = "Cleared out %s playbacks older than %s days"
     check(message in i18n.LOG_EN and i18n.translate_log(message, "trial") == message,
           "the log falls back to English too")
-    check(i18n.translate_log(message, "cs") == "Odklizeno %s prehravani starsich nez %s dni",
+    check(i18n.translate_log(message, "cs") == "Odklizeno %s přehrávání starších než %s dní",
           "and the Czech log keeps its sentences")
 finally:
     i18n.TRANSLATIONS.pop("trial", None)

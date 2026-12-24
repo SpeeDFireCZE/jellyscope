@@ -68,18 +68,16 @@ WITH_EXAMPLES = {Path(__file__).name, "test_scanner_package.py", "test_importers
 # Which top-level name lives in which submodule. A new name of the package adds itself here.
 SUBMODULES: dict[str, list[str]] = {
     "item_types": ["MANAGED_TYPES", "WRAPPER_TYPES", "NOT_YET_CLASSIFIED", "WRITTEN_TYPES", "is_wrapper"],
-    "series_genres": ["BATCH", "_genres", "library_series_genres", "_stored_genres", "fill_series_genres"],
+    "from_series": ["BATCH", "Series", "_genres", "_facts", "library_series", "_stored_genres", "fill_from_series"],
     "task_state": ["_scan_lock", "is_scan_running", "task_lock", "_stop_requested", "request_stop",
-                   "stop_requested", "_progress", "progress", "_start_progress", "_add_progress", "_clear_progress",
+                   "stop_requested", "stopped_late", "_progress", "progress", "_start_progress", "_add_progress", "_clear_progress",
                    "_clear_stop", "start_task_log", "versions", "library_version", "tasks_version",
-                   "finish_task_log", "RECORDS_PER_KIND", "_thin_records", "close_interrupted_task_logs", "last_scan"],
-    "free_space": ["CAPACITY_KEY", "JF_FREE_KEY", "JF_TOTAL_KEY", "SOURCE_KEY", "_number", "space_from_jellyfin",
-                   "remember_space_from_jellyfin", "_free_from_capacity", "_library_free_space", "write_snapshot"],
-    "merging": ["_old_to_merge", "_merge_by_tmdb", "duplicates_of_new", "_by_tmdb", "_by_name", "_select",
-                "move_history", "_equal_or_empty", "archive"],
+                   "finish_task_log", "RECORDS_PER_KIND", "_thin_records", "INTERRUPTED",
+                   "close_interrupted_task_logs", "finish_restored_backup", "last_scan", "Outcome", "run_recorded", "run_alone", "failure_since"],
+    "free_space": ["CAPACITY_KEY", "SOURCE_KEY", "_free_from_capacity", "_library_free_space", "_note_source", "write_snapshot"],
     "copies": ["_order", "_expected", "recount_copies", "recount_copies_after_sync"],
     "disks": ["FOLDERS_KEY", "FOLDERS_TIME_KEY", "DISK_CAPACITY_KEY", "DISK_NAMES_KEY", "SAME_KEY", "DIFFERENT_KEY",
-              "VIRTUAL_KEY", "SINGLE_DISK", "CONVERTED_KEY", "TOLERANCE", "MAX_AGE_DAYS", "LOCK", "_json", "_int", "_space",
+              "VIRTUAL_KEY", "SINGLE_DISK", "CONVERTED_KEY", "TOLERANCE", "MAX_AGE_DAYS", "LOCK", "_int", "_space",
               "FINGERPRINT_WORDS", "_old", "_fingerprint", "normalize_path", "is_inside", "folders_from_jellyfin", "remember_folders", "stale_since",
               "_same_groups", "physical_disks", "suspicions", "disk_paths", "virtual_disks", "_ancestors",
               "_assigner", "file_assignment", "files_by_disk", "_kinds_remembered", "_kinds_by_disk",
@@ -90,18 +88,17 @@ SUBMODULES: dict[str, list[str]] = {
                       "delete_virtual", "decide_same", "undo_decision"],
     "writing": ["write_versions", "_write_batch", "_write_items", "_ID_COLUMN", "_SERIES_COLUMN",
                 "_SERIES_IMAGE_TAG_COLUMN", "_IMAGE_TAG_COLUMN", "_items_with_new_image", "_forget_images",
-                "save_streams", "_unconfirmed_libraries", "_library_names", "_mark_missing", "_archive_pairs", "merge_archive_into_live", "archive_overview",
+                "save_streams", "_write_streams", "_unconfirmed_libraries", "_library_names", "archive", "_mark_missing", "_WATCHED", "_archive_pairs", "merge_archive_into_live", "not_seen", "settle_the_gone", "archive_overview",
                 "clean_up_phantoms"],
-    "sync": ["sync_library", "_sync_users", "EMPTY_ANSWER_COUNTS_AFTER", "_only_libraries", "_sync_libraries", "tmdb_id_of",
-             "item_identity", "_item_row", "_already_known", "_live_among_old",
-             "_save_new_items", "_sync_items_of_library"],
-    "refresh": ["RECENT_OVERLAP_MINUTES", "REVIEW_CAP", "_last_added", "refresh_item", "refresh_series",
-                "_recent_message", "sync_recent", "_review_recent", "_successors_by_path",
-                "straighten_after_new"],
-    "stream_languages": ["fill_languages_from_jellyfin", "_fill_item_languages",
+    "sync": ["sync_library", "_sync_users", "_store_users", "EMPTY_ANSWER_COUNTS_AFTER", "_only_libraries", "_sync_libraries", "_store_libraries", "tmdb_id_of",
+             "title_row", "_item_row", "_already_known", "_store", "_save_new_items", "_sync_items_of_library"],
+    "refresh": ["RECENT_OVERLAP_MINUTES", "REVIEW_CAP", "_last_added", "_last_read", "_with_old_dates", "refresh_item", "refresh_series",
+                "_read_again", "_recent_message", "sync_recent", "_replaced_and_gone", "_review_recent", "_successors_by_path",
+                "older_alike", "straighten_after_new"],
+    "stream_languages": ["in_batches", "in_scope", "fill_languages_from_jellyfin", "_fill_item_languages",
                          "candidates_for_language_from_name", "fill_languages_from_name", "_fill_item_from_name",
                          "_split_by_name", "_pair_streams", "_recount_item_languages"],
-    "tech_scan": ["_path_mappings", "_analysis_query", "_analyse_files", "_additions_after_analysis", "_additions_text",
+    "tech_scan": ["_analysis_query", "_analyse_files", "_additions_after_analysis", "_additions_text",
                   "run_tech_scan", "_missing_language", "candidates_for_range_from_jellyfin",
                   "fill_range_from_jellyfin", "_save_probe_result", "_save_tech", "_save_tech_error"],
 }
@@ -109,7 +106,7 @@ FILES = list(SUBMODULES)
 # State that is rewritten (a bool): the door would hold only a copy from the time of the import.
 NOT_IN_DOOR = {"_stop_requested"}
 # The leaves of the graph: these submodules reach nothing else in the package.
-LEAVES = {"item_types", "task_state", "free_space", "merging", "stream_languages", "copies", "series_genres"}
+LEAVES = {"item_types", "task_state", "free_space", "stream_languages", "copies", "from_series"}
 
 
 def defined(tree: ast.Module) -> set[str]:

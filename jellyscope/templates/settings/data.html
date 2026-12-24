@@ -1,11 +1,4 @@
-{# A Settings section: where technical data come from and how often to ask
-
-   Included from `settings.html` through `{% include %}`, so it has the same
-   context - variables are not passed, they are simply available.
-
-   Macros are imported here, not in the parent: relying on a
-   `{% from %}` leaking in from somewhere means a dependency that is not
-   visible and works only by chance. #}
+{# A Settings section: where technical data come from and how often to ask #}
 
 {# ================================================================== #}
 {# The form wraps all cards of the section - they are saved with one
@@ -137,7 +130,7 @@
         </div>
         <p class="hint">
             {{ _("The number you enter overrides everything else. Free space is worked out from it as capacity minus the size of the library, so it assumes nothing else lives on that storage. Leave 0 and it is worked out automatically.") }}
-            {% if space_source %}
+            {% if source_label %}
                 <br><span class="badge {{ 'good' if space_source != 'manual' else 'info' }}">
                     <span class="dot"></span>{{ source_label }}</span>
             {% else %}

@@ -15,10 +15,10 @@ itself uses stays in its submodule (both ways guarded by tests/test_scanner_pack
 
 * `item_types` - the kinds of items Jellyscope keeps (a movie, an episode) and the wrappers that have no file.
 * `task_state` - running tasks: the lock, stopping, progress and the record of a task (scan_log).
-* `free_space` - free space on the disk (from Jellyfin or from the capacity) and the library's daily snapshot.
-* `merging` - merging by TMDB, duplicates of new items, moving history, the archive.
+* `free_space` - free space on the disk (from the capacity or the disk under the app) and the library's daily snapshot.
 * `stream_languages` - filling in the languages of streams from Jellyfin and from file names.
 * `copies` - copies of the same movie in one library: which item stands for the record.
+* `from_series` - what an episode takes from its series: the genres and the TMDB id.
 * `disks` - the library's disks: device ids, virtual disks, files by disk.
 * `disk_settings` - what the admin changes in the Disks card.
 * `disk_snapshots` - the daily disk snapshot and the library's one free-space number.
@@ -45,11 +45,13 @@ from .item_types import (
 # that never changes. It is asked through stop_requested().
 from .task_state import (
     RECORDS_PER_KIND,
+    Outcome,
     _add_progress,
     _clear_progress,
-    _clear_stop,
     _start_progress,
     close_interrupted_task_logs,
+    failure_since,
+    finish_restored_backup,
     finish_task_log,
     is_scan_running,
     last_scan,
@@ -57,25 +59,19 @@ from .task_state import (
     versions,
     progress,
     request_stop,
+    run_alone,
+    run_recorded,
     start_task_log,
     stop_requested,
+    stopped_late,
     tasks_version,
     task_lock,
 )
 from .free_space import (
-    JF_TOTAL_KEY,
-    JF_FREE_KEY,
     CAPACITY_KEY,
     SOURCE_KEY,
     _library_free_space,
-    space_from_jellyfin,
-    remember_space_from_jellyfin,
     write_snapshot,
-)
-from .merging import (
-    _merge_by_tmdb,
-    archive,
-    duplicates_of_new,
 )
 from .stream_languages import (
     _fill_item_languages,
@@ -84,6 +80,7 @@ from .stream_languages import (
     candidates_for_language_from_name,
 )
 from .copies import recount_copies, recount_copies_after_sync
+from .from_series import fill_from_series
 from .disks import (
     DISK_CAPACITY_KEY,
     CONVERTED_KEY,
@@ -116,6 +113,7 @@ from .writing import (
     _mark_missing,
     _write_batch,
     _write_items,
+    archive,
     save_streams,
     merge_archive_into_live,
     archive_overview,
@@ -137,13 +135,14 @@ from .sync import (
     _sync_libraries,
     _sync_users,
     _save_new_items,
-    item_identity,
     sync_library,
+    title_row,
     tmdb_id_of,
 )
 from .refresh import (
     _last_added,
     _recent_message,
+    older_alike,
     refresh_item,
     refresh_series,
     straighten_after_new,
@@ -157,23 +156,20 @@ __all__ = [
     "DISK_CAPACITY_KEY",
     "FOLDERS_KEY",
     "FOLDERS_TIME_KEY",
-    "JF_FREE_KEY",
-    "JF_TOTAL_KEY",
     "JellyfinClient",
     "MANAGED_TYPES",
+    "Outcome",
     "RECORDS_PER_KIND",
     "SAME_KEY",
     "SOURCE_KEY",
     "VIRTUAL_KEY",
     "_add_progress",
     "_clear_progress",
-    "_clear_stop",
     "_fill_item_languages",
     "_item_row",
     "_last_added",
     "_library_free_space",
     "_mark_missing",
-    "_merge_by_tmdb",
     "_missing_language",
     "_recent_message",
     "_save_new_items",
@@ -197,19 +193,21 @@ __all__ = [
     "decide_same",
     "delete_virtual",
     "disk_state",
-    "duplicates_of_new",
+    "older_alike",
     "edit_virtual",
+    "failure_since",
     "file_assignment",
     "files_by_disk",
+    "fill_from_series",
     "fill_languages_from_jellyfin",
     "fill_languages_from_name",
     "fill_range_from_jellyfin",
+    "finish_restored_backup",
     "finish_task_log",
     "free_space_now",
     "is_inside",
     "is_scan_running",
     "is_wrapper",
-    "item_identity",
     "last_scan",
     "library_version",
     "merge_archive_into_live",
@@ -221,20 +219,22 @@ __all__ = [
     "refresh_item",
     "refresh_series",
     "remember_folders",
-    "remember_space_from_jellyfin",
     "request_stop",
+    "run_alone",
+    "run_recorded",
     "run_tech_scan",
     "save_streams",
     "set_capacity",
     "set_disk_name",
-    "space_from_jellyfin",
     "start_task_log",
     "stop_requested",
+    "stopped_late",
     "straighten_after_new",
     "sync_library",
     "sync_recent",
     "task_lock",
     "tasks_version",
+    "title_row",
     "tmdb_id_of",
     "undo_decision",
     "versions",

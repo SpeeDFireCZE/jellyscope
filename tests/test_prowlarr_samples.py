@@ -81,7 +81,8 @@ AN_HOUR_AGO = (datetime.now(UTC) - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:
 # The recorded block expired long ago - for the test it lasts another hour.
 BLOCKED = {**RECORDED_BLOCK, "disabledTill": IN_AN_HOUR}
 OTHER = next(i["id"] for i in INDEXERS if i["id"] != BLOCKED["indexerId"])
-# A block that expired already (by Jellyscope's clock) and a block of an indexer that is not in the list.
+# A block that ended by Jellyscope's clock - Prowlarr lists only blocks that run by its own, so it runs - and a block of an
+# indexer that is not in the list.
 EXPIRED = {**RECORDED_BLOCK, "indexerId": OTHER, "disabledTill": AN_HOUR_AGO}
 UNKNOWN = {**RECORDED_BLOCK, "indexerId": 77, "disabledTill": IN_AN_HOUR}
 
@@ -174,10 +175,11 @@ overrides["indexerstatus"] = [BLOCKED, EXPIRED, UNKNOWN]
 sync_task()
 latest = runs()[-1]
 check(len(runs()) == 2 and [s for s in samples() if s[0] == latest] == [
-        (latest, 0, None, None, None),
-        (latest, BLOCKED["indexerId"], utc(BLOCKED["initialFailure"]), utc(IN_AN_HOUR), utc(BLOCKED["mostRecentFailure"]))],
-      f"an indexer left out: since when it fails, until when it is left out, its most recent failure; an expired block and an "
-      f"indexer missing from the list are not rows ({samples()})")
+        (latest, 0, None, None, None)] + [
+        (latest, b["indexerId"], utc(b["initialFailure"]), utc(b["disabledTill"]), utc(b["mostRecentFailure"]))
+        for b in sorted((BLOCKED, EXPIRED), key=lambda b: b["indexerId"])],
+      f"an indexer left out: since when it fails, until when it is left out, its most recent failure - whatever our clock says "
+      f"of the block's end; an indexer missing from the list is not a row ({samples()})")
 shift_samples(1)
 sync_task()
 check(len(runs()) == 3, f"the task samples on every run, without the page's ten-minute limit ({runs()})")
@@ -374,36 +376,31 @@ db.forget_settings()
 check(prowlarr.sample_interval() == timedelta(hours=2), "every N again: its two hours")
 
 print()
-print("--- a samples table from before its last columns gets them at the start ---")
-# Shown on SQLite, where the old shape can be made as a file; the migration itself runs on both databases.
-if db.database_config().kind == "sqlite":
-    # The table grew while the feature was being built (enabled_ids, interval_seconds, then measured_until). A database
-    # that ran an earlier build has the table without them, `CREATE TABLE IF NOT EXISTS` skips it, and the card failed
-    # with "no such column" while the measuring loop wrote a warning every round. The start adds what is missing.
-    old_shape = str(Path(_tmp) / "old-samples.db")
-    with contextlib.closing(sqlite3.connect(old_shape)) as raw:
-        raw.execute("CREATE TABLE prowlarr_sample (sampled_at TEXT NOT NULL, indexer_id INTEGER NOT NULL, failing_since TEXT,"
-                    " skipped_until TEXT, last_failure TEXT, PRIMARY KEY (sampled_at, indexer_id))")
-        raw.execute("INSERT INTO prowlarr_sample (sampled_at, indexer_id) VALUES ('2026-11-25 10:00:00', 0)")
-        raw.commit()
-    from jellyscope import config as _config  # noqa: E402 - the path of the database is kept there too
+print("--- storing a sample asks for no second connection ---")
+# It read how often samples come while it held the connection. With the pool's ceiling at 1 (Settings allows it) nobody
+# has a second one to lend: ten seconds of waiting and no sample (the audit of 22 Dec 2026, A3-25).
+depth, nested = [0], [0]
+real_connect = db.connect
 
-    previous_path = os.environ["DATABASE_PATH"]
-    os.environ["DATABASE_PATH"] = old_shape
-    _config.load_config(reload=True)
-    db.database_config(reload=True)
-    db.init_db()
-    with db.connect() as conn:
-        columns = set(conn.table_columns("prowlarr_sample"))
-        kept = conn.execute("SELECT COUNT(*) FROM prowlarr_sample").fetchone()[0]
-    check({"enabled_ids", "interval_seconds", "measured_until"} <= columns and kept == 1 and db.database_config().path == old_shape,
-          f"the missing columns are added and the stored sample stays ({sorted(columns)}, {kept} row)")
-    os.environ["DATABASE_PATH"] = previous_path
-    _config.load_config(reload=True)
-    db.database_config(reload=True)
-    db.forget_settings()
-else:
-    print("(skipped on PostgreSQL: the old table is made as an SQLite file)")
+
+@contextlib.contextmanager
+def watched_connect(*args: Any, **kwargs: Any) -> Iterator[Any]:
+    nested[0] += depth[0] > 0
+    with real_connect(*args, **kwargs) as conn:
+        depth[0] += 1
+        try:
+            yield conn
+        finally:
+            depth[0] -= 1
+
+
+db.connect = watched_connect
+try:
+    db.forget_settings()                      # nothing in memory: a read of the settings asks the database
+    stored = prowlarr.samples.store_sample("2027-01-01 10:00:00", [], [1, 2], None)
+finally:
+    db.connect = real_connect
+check(stored and nested == [0], f"stored with one connection ({stored}, {nested[0]} nested)")
 
 print()
 print(f"DONE - failures: {failures}")

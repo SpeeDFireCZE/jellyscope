@@ -428,8 +428,8 @@ check(bool(again) and not re.search(r"git_ (pull|merge|fetch)", again.group(1))
 # Python is checked BEFORE the download, with the minimum of what is coming. After
 # the download new templates would already run over old code - and the message "nothing
 # changed" would not be true.
-check('git_ show "$UPSTREAM:deploy/python-minimum"' in step2
-      and step2.find('git_ show "$UPSTREAM:deploy/python-minimum"') < step2.find("git_ merge --ff-only"),
+check('git_ show "$TARGET:deploy/python-minimum"' in step2
+      and step2.find('git_ show "$TARGET:deploy/python-minimum"') < step2.find("git_ merge --ff-only"),
       "update.sh checks Python before the download, with the new version's minimum")
 check("Python 3.11 or newer" in (PROJECT / "requirements.txt").read_text(encoding="utf-8"),
       "and requirements.txt says the same")
@@ -733,19 +733,17 @@ print("--- versioning the static files ---")
 # style and a change of the look would be invisible for days. Exactly this is what I
 # once fell for while debugging the sign-in page.
 templates_dir = PROJECT / "jellyscope" / "templates"
-# Signing in, the first start and the error page have their head from the shared
-# macro `head()` - it is enough for that one to carry the version. base.html keeps its own
-# <head>, because it needs {% block title %}.
-for name in ("base.html", "_macros.html"):
-    text = (templates_dir / name).read_text(encoding="utf-8")
-    check("style.css?v={{ asset_version }}" in text,
-          f"{name}: the style has the version in its address")
+# What every page loads stands once, in the macro `head_files()` - it is enough for that one to carry the version.
+# base.html calls it in its own <head>, because it needs {% block title %}; the others have theirs from `head()`.
+check("style.css?v={{ asset_version }}" in (templates_dir / "_macros.html").read_text(encoding="utf-8"),
+      "_macros.html: the style has the version in its address")
+check("{{ head_files() }}" in (templates_dir / "base.html").read_text(encoding="utf-8"), "base.html: takes the shared head")
 
 for name in ("base.html", "login.html", "setup.html", "error.html", "_macros.html"):
     text = (templates_dir / name).read_text(encoding="utf-8")
     check("/static/logo.svg\"" not in text,
           f"{name}: no link to the logo without a version")
-    check("style.css" not in text or "style.css?v={{ asset_version }}" in text,
+    check("/static/style.css" not in text or "/static/style.css?v={{ asset_version }}" in text,
           f"{name}: no link to the style without a version")
 
 web = "\n".join(p.read_text(encoding="utf-8")
@@ -805,11 +803,7 @@ dockerfile = (PROJECT / "Dockerfile").read_text(encoding="utf-8")
 
 check('ENTRYPOINT ["/bin/sh", "/app/deploy/docker-entrypoint.sh"]' in dockerfile,
       "the image runs it (and through sh, so the executable flag does not matter)")
-check("deploy/" not in (PROJECT / ".dockerignore").read_text(encoding="utf-8"),
-      "and does not leave it out of the image")
-# pip caches into the app folder when supervisord gives the app that folder as HOME (the security review of 1.10.1).
-check(".cache/" in (PROJECT / ".dockerignore").read_text(encoding="utf-8").splitlines(),
-      "the image leaves out pip's .cache/ of an installation it is built from")
+# What goes into the image, the entrypoint among it: tests/test_image_content.py.
 check("command -v setpriv" in dockerfile,
       "the build checks that the tool for dropping the rights is in the image")
 

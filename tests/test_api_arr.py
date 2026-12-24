@@ -49,7 +49,7 @@ def check(condition: bool, label: str, detail: str = "") -> None:
 
 refuse_network()
 db.init_db()
-demodata.prepare(quiet=True)
+demodata.prepare()
 client = TestClient(web.app)
 LIVES = {key: importlib.import_module(f"jellyscope.arr.{key}.live") for key in registry.APPS}
 
@@ -101,14 +101,15 @@ status, data = ask(everything, "/api/v1/arr/nothing/queue")
 check(status == 404 and data.get("error") == "not_found", "an unknown app is a 404")
 
 print("--- /api/v1/arr/{app}/stats and /api/v1/arr/prowlarr/indexers ---")
-DOWNLOADS = {"days", "grabbed", "imported", "upgrades", "failed", "release_to_download_median_seconds",
+DOWNLOADS = {"days", "grabbed", "downloads", "imported", "upgrades", "failed", "release_to_download_median_seconds",
              "release_to_download_p90_seconds", "grab_to_import_median_seconds", "missing", "cutoff_unmet", "indexers"}
 for key in ("sonarr", "radarr", "lidarr", "readarr"):
     status, data = ask(everything, f"/api/v1/arr/{key}/stats?days=30")
     check(status == 200 and set(data) == DOWNLOADS and data["imported"] > 0 and data["grabbed"] >= data["imported"]
+          and data["grabbed"] >= data["downloads"] == sum(i["grabbed"] for i in data["indexers"]) >= data["failed"]
           and isinstance(data["release_to_download_median_seconds"], int) and data["release_to_download_median_seconds"] > 0
           and isinstance(data["missing"], int) and all(
-              set(i) == {"name", "grabbed", "imported", "failed", "success_share"} and 0 <= i["success_share"] <= 1
+              set(i) == {"name", "grabbed", "imported", "failed", "success_share"} and (i["success_share"] is None or 0 <= i["success_share"] <= 1)
               for i in data["indexers"]) and data["indexers"],
           f"{key}: downloads, speed, missing and the indexers' reliability", f"({status} {data})")
 kometa = next((i for i in ask(everything, "/api/v1/arr/sonarr/stats?days=30")[1]["indexers"] if i["name"] == "Kometa"), {})

@@ -19,10 +19,12 @@ The first says how you speak. The second, what your library lacks.
 from __future__ import annotations
 
 import math
+from collections import Counter
 from typing import Any
 
-from . import charts, db, formatting, languages, stats
+from . import charts, db, formatting, i18n, languages, stats
 from .i18n import translate as _t
+from .stats import _bounds
 
 # A shorter playback does not count in the language statistics.
 #
@@ -79,7 +81,7 @@ WITH_KNOWN_LANGUAGE_P = (
 )
 
 
-def imported_plays(days: int | None = None) -> int:
+def imported_plays(days: int) -> int:
     """How many plays from the import really did not enter the numbers.
 
     Not all imported records are counted, only those **without a language**.
@@ -92,18 +94,9 @@ def imported_plays(days: int | None = None) -> int:
     It is returned so the page can say honestly what did not enter the
     numbers. Hidden data the reader does not know about are worse than none.
     """
-    without_language = ("AND session_key LIKE 'import:%'"
-                        "  AND (audio_language IS NULL OR audio_language = '')")
-    if days is None:
-        return int(db.query_value(
-            f"SELECT COUNT(*) FROM playback"
-            f" WHERE watched_seconds >= ? {without_language}{stats.watching_only()}",
-            (MIN_PLAY_SECONDS,),
-        ))
     return int(db.query_value(
-        f"SELECT COUNT(*) FROM playback"
-        f" WHERE started_at >= ? AND started_at < ? AND watched_seconds >= ?"
-        f"   {without_language}{stats.watching_only()}",
+        f"SELECT COUNT(*) FROM playback WHERE started_at >= ? AND started_at < ? AND watched_seconds >= ?"
+        f" AND session_key LIKE 'import:%' AND (audio_language IS NULL OR audio_language = ''){stats.watching_only()}",
         (*_bounds(days), MIN_PLAY_SECONDS),
     ))
 
@@ -128,14 +121,6 @@ def short_plays(days: int) -> int:
         """,
         (*_bounds(days), MIN_PLAY_SECONDS),
     ))
-
-
-def _bounds(period: Any) -> tuple[str, str]:
-    """The bounds of the chosen period - (start, end). stats computes them, so it is in
-    one place; the language statistics ask for the same days as the rest."""
-    from .stats import _bounds as shared
-
-    return shared(period)
 
 
 # ---------------------------------------------------------------------------
@@ -168,7 +153,7 @@ def colour_map() -> dict[str, int]:
           {WITH_KNOWN_LANGUAGE}
           {stats.watching_only()}
         GROUP BY code
-        ORDER BY total DESC
+        ORDER BY total DESC, code
         """,
         (MIN_PLAY_SECONDS,),
     )
@@ -178,16 +163,7 @@ def colour_map() -> dict[str, int]:
     # Languages that are in the library but nobody listened to yet would stay
     # without a colour otherwise. We add them after the watched ones.
     if len(colours) < charts.SERIES_SLOTS:
-        extra = db.query_all(
-            "SELECT audio_languages FROM items"
-            " WHERE is_missing = 0 AND audio_languages IS NOT NULL AND audio_languages != ''"
-        )
-        counter: dict[str, int] = {}
-        for row in extra:
-            for code in languages.unpack(row["audio_languages"]):
-                counter[code] = counter.get(code, 0) + 1
-
-        for code, _count in sorted(counter.items(), key=lambda pair: -pair[1]):
+        for code, _ in _titles_by_language()[0]:
             if len(colours) >= charts.SERIES_SLOTS:
                 break
             colours.setdefault(code, len(colours) + 1)
@@ -227,7 +203,7 @@ def watched_languages(days: int, colours: dict[str, int]) -> dict[str, Any]:
           {WITH_KNOWN_LANGUAGE}
           {stats.watching_only()}
         GROUP BY code
-        ORDER BY hours DESC
+        ORDER BY hours DESC, code
         """,
         (*_bounds(days), MIN_PLAY_SECONDS),
     )
@@ -361,7 +337,7 @@ def subtitle_usage(days: int) -> dict[str, Any]:
           {WITHOUT_IMPORTS}
           {stats.watching_only()}
         GROUP BY code
-        ORDER BY hours DESC
+        ORDER BY hours DESC, code
         """,
         (*_bounds(days), MIN_PLAY_SECONDS),
     )
@@ -393,8 +369,8 @@ def dubbed_vs_original(days: int, code: str | None = None) -> list[dict[str, Any
         JOIN items i ON i.id = p.item_id
         WHERE p.started_at >= ? AND p.started_at < ?
           AND p.watched_seconds >= ?
-          AND p.audio_language IS NOT NULL
-          AND i.audio_languages IS NOT NULL AND i.audio_languages != ''
+          AND p.audio_language <> 'und'                 -- nobody knows what was played: not "another language"
+          AND i.audio_languages NOT IN ('', 'und')      -- nor what was on offer
           {WITH_KNOWN_LANGUAGE_P}
           {stats.watching_only("p.")}
         GROUP BY chosen, available
@@ -429,10 +405,12 @@ def dubbed_vs_original(days: int, code: str | None = None) -> list[dict[str, Any
     # They are made of translatable pieces, not as a whole sentence: a whole
     # sentence holds the language's name, so it would never be found in the
     # dictionary of translations - and the label stayed Czech even in the English interface.
+    # Inside a sentence English and German keep the capital letter of a language's name, Czech and Spanish do not.
+    inside = name if i18n.current_language() in ("en", "de") else name.lower()
     labels = [
         ("with_choice", f"{name} – {_t('even though another language was available')}", 1),
         ("only", f"{name} – {_t('no other option')}", 3),
-        ("other", f"{_t('A language other than')} {name.lower()}", 2),
+        ("other", f"{_t('A language other than')} {inside}", 2),
     ]
     return [
         {
@@ -451,6 +429,22 @@ def dubbed_vs_original(days: int, code: str | None = None) -> list[dict[str, Any
 # What is available in the library
 # ---------------------------------------------------------------------------
 
+def _titles_by_language(library_id: str | None = None) -> tuple[list[tuple[str, int]], int]:
+    """How many titles have a track in each language, from the most frequent - and how many titles have any stored.
+
+    Added up from the lists the titles store ("cs,en"): a library has some hundred different ones, not one for every
+    title. Splitting them is done in Python, every database does it differently.
+    """
+    where, params = (" AND library_id = ?", (library_id,)) if library_id else ("", ())
+    rows = db.query_all("SELECT audio_languages AS packed, COUNT(*) AS titles FROM items"
+                        f" WHERE is_missing = 0 AND audio_languages <> ''{where} GROUP BY audio_languages", params)
+    counts: Counter[str] = Counter()
+    for row in rows:
+        for code in languages.unpack(row["packed"]):
+            counts[code] += row["titles"]
+    return sorted(counts.items(), key=lambda pair: (-pair[1], pair[0])), sum(row["titles"] for row in rows)
+
+
 def library_languages(colours: dict[str, int],
                       library_id: str | None = None) -> list[dict[str, Any]]:
     """How many titles contain which audio track.
@@ -459,43 +453,19 @@ def library_languages(colours: dict[str, int],
     belongs to both groups. So the percentages do not add up to a hundred and
     the UI has a note about it.
     """
-    where = ("WHERE is_missing = 0 AND audio_languages IS NOT NULL"
-             " AND audio_languages != ''")
-    params: list[Any] = []
-    if library_id:
-        where += " AND library_id = ?"
-        params.append(library_id)
-
-    rows = db.query_all(f"SELECT audio_languages FROM items {where}", tuple(params))
-
-    counter: dict[str, int] = {}
-    for row in rows:
-        for code in languages.unpack(row["audio_languages"]):
-            counter[code] = counter.get(code, 0) + 1
-
-    total = len(rows)
-    result = [
-        {
-            "code": code,
-            "label": languages.display(code),
-            "item_count": count,
-            "percent": (count / total * 100) if total else 0.0,
-            "slot": colours.get(code),
-        }
-        for code, count in counter.items()
-    ]
-    result.sort(key=lambda entry: -entry["item_count"])
-    return result
+    counts, total = _titles_by_language(library_id)
+    return [{"code": code, "label": languages.display(code), "item_count": count, "percent": count / total * 100,
+             "slot": colours.get(code)} for code, count in counts]
 
 
-def _combination_rows() -> list[dict[str, Any]]:
-    """Track combinations as they are in the library - from the most frequent.
+def all_combinations() -> list[dict[str, Any]]:
+    """The full list of track combinations, from the most frequent - the window behind the row "Other".
 
-    One query for the card and for the window with all combinations. Two copies
-    of the same SELECT would drift apart sooner or later and the window would
-    then show other numbers than the card it was opened from.
+    The card shows the four most frequent and sums up the rest, because nobody
+    reads a long list. But whoever wants to know what hides in that "Other"
+    is to have somewhere to click - otherwise it is a dead row.
     """
-    return db.query_all(
+    rows = db.query_all(
         """
         SELECT audio_languages              AS packed,
                COUNT(*)                     AS item_count,
@@ -506,28 +476,14 @@ def _combination_rows() -> list[dict[str, Any]]:
           AND audio_languages != ''
           AND audio_languages != 'und'      -- titles without a determined language do not belong here
         GROUP BY audio_languages
-        ORDER BY item_count DESC
+        ORDER BY item_count DESC, audio_languages
         """
     )
-
-
-def all_combinations() -> list[dict[str, Any]]:
-    """The full list of combinations - the base for the window behind the row "Other".
-
-    The card shows the four most frequent and sums up the rest, because nobody
-    reads a long list. But whoever wants to know what hides in that "Other"
-    is to have somewhere to click - otherwise it is a dead row.
-
-    The percentages are computed from the same whole as on the card, so that
-    "56 %" means the same in both places.
-    """
-    rows = _combination_rows()
-    total = sum(int(row["item_count"] or 0) for row in rows)
+    total = sum(row["item_count"] for row in rows)
     for row in rows:
-        row["label"] = languages.combination_label(row["packed"])
-        row["value"] = row["item_count"]
-        row["percent"] = (int(row["item_count"] or 0) / total * 100) \
-            if total else 0.0
+        # The whole list, not "others": the window is opened to see what hides behind it.
+        row["label"] = languages.combination_label(row["packed"], max_codes=99)
+        row["percent"] = row["item_count"] / total * 100
     return rows
 
 
@@ -546,31 +502,11 @@ def language_combinations(limit: int = 4) -> list[dict[str, Any]]:
     missing. We return their count apart, so it is honestly visible how many
     there are.
     """
-    rows = _combination_rows()
-
-    top = rows[:limit]
-    rest = rows[limit:]
-
-    for row in top:
-        row["label"] = languages.combination_label(row["packed"])
-        row["value"] = row["item_count"]
-
+    rows = all_combinations()
+    top, rest = [{**row, "label": languages.combination_label(row["packed"])} for row in rows[:limit]], rows[limit:]
     if rest:
-        top.append({
-            "packed": None,
-            "label": _t("Other"),
-            "item_count": sum(row["item_count"] for row in rest),
-            "size_bytes": sum(row["size_bytes"] or 0 for row in rest),
-            "value": sum(row["item_count"] for row in rest),
-            "combinations": len(rest),
-        })
-
-    # We compute the percentages from ALL combinations, not only the listed ones -
-    # otherwise "56 %" would mean "of what you see right now", which is another number.
-    total = sum(int(row["item_count"] or 0) for row in top)
-    for row in top:
-        row["percent"] = (int(row["item_count"] or 0) / total * 100) if total else 0.0
-
+        top.append({"packed": None, "label": _t("Other"), "combinations": len(rest),
+                    **{key: sum(row[key] for row in rest) for key in ("item_count", "size_bytes", "percent")}})
     return top
 
 
@@ -597,7 +533,7 @@ def undefined_language_files(limit: int, offset: int,
      LEFT JOIN libraries l ON l.id = i.library_id
          WHERE {' AND '.join(where)}
       ORDER BY l.name, COALESCE(i.series_name, i.name),
-               i.parent_index_number, i.index_number, i.name
+               i.parent_index_number, i.index_number, i.name, i.id
          LIMIT ? OFFSET ?
         """,
         tuple(params),
@@ -626,9 +562,9 @@ def _without_language_filter(search: str | None) -> tuple[list[str], list[Any]]:
              "OR i.audio_languages = 'und')"]
     params: list[Any] = []
     if search:
-        where.append(f"(i.name LIKE ? {db.LIKE_ESCAPE} OR i.series_name LIKE ? {db.LIKE_ESCAPE}"
-                     f" OR i.path LIKE ? {db.LIKE_ESCAPE})")
-        params.extend([db.like_contains(search)] * 3)
+        condition, values = db.contains(search, "i.name", "i.series_name", "i.path")
+        where.append(condition)
+        params.extend(values)
     return where, params
 
 
@@ -648,7 +584,6 @@ def undefined_language_items() -> int:
 
 
 PREFERRED_SETTING = "preferred_language"
-PREFERRED_DEFAULT = "cs"
 
 
 def preferred_language() -> str:
@@ -662,17 +597,17 @@ def preferred_language() -> str:
     The stored code is checked against the list of languages that really are in
     the library. Were a set language left that vanished from the library
     meanwhile, the page would show only zeros and there would be no telling why.
-    """
-    stored = languages.normalize(db.get_setting(PREFERRED_SETTING, "") or "")
-    in_library = [row["code"] for row in library_language_options()]
 
-    if stored and stored != languages.UNKNOWN and stored in in_library:
-        return stored
-    if PREFERRED_DEFAULT in in_library:
-        return PREFERRED_DEFAULT
-    # An empty library or a language that is not in it: hold on to the stored
-    # choice, so the selection does not switch to something else by itself after a sync.
-    return stored or PREFERRED_DEFAULT
+    Until somebody chooses, it is the language the server speaks, when the library
+    has it, otherwise the one most titles have.
+    """
+    stored = languages.normalize(db.get_setting(PREFERRED_SETTING, ""))
+    server = languages.normalize(i18n.server_language())
+    in_library = [row["code"] for row in library_language_options()]
+    # An empty library: hold on to the stored choice, so the selection does not switch to something else by itself
+    # after a sync.
+    return next((code for code in (stored, server, *in_library) if code in in_library),
+                stored if stored != languages.UNKNOWN else server)
 
 
 def library_language_options() -> list[dict[str, Any]]:
@@ -685,29 +620,19 @@ def library_language_options() -> list[dict[str, Any]]:
     It is ordered by the number of titles: the most frequent language is at the
     top, where a person expects it.
     """
-    rows = db.query_all(
-        """
-        SELECT audio_languages FROM items
-        WHERE is_missing = 0
-          AND audio_languages IS NOT NULL AND audio_languages != ''
-        """
-    )
-
-    counts: dict[str, int] = {}
-    for row in rows:
-        # We do the breakdown in Python, not in SQL. Splitting a string into a list
-        # every database does differently and this is once per page load.
-        for code in languages.unpack(row["audio_languages"]):
-            if code and code != languages.UNKNOWN:
-                counts[code] = counts.get(code, 0) + 1
-
     # The key is on purpose not called "items". In the template `option.items`
     # would not reach the value, but the method `dict.items` - Jinja looks for an
     # attribute first and only then an item. The number would then print as a dash.
     return [
         {"code": code, "name": languages.display(code), "title_count": count}
-        for code, count in sorted(counts.items(), key=lambda pair: (-pair[1], pair[0]))
+        for code, count in _titles_by_language()[0] if code != languages.UNKNOWN
     ]
+
+
+# The title has no track in a language (one parameter, "%,cs,%") - and we know it: a track whose language nobody filled in
+# may be the very one, so such a title belongs among the files without a language, not among those that lack a track.
+_LACKS = ("({0}audio_languages <> '' AND (',' || {0}audio_languages || ',') NOT LIKE '%,und,%'"
+          " AND (',' || {0}audio_languages || ',') NOT LIKE ?)")
 
 
 def _series_without_stream(pattern: str) -> set[str]:
@@ -726,11 +651,10 @@ def _series_without_stream(pattern: str) -> set[str]:
     single (badly subtitled) episode would come out "whole without the track".
     """
     rows = db.query_all(
-        """
+        f"""
         SELECT series_id,
                COUNT(*) AS total,
-               SUM(CASE WHEN (',' || audio_languages || ',') NOT LIKE ?
-                        THEN 1 ELSE 0 END) AS missing_count
+               SUM(CASE WHEN {_LACKS.format("")} THEN 1 ELSE 0 END) AS missing_count
         FROM items
         WHERE is_missing = 0
           AND series_id IS NOT NULL
@@ -841,8 +765,7 @@ def missing_preferred(days: int, code: str, limit: int = 15) -> dict[str, Any]:
           AND p.watched_seconds >= ?
           AND i.is_missing = 0
           {stats.watching_only("p.")}
-          AND i.audio_languages IS NOT NULL AND i.audio_languages != ''
-          AND (',' || i.audio_languages || ',') NOT LIKE ?
+          AND {_LACKS.format("i.")}
         GROUP BY i.id, i.name, i.series_id, i.series_name,
                  i.parent_index_number, i.index_number,
                  i.audio_languages, i.subtitle_languages
@@ -853,15 +776,7 @@ def missing_preferred(days: int, code: str, limit: int = 15) -> dict[str, Any]:
     whole_series = _series_without_stream(pattern)
     rows = _merge_into_rows(files, whole_series, code, limit)
 
-    total = db.query_value(
-        """
-        SELECT COUNT(*) FROM items
-        WHERE is_missing = 0
-          AND audio_languages IS NOT NULL AND audio_languages != ''
-          AND (',' || audio_languages || ',') NOT LIKE ?
-        """,
-        (pattern,),
-    )
+    total = db.query_value(f"SELECT COUNT(*) FROM items WHERE is_missing = 0 AND {_LACKS.format('')}", (pattern,))
     return {"rows": rows, "total": total, "code": code,
             "name": languages.display(code)}
 
@@ -871,13 +786,13 @@ def coverage() -> dict[str, Any]:
 
     Without this number the whole page could be read wrongly: when only a
     quarter of the files have the language filled in, "60 % Czech" means
-    something wholly different than when all of them have it.
+    something wholly different than when all of them have it. "und" is no language: it says that
+    nobody filled it in.
     """
     items = db.query_one(
         """
         SELECT COUNT(*) AS total,
-               SUM(CASE WHEN audio_languages IS NOT NULL AND audio_languages != ''
-                        THEN 1 ELSE 0 END) AS with_languages
+               SUM(CASE WHEN audio_languages NOT IN ('', 'und') THEN 1 ELSE 0 END) AS with_languages
         FROM items WHERE is_missing = 0
         """
     ) or {}
@@ -885,7 +800,7 @@ def coverage() -> dict[str, Any]:
     plays = db.query_one(
         f"""
         SELECT COUNT(*) AS total,
-               SUM(CASE WHEN audio_language IS NOT NULL THEN 1 ELSE 0 END) AS with_language
+               SUM(CASE WHEN audio_language <> 'und' THEN 1 ELSE 0 END) AS with_language
         FROM playback WHERE watched_seconds >= ?
           {WITHOUT_IMPORTS}
           {stats.watching_only()}

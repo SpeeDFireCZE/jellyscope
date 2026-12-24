@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import AsyncIterator
 from typing import Any
 
 from .. import db, languages
@@ -13,12 +14,19 @@ from ..jellyfin import JellyfinClient, extract_streams
 log = logging.getLogger("jellyscope.scanner")
 
 
+async def in_batches(client: JellyfinClient, item_ids: list[str], size: int = 200) -> AsyncIterator[list[dict[str, Any]]]:
+    """The items by their ids, a batch at a time - each is dealt with before the next one comes. All of them at once
+    took half a gigabyte for 20 000 titles (the audit of 22 Dec 2026)."""
+    for start in range(0, len(item_ids), size):
+        yield await client.items_by_ids(item_ids[start:start + size])
+
+
 async def fill_languages_from_jellyfin(item_ids: list[str]) -> int:
     """For streams whose file does not state a language, we ask Jellyfin.
 
     ffprobe reads only what is in the file - and in many files no language is written at a stream. Jellyfin
     often knows it, though: it works it out from the file name, the folder or the metadata it keeps itself. The
-    result then looks like a bug of Jellyscope ("Neuvedeno" at a stream Jellyfin reports as Czech), although
+    result then looks like a bug of Jellyscope ("not stated" at a stream Jellyfin reports as Czech), although
     both tools are right - each just looks elsewhere.
 
     So we fill in **only the gaps**. What ffprobe read stays; the language from Jellyfin is put where it is
@@ -29,12 +37,10 @@ async def fill_languages_from_jellyfin(item_ids: list[str]) -> int:
     if not item_ids:
         return 0
 
-    async with JellyfinClient(*db.jellyfin_connection()) as client:
-        items = await client.items_by_ids(list(item_ids))
-
     filled = 0
-    for item in items:
-        filled += await asyncio.to_thread(_fill_item_languages, item)
+    async with JellyfinClient(*db.jellyfin_connection()) as client:
+        async for items in in_batches(client, item_ids):
+            filled += await asyncio.to_thread(lambda items=items: sum(_fill_item_languages(item) for item in items))
     if filled:
         log.info("language filled in from Jellyfin for %s tracks", filled)
     return filled
@@ -88,6 +94,19 @@ def _fill_item_languages(item: dict[str, Any]) -> int:
     return len(changes)
 
 
+def in_scope(library_id: str | None, item_ids: list[str] | None, column: str = "id") -> tuple[str, tuple[Any, ...]]:
+    """What an analysis goes through as a piece of SQL (" AND ...") and its values: one library, the listed items, or
+    everything. `column` = where the item's id is, "item_id" for the streams."""
+    sql, values = "", []
+    if library_id:
+        sql += " AND library_id = ?" if column == "id" else f" AND {column} IN (SELECT id FROM items WHERE library_id = ?)"
+        values.append(library_id)
+    if item_ids:
+        sql += f" AND {column} IN ({', '.join('?' * len(item_ids))})"
+        values += item_ids
+    return sql, tuple(values)
+
+
 def candidates_for_language_from_name(library_id: str | None = None,
                                       item_ids: list[str] | None = None) -> list[str]:
     """Items for which it makes sense to try guessing the language from the file name.
@@ -106,35 +125,18 @@ def candidates_for_language_from_name(library_id: str | None = None,
     `library_id` and `item_ids` keep the same scope as the analysis: refreshing one item must not start going
     through the whole library.
     """
-    stream_where = ["language = ?",
-                    "(language_source IS NULL OR language_source = 'unknown')",
-                    "type IN ('Audio', 'Subtitle')"]
-    stream_values: list[Any] = [languages.UNKNOWN]
-    # `audio_from_name IS NULL` makes sure it is not computed over and over for what the name gave once.
-    item_where = ["is_missing = 0", "path IS NOT NULL", "path <> ''",
-                  "audio_from_name IS NULL",
-                  "(audio_languages IS NULL OR audio_languages = ''"
-                  " OR audio_languages = ?)"]
-    item_values: list[Any] = [languages.UNKNOWN]
-
-    if library_id:
-        stream_where.append("item_id IN (SELECT id FROM items WHERE library_id = ?)")
-        stream_values.append(library_id)
-        item_where.append("library_id = ?")
-        item_values.append(library_id)
-    if item_ids:
-        marks = ",".join("?" for _ in item_ids)
-        stream_where.append(f"item_id IN ({marks})")
-        stream_values.extend(item_ids)
-        item_where.append(f"id IN ({marks})")
-        item_values.extend(item_ids)
-
+    # What the name gave once into the title's summary (audio_from_name) is not computed over and over: the streams it
+    # could not be given to stay unknown, so the title was guessed - and written - again every night.
+    scope, values = in_scope(library_id, item_ids, "item_id")
     found = {row["item_id"] for row in db.query_all(
-        f"SELECT DISTINCT item_id FROM item_streams "
-        f"WHERE {' AND '.join(stream_where)}", tuple(stream_values))}
+        "SELECT DISTINCT item_id FROM item_streams WHERE language = ? AND (language_source IS NULL OR language_source = 'unknown')"
+        " AND type IN ('Audio', 'Subtitle')"
+        f" AND item_id NOT IN (SELECT id FROM items WHERE audio_from_name IS NOT NULL OR subtitle_from_name IS NOT NULL){scope}",
+        (languages.UNKNOWN, *values))}
+    scope, values = in_scope(library_id, item_ids)
     found |= {row["id"] for row in db.query_all(
-        f"SELECT id FROM items WHERE {' AND '.join(item_where)}",
-        tuple(item_values))}
+        "SELECT id FROM items WHERE is_missing = 0 AND path IS NOT NULL AND path <> '' AND audio_from_name IS NULL"
+        f" AND (audio_languages IS NULL OR audio_languages = '' OR audio_languages = ?){scope}", (languages.UNKNOWN, *values))}
     return sorted(found)
 
 
@@ -153,22 +155,16 @@ def fill_languages_from_name(item_ids: list[str]) -> int:
     streams, for another only into the summary, and "three streams and two summaries" could not be added up.
     """
     filled = 0
-    for item_id in item_ids:
-        row = db.query_one("SELECT id, path FROM items WHERE id = ?", (item_id,))
-        if row is None or not row["path"]:
-            continue
-        if _fill_item_from_name(row["id"], row["path"]):
+    for row in db.query_all_in("SELECT id, path FROM items WHERE path IS NOT NULL AND id IN ({})", item_ids):
+        found = languages.from_name(row["path"])
+        if (found["audio"] or found["subtitles"]) and _fill_item_from_name(row["id"], found):
             filled += 1
     if filled:
         log.info("language guessed from the file name for %s items", filled)
     return filled
 
 
-def _fill_item_from_name(item_id: str, path: str) -> bool:
-    found = languages.from_name(path)
-    if not found["audio"] and not found["subtitles"]:
-        return False
-
+def _fill_item_from_name(item_id: str, found: dict[str, list[str]]) -> bool:
     streams = db.query_all(
         "SELECT stream_index, type, language FROM item_streams "
         "WHERE item_id = ? ORDER BY stream_index", (item_id,))

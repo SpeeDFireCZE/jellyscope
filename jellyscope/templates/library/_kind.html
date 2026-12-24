@@ -1,0 +1,160 @@
+{# The page of a library that is not video - of music (library/music.html, web/music_library.py) or books
+   (library/books.html, web/books_library.py), with the tabs of a video library: Overview (what it holds now), the grid of
+   its albums or books (like the series of a video library) and Activity (the listening and reading of the period). The
+   tab is in the address (?tab=), so the back button and links work. What vanished from Jellyfin is not in the grid -
+   its page stays for links from elsewhere. Overview and Activity only with the kind's own area (library_page).
+
+   The two templates extend this one: they set the words (`words`) and fill the blocks - the numbers, one tile of the
+   grid, the activity's numbers and the cells of its last rows. #}
+{% extends "base.html" %}
+{% from "_macros.html" import chosen, pager, link, period_filter, table_window with context %}
+{% block title %}{{ library.name }} · Jellyscope{% endblock %}
+
+{% block content %}
+<div class="page-head">
+    <div>
+        <p class="subtitle" style="margin-bottom:2px"><a href="/library">&larr; {{ _("Library") }}</a></p>
+        <h1>{{ library.name }}</h1>
+        <p class="subtitle">{{ words.kind }}</p>
+    </div>
+</div>
+{% include "library/_removed.html" %}
+
+<div class="tabs">
+    {% for key, label in (("overview", _("Overview")), words.grid, ("activity", _("Activity"))) if key in tabs %}
+        <a href="/library/{{ library.id }}?tab={{ key }}" {{ chosen(tab == key, "") }}>{{ label }}</a>
+    {% endfor %}
+</div>
+
+{# ================================================================== #}
+{% if tab == 'overview' %}
+{# ================================================================== #}
+<div class="kpi-row">
+    {% block numbers %}{% endblock %}
+</div>
+{# The library cards of the kind's own page, over this one library (same templates and data shape). #}
+<div class="grid-2">
+    {% for key in card_keys %}
+        {# `card`, `d` and `prefix` are the names the card templates read. #}
+        {% set card = kind_cards[key] %}{% set d = kind_card_data[key] %}{% set prefix = "" %}
+        <!-- card: {{ key }} -->
+        {% include card.template %}
+    {% endfor %}
+</div>
+
+{# ================================================================== #}
+{% elif tab != 'activity' %}
+{# ================================================================== #}
+<div class="card">
+    <form method="get" action="/library/{{ library.id }}" class="btn-row" style="margin-bottom:4px">
+        <input type="hidden" name="tab" value="{{ tab }}">
+        <input type="search" name="search" value="{{ search }}" maxlength="200" aria-label="{{ _('Search') }}"
+               placeholder="{{ words.search }}" style="width:260px">
+        <select name="sort" style="width:auto" aria-label="{{ _('Sorting') }}">
+            {% for key, label in (("added", _("By date added")), ("name", _("By name")), words.sort,
+                                    ("year", _("By year")), ("size", _("By size"))) %}
+                <option value="{{ key }}"{{ ' selected' if sort == key }}>{{ label }}</option>
+            {% endfor %}
+        </select>
+        <button class="btn primary" type="submit">{{ _("Show") }}</button>
+        {% if search %}
+            <a class="btn" href="/library/{{ library.id }}?tab={{ tab }}&sort={{ sort }}">{{ _("Clear search") }}</a>
+        {% endif %}
+        <span class="card-note">{{ total | number }} {{ _("found") }}</span>
+    </form>
+</div>
+
+{% if grid %}
+<div class="media-grid">
+    {% for item in grid %}
+    <a class="{{ words.tile_class }}" href="{{ item.link }}">
+        <div class="media-poster">
+            {% if item.cover %}
+                <img src="{{ item.cover }}" alt="" loading="lazy" data-on-error="hide">
+            {% endif %}
+            {% if item.size_bytes %}<span class="media-size">{{ item.size_bytes | bytes }}</span>{% endif %}
+        </div>
+        {% block tile scoped %}{% endblock %}
+    </a>
+    {% endfor %}
+</div>
+{% set extra %}&tab={{ tab }}&sort={{ sort }}{% if search %}&search={{ search | urlencode }}{% endif %}{% endset %}
+{{ pager(page, pages, total, '/library/' ~ library.id, extra) }}
+{% else %}
+<div class="card"><p class="chart-empty">{{ _("Nothing found.") }}</p></div>
+{% endif %}
+
+{# ================================================================== #}
+{% else %}
+{# ================================================================== #}
+{# The chosen period is remembered between pages, like everywhere. The switch carries `tab`, otherwise a click on
+   "year" would end on the Overview. #}
+<div class="section-head">
+    <div>
+        <p class="card-note">
+            {# The whole history comes as a period of its own (period.own too), so it goes first. #}
+            {% if period.whole_history %}{{ words.whole_history }}
+            {% elif period.own %}{{ words.own_period }}
+            {% elif days == 365 %}{{ words.last_year }}
+            {% else %}{{ words.last_period.format(period=_(day_labels[days])) }}
+            {% endif %}
+        </p>
+    </div>
+    {{ period_filter(period, '/library/' ~ library.id, {'tab': 'activity'}) }}
+</div>
+
+<div class="kpi-row">
+    {% block activity_numbers %}{% endblock %}
+</div>
+
+{# The people and the last rows = "...including who listened" / "...who read" (music_who, books_who), like the page of an
+   album or a book. Without it the most played stay, across the full width. #}
+{% macro ranking(heading, rows, link_prefix, link_key) %}
+    <div class="card">
+        <div class="card-head">
+            <h2>{{ heading }}</h2>
+            <p class="card-note">{{ _("in hours") }}</p>
+        </div>
+        {% if rows %}{{ charts.hbar_chart(rows, 'label', 'hours', link_prefix=link_prefix, link_key=link_key, may_open=may_open) | safe }}
+        {% else %}<p class="chart-empty">{{ words.nothing_in_period }}</p>{% endif %}
+    </div>
+{% endmacro %}
+<div class="{{ 'grid-2' if activity.people is not none }}">
+    {{ ranking(words.top, activity.top, words.link_prefix, "id") }}
+    {% if activity.people is not none %}{{ ranking(words.people, activity.people, "/users/", "user_id") }}{% endif %}
+</div>
+
+{% if activity.recent is not none %}
+<div class="card">
+    <div class="card-head">
+        <h2>{{ words.latest }}</h2>
+        <p class="card-note">{{ _("the last 25, whatever the period") }}</p>
+    </div>
+    {% if activity.recent %}
+    <div class="table-wrap wrapper-by-width">
+        <table class="table-dense">
+            <thead>
+            <tr>
+                <th>{{ _("When") }}</th><th>{{ words.person }}</th><th>{{ words.title }}</th>
+                <th class="wide-wrapper-only">{{ _("Method") }}</th><th class="num">{{ _("Duration") }}</th>
+            </tr>
+            </thead>
+            <tbody>
+            {% for row in activity.recent %}
+            <tr>
+                <td class="nowrap muted">{{ row.started_at | datetime }}</td>
+                <td class="break-anywhere">{%- call link(row.user_id and "/users/" ~ row.user_id) %}{{ row.user_name or '?' }}{% endcall %}</td>
+                {% block latest_cells scoped %}{% endblock %}
+                <td class="num">{{ row.watched_seconds | seconds }}</td>
+            </tr>
+            {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% else %}<p class="chart-empty">{{ words.nothing_yet }}</p>{% endif %}
+</div>
+{% endif %}
+{% endif %}
+
+{{ table_window() }}
+{% endblock %}

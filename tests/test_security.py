@@ -574,8 +574,8 @@ check(len(accounts._attempts.get("198.51.100.78", [])) == 3, "a success at one d
 accounts._attempts.clear()
 accounts._name_brakes.clear()      # the names' brake too (accounts.take_name_try)
 door = (PROJECT / "jellyscope" / "web" / "login.py").read_text(encoding="utf-8")
-check(door.count("_brake_name(door, username)") == 2 and 'accounts.begin_attempt(address, username)' not in door,
-      "the sign-in counts and forgets with the door in the name")
+check(door.count("_brake_name(door, username)") == 3 and 'accounts.begin_attempt(address, username)' not in door,
+      "the sign-in counts, gives back and forgets with the door in the name")
 
 # Blocks stored by an older version under the whole address still hold after the upgrade: the brake now counts an
 # IPv6 address as its /64 and an IPv4-mapped one as IPv4, and rows under the old keys were found by nothing.
@@ -613,27 +613,7 @@ with db.connect() as conn:
     conn.execute("DELETE FROM accounts WHERE username = 'olda'")
     conn.commit()
 
-# The time of the answer does not tell which names have an account from Jellyfin. An unknown name had its hash
-# computed for nothing, but an account from Jellyfin has no password here and was refused at once (audit SA-10).
-import hashlib  # noqa: E402
-import types  # noqa: E402
-
-with db.connect() as conn:
-    conn.execute("INSERT INTO accounts (username, password_hash, is_admin, created_at, jellyfin_user_id)"
-                 " VALUES ('mirek', '', 0, ?, 'u-mirek-timing')", (db.utcnow(),))
-hashes: list[int] = []
-accounts.hashlib = types.SimpleNamespace(  # type: ignore[assignment]
-    pbkdf2_hmac=lambda *a, **k: hashes.append(1) or hashlib.pbkdf2_hmac(*a, **k))
-try:
-    counted = {}
-    for label, name in (("an unknown name", "nobody-here"), ("a local account", "reader"),
-                        ("an account from Jellyfin", "mirek")):
-        hashes.clear()
-        accounts.authenticate(name, "a-wrong-password")
-        counted[label] = len(hashes)
-finally:
-    accounts.hashlib = hashlib  # type: ignore[assignment]
-check(set(counted.values()) == {1}, f"a refused local sign-in computes one hash whoever the name is ({counted})")
+# That the time of the answer does not tell which names have an account: tests/test_sign_in_answers.py.
 
 # Blocks escalate: each next one in a row lasts longer, the fourth is permanent already.
 accounts.unblock("10.0.0.9")
@@ -725,7 +705,7 @@ from _package import flat_routes  # noqa: E402
 GUARDS = {"require_login", "require_admin", "verify_token", "_admin_only"}
 PUBLIC = ({"/setup", "/login", "/login/quick", "/login/quick/status", "/logout", "/health"}
           # Old addresses only redirect to the new ones (those have their guard already).
-          | {old for old, _new, _methods in LEGACY_URLS})
+          | set(LEGACY_URLS))
 
 
 def without_guard(application: Any) -> set[str]:
@@ -841,9 +821,12 @@ check("Strict-Transport-Security" not in headers,
 
 # A page behind the sign-in must not be kept: on a shared computer the Back button after signing out would show it
 # again from the browser's memory (history with names and addresses, the accounts in Settings).
-for path in ("/history", "/history/new", "/settings?section=accounts", "/api/now-playing", "/partials/now-playing"):
+for path in ("/history", "/history/new", "/settings?section=accounts", "/partials/now-playing"):
     value = admin_client.get(path).headers.get("Cache-Control")
     check(value == "no-store", f"{path} signed in: Cache-Control {value!r}")
+# The API too: a cache between (a proxy that stores every answer) would hand one key's history to whoever asks next.
+value = TestClient(web.app).get("/api/v1/summary", headers={"Authorization": "Bearer nothing"}).headers.get("Cache-Control")
+check(value == "no-store", f"an answer of the API: Cache-Control {value!r}")
 value = admin_client.get("/static/style.css").headers.get("Cache-Control")
 check(value != "no-store", f"the app's files are kept as before ({value!r})")
 value = TestClient(web.app).get("/login").headers.get("Cache-Control")
@@ -905,7 +888,7 @@ reader_panel = client.get("/account").text
 check("InternalGateQX" in admin_client.get("/account").text, "the administrator reads the error in the side panel")
 check("InternalGateQX" not in reader_panel and "badge critical" in reader_panel,
       "a reader sees that the collector failed, not its text")
-collector.clear_error()
+db.set_settings({collector.ERROR_KEY: "", collector.ERROR_VALUES_KEY: ""})
 db.set_setting(collector.STATUS_KEY, "unknown")
 
 print()
@@ -1115,7 +1098,7 @@ check("<script>" in ATTACK, "and the attacking string really is runnable code")
 
 print()
 print("--- the waiting page after an update and a translation with an apostrophe ---")
-# The waiting page is put together in Python (without a template, see _update_page),
+# The waiting page is put together in Python (without a template, see _waiting_page),
 # so Jinja's autoescape does not protect it. A translation from Weblate like "It's taking
 # longer" would cause a SyntaxError in a JS string in apostrophes: the function zkus()
 # would not come into being and the waiting page would stay at "Updating..." for ever after an update.
@@ -1135,7 +1118,7 @@ original_language = db.get_setting("ui_language", "cs")
 db.set_setting("ui_language", "cs")
 db.forget_settings()
 try:
-    waiting_page = _wn._update_page("testovaci-nonce")
+    waiting_page = _wn._waiting_page("testovaci-nonce", *(i18n.translate(key) for key in (waiting_keys[0], waiting_keys[3])))
 finally:
     for key, value in original.items():
         if value is None:
@@ -1413,17 +1396,22 @@ print("--- neither a password nor somebody else's address gets into the log ---"
 import io  # noqa: E402
 import logging  # noqa: E402
 
+from jellyscope import notifications  # noqa: E402
+
+# The channels' keys as the application writes them: under a name nobody uses any more the check watched nothing.
 SENSITIVE = {
     "jellyfin_api_key": "TAJNY-KLIC-123",
-    "notify_smtp_heslo": "secretpass",
-    "notify_telegram_token": "1234:ABCDEF",
-    "notify_discord_webhook": "https://discord.com/api/webhooks/1/tajne",
+    notifications.setting_key("smtp", "password"): "secretpass",
+    notifications.setting_key("telegram", "token"): "1234:ABCDEF",
+    notifications.setting_key("discord", "webhook"): "https://discord.com/api/webhooks/1/tajne",
     # Not secrets, but somebody else's data: an address and an account's name.
-    "notify_smtp_komu": "petr@example.org",
-    "notify_smtp_uzivatel": "petr.novak",
-    "notify_smtp_odesilatel": "jellyscope@example.org",
+    notifications.setting_key("smtp", "recipient"): "petr@example.org",
+    notifications.setting_key("smtp", "user"): "petr.novak",
+    notifications.setting_key("smtp", "sender"): "jellyscope@example.org",
     # A setting that does not exist yet - it must keep silent too.
-    "notify_pushover_klic": "budouci-tajemstvi",
+    "notify_pushover_number": "budouci-tajemstvi",
+    # An address may carry a name and a password, for a reverse proxy.
+    "jellyfin_url": "http://petr:heslo-v-adrese@10.0.0.1:8096",
 }
 
 caught = io.StringIO()

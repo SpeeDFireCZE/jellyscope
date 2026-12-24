@@ -56,11 +56,10 @@ from starlette.requests import Request  # noqa: E402
 
 from _apps import connect_seerr, connect_sonarr, no_network, seerr_client, seerr_handler, sonarr_client, sonarr_handler  # noqa: E402
 from _package import substitute  # noqa: E402
-from jellyscope import access, accounts, cards, cards_base, collector, db, formatting, importers, purge, scanner, seerr, stats, web  # noqa: E402
+from jellyscope import access, accounts, cards, cards_base, collector, db, formatting, importers, purge, same_title, scanner, seerr, stats, web  # noqa: E402
 from jellyscope.arr import sonarr  # noqa: E402
 from jellyscope.web import base as web_base  # noqa: E402
 from jellyscope.web import history as web_history  # noqa: E402
-from jellyscope.web import status as web_status  # noqa: E402
 
 failures = 0
 
@@ -375,9 +374,11 @@ with db.connect() as conn:
     conn.execute("UPDATE playback SET item_id = 'old-copy' WHERE session_key = 's1'")
     conn.execute("UPDATE playback SET item_id = 'deleted-film' WHERE session_key = 's2'")
     conn.commit()
+with db.connect() as conn:
+    conn.execute("INSERT INTO items (id, name, type, tmdb_id, is_missing, synced_at) VALUES ('new-copy', 'Film', 'Movie', '777', 0, ?)", (db.utcnow(),))
 before = markers()
-check(scanner._merge_by_tmdb([(("777", -1, -1), "new-copy")]) == 1 and moved(before, markers()) == {"plays"},
-      "a replaced file whose history moves to the new item (the library sync) moves the plays' marker")
+check(same_title.take_over({"old-copy": "new-copy"}) == 1 and moved(before, markers()) == {"plays", "library"},
+      "a replaced file whose history moves to the new item (the library sync) moves the plays' marker (and the library's: a title fewer)")
 before = markers()
 check(stats.delete_item("deleted-film")["status"] == "ok" and moved(before, markers()) == {"plays", "library"},
       "deleting a title with its plays moves the plays' marker (and the library's: a title fewer)")

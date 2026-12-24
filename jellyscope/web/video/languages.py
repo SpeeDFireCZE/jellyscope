@@ -84,7 +84,6 @@ def languages(
     account: dict[str, Any] = Depends(require_login)
 ):
     days = _days(request, days, since, until)
-    preferred = langstats.preferred_language()
 
     return templates.TemplateResponse(request, "video/languages.html", _context(
         request, account,
@@ -95,7 +94,6 @@ def languages(
         **_registry_page(request, account, LANGUAGE_CARDS, days),
         # The preferred language and its choice (only what is in the library, langstats.library_language_options)
         # come with the card Language ratio, which draws the main number (cards.py).
-        preferred_name=language_names.display(preferred),
         coverage=langstats.coverage(),
         # How many playbacks the numbers above leave out because they came
         # by import without a language. See langstats.WITHOUT_IMPORTS.

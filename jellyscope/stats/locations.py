@@ -44,7 +44,7 @@ def _traffic_by_address(days: int) -> list[dict[str, Any]]:
          WHERE started_at >= ? AND started_at < ?
            AND watched_seconds > 0
          GROUP BY remote_address
-         ORDER BY SUM(watched_seconds) DESC
+         ORDER BY SUM(watched_seconds) DESC, remote_address
         """,
         (*_bounds(days),),
     )
@@ -148,12 +148,11 @@ def places(days: int) -> list[dict[str, Any]]:
         point = by_coordinates.setdefault(key, {
             "lat": key[0], "lon": key[1],
             "city": place["city"], "country": place["country"], "code": place["code"],
-            "plays": 0, "seconds": 0, "byte_count": 0.0, "url_count": 0, "viewers": set(),
+            "plays": 0, "seconds": 0, "byte_count": 0.0, "viewers": set(),
         })
         point["plays"] += record["plays"]
         point["seconds"] += record["seconds"]
         point["byte_count"] += record["byte_count"]
-        point["url_count"] += 1
         point["viewers"] |= record["viewers"]
 
     result = list(by_coordinates.values())
@@ -196,4 +195,4 @@ def viewer_countries(days: int,
         record["cities"].add(point["description"])
     for record in by_country.values():
         record["places"] = len(record.pop("cities"))
-    return sorted(by_country.values(), key=lambda z: z["seconds"], reverse=True)
+    return sorted(by_country.values(), key=lambda z: (-z["seconds"], z["label"]))

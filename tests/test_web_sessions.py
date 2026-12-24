@@ -251,10 +251,6 @@ def timed(client: TestClient, path: str = "/account") -> tuple[int, float]:
     return status, time.monotonic() - started
 
 
-def token_of(client: TestClient) -> str:
-    return str(session_of(client).get(web_sessions.COOKIE_KEY) or "")
-
-
 if SQLITE_FILE:
     touched = login("reader", "brandnewpass1")
     ten_minutes_ago = ago(10 * 60)
@@ -366,6 +362,72 @@ check(dialect.translate(web_sessions._schema_statements(dialect.POSTGRES)[0], di
       == web_sessions._schema_statements(dialect.POSTGRES)[0], "the translation for PostgreSQL leaves them as they are")
 web_sessions.reset()
 check(not db.query_all("SELECT token_hash FROM web_sessions"), "reset() empties the table")
+
+print("--- whoever comes every day stays signed in ---")
+# Starlette sends the cookie only with a changed session, so whoever only looked was signed out two weeks after the last
+# change of it - and the record on the server said "used an hour ago" (the audit of 22 Dec 2026, A2-06). The clocks of
+# the cookie's signature, of the records and of the day are moved together.
+import itsdangerous.timed as signature  # noqa: E402
+
+from jellyscope.web import base as web_base  # noqa: E402
+
+moved = [0.0]
+real_time, real_date, real_cutoff, real_utcnow, real_stamp = (
+    time.time, web_base.date, web_sessions._cutoff, db.utcnow, signature.TimestampSigner.get_timestamp)
+
+
+class Day(real_date):               # type: ignore[misc, valid-type]
+    @classmethod
+    def today(cls) -> Any:
+        return (datetime.now() + timedelta(seconds=moved[0])).date()
+
+
+def at_moved(seconds: float = 0.0) -> str:
+    return (datetime.now(UTC) + timedelta(seconds=moved[0] - seconds)).strftime(db.TIME_FORMAT)
+
+
+signature.TimestampSigner.get_timestamp = lambda self: int(real_time() + moved[0])          # type: ignore[method-assign]
+db.utcnow, web_sessions._cutoff, web_base.date = at_moved, at_moved, Day                    # type: ignore[assignment, misc]
+accounts.create("daily", "dailypassword")
+everyday, seldom = login("daily", "dailypassword"), login("daily", "dailypassword")
+sent = 0
+answers = set()
+for hour in range(1, 24 * 30, 5):
+    moved[0] = hour * 3600
+    page = everyday.get("/account", follow_redirects=False)
+    by_itself = everyday.get("/health")
+    answers.add(page.status_code)
+    sent += "set-cookie" in page.headers
+    if "set-cookie" in by_itself.headers:
+        answers.add("cookie with /health")
+check(answers == {200} and 28 <= sent <= 32, f"a page every five hours for a month: signed in, the cookie sent once a day ({answers}, {sent})")
+check(seldom.get("/account", follow_redirects=False).headers.get("location") == "/login", "somebody who did not come for a month signs in again")
+moved[0] += 24 * 3600
+asked_by_itself = [everyday.get("/partials/now-playing", headers={"X-Requested-With": "fetch"}), everyday.get("/image/nothing", headers={"Accept": "image/avif,*/*;q=0.8"})]
+check(not any("set-cookie" in answer.headers for answer in asked_by_itself) and "set-cookie" in everyday.get("/account").headers,
+      "a new day begins with a card or a picture: only the page a person opens sends the cookie")
+moved[0] = 0.0
+signature.TimestampSigner.get_timestamp = real_stamp                                        # type: ignore[method-assign]
+db.utcnow, web_sessions._cutoff, web_base.date = real_utcnow, real_cutoff, real_date        # type: ignore[assignment, misc]
+
+print("--- a changed password: this browser stays, whatever its other tabs were asking meanwhile ---")
+# The new cookie kept the old token: a request of another tab that left before it came was refused by the fingerprint and
+# deleted the record both shared - the browser that had changed the password was signed out (A2-09).
+for what, address, form in (("the password changed", "/account/password", {"current_password": "dailypassword", "password": "newpassword", "password_again": "newpassword"}),
+                            ("the other devices signed out", "/account/sign-out-others", {})):
+    now_holds = "dailypassword" if form else "newpassword"
+    me, phone = login("daily", now_holds), login("daily", now_holds)
+    before = me.cookies.get(COOKIE)
+    me.post(address, data=form)
+    late = TestClient(web.app)
+    late.cookies.set(COOKIE, before)
+    answer = late.get("/health")
+    picture = late.get("/image/nothing", headers={"Accept": "image/avif,image/webp,*/*;q=0.8"}, follow_redirects=False)
+    check(set(answer.json()) == {"status", "started_at"} and "set-cookie" not in answer.headers and "set-cookie" not in picture.headers,
+          f"{what}: a late request of another tab is refused and leaves the browser's new cookie alone ({answer.headers.get('set-cookie')})")
+    check(me.get("/account", follow_redirects=False).status_code == 200 and phone.get("/account", follow_redirects=False).headers.get("location") == "/login",
+          f"{what}: this browser stays signed in, the others do not")
+    check("null" in (late.get("/account", follow_redirects=False).headers.get("set-cookie") or ""), f"{what}: a page a person opens with the old cookie does delete it")
 
 print()
 print(f"DONE - failures: {failures}")

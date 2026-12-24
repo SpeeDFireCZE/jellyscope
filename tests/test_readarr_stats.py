@@ -322,7 +322,6 @@ with db.connect() as conn:
     conn.commit()
 check(stats.readarr_library([11, 12, 22]) == {11: {"book_id": "jf-mloci", "cover_tag": "tag1"}},
       f"a paired book; a book outside the library (or whose pair is not in the books table) has none ({stats.readarr_library([11, 12, 22])})")
-check(stats.readarr_library() == {11: {"book_id": "jf-mloci", "cover_tag": "tag1"}}, "without ids: all paired books")
 with db.connect() as conn:
     conn.execute("UPDATE book SET missing = 1")
     conn.commit()

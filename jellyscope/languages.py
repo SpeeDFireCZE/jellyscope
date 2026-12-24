@@ -15,93 +15,82 @@ from __future__ import annotations
 
 import re
 
-# The canonical form is a two-letter code (ISO 639-1). On the left are all
-# the shapes Jellyfin or ffprobe can send.
-_ALIASES: dict[str, str] = {}
-
-
-def _register(canonical: str, *aliases: str) -> None:
-    _ALIASES[canonical] = canonical
-    for alias in aliases:
-        _ALIASES[alias] = canonical
-
-
-# The languages met most often in Czech libraries are at the top.
-_register("cs", "ces", "cze", "czech", "cesky", "cestina")
-_register("sk", "slk", "slo", "slovak", "slovensky")
-_register("en", "eng", "english", "en-us", "en-gb", "anglicky")
-_register("de", "deu", "ger", "german", "nemecky")
-_register("fr", "fra", "fre", "french")
-_register("es", "spa", "spanish")
-_register("it", "ita", "italian")
-_register("pl", "pol", "polish")
-_register("ru", "rus", "russian")
-_register("uk", "ukr", "ukrainian")
-_register("hu", "hun", "hungarian")
-_register("ja", "jpn", "japanese")
-_register("ko", "kor", "korean")
-_register("zh", "zho", "chi", "chinese", "cmn")
-_register("pt", "por", "portuguese", "pt-br")
-_register("nl", "nld", "dut", "dutch")
-_register("sv", "swe", "swedish")
-_register("da", "dan", "danish")
-_register("no", "nor", "nob", "norwegian")
-_register("fi", "fin", "finnish")
-_register("tr", "tur", "turkish")
-_register("ar", "ara", "arabic")
-_register("hi", "hin", "hindi")
-_register("ro", "ron", "rum", "romanian")
-_register("el", "ell", "gre", "greek")
-_register("he", "heb", "hebrew")
-_register("th", "tha", "thai")
-_register("vi", "vie", "vietnamese")
-_register("id", "ind", "indonesian")
-_register("bg", "bul", "bulgarian")
-_register("hr", "hrv", "croatian")
-_register("sr", "srp", "serbian")
-_register("sl", "slv", "slovenian")
-_register("ca", "cat", "catalan")
-_register("fa", "fas", "per", "persian")
-
-# Names for display. They are English (the source language) - display() translates
-# them through i18n, the same as any other text of the application.
-_NAMES: dict[str, str] = {
-    "cs": "Czech",
-    "sk": "Slovak",
-    "en": "English",
-    "de": "German",
-    "fr": "French",
-    "es": "Spanish",
-    "it": "Italian",
-    "pl": "Polish",
-    "ru": "Russian",
-    "uk": "Ukrainian",
-    "hu": "Hungarian",
-    "ja": "Japanese",
-    "ko": "Korean",
-    "zh": "Chinese",
-    "pt": "Portuguese",
-    "nl": "Dutch",
-    "sv": "Swedish",
-    "da": "Danish",
-    "no": "Norwegian",
-    "fi": "Finnish",
-    "tr": "Turkish",
-    "ar": "Arabic",
-    "hi": "Hindi",
-    "ro": "Romanian",
-    "el": "Greek",
-    "he": "Hebrew",
-    "th": "Thai",
-    "vi": "Vietnamese",
-    "id": "Indonesian",
-    "bg": "Bulgarian",
-    "hr": "Croatian",
-    "sr": "Serbian",
-    "sl": "Slovenian",
-    "ca": "Catalan",
-    "fa": "Persian",
+# The canonical form is a two-letter code (ISO 639-1): its name in English (display() translates it through i18n, the same
+# as any other text of the application) and the other notations Jellyfin or ffprobe can send - ISO 639-2 has two codes for
+# twenty languages (MKV files have mostly one of them, MP4 the other). The languages met most often in Czech libraries are
+# at the top. A row or a notation added here reaches what is stored already too: importers.unify_languages, every night.
+_LANGUAGES: dict[str, tuple[str, str]] = {
+    "cs": ("Czech", "ces cze cesky cestina"),
+    "sk": ("Slovak", "slk slo slovensky"),
+    "en": ("English", "eng en-us en-gb anglicky"),
+    "de": ("German", "deu ger nemecky"),
+    "fr": ("French", "fra fre"),
+    "es": ("Spanish", "spa"),
+    "it": ("Italian", "ita"),
+    "pl": ("Polish", "pol"),
+    "ru": ("Russian", "rus"),
+    "uk": ("Ukrainian", "ukr"),
+    "hu": ("Hungarian", "hun"),
+    "ja": ("Japanese", "jpn"),
+    "ko": ("Korean", "kor"),
+    "zh": ("Chinese", "zho chi cmn"),
+    "pt": ("Portuguese", "por pt-br"),
+    "nl": ("Dutch", "nld dut"),
+    "sv": ("Swedish", "swe"),
+    "da": ("Danish", "dan"),
+    "no": ("Norwegian", "nor nob nb nno nn"),
+    "fi": ("Finnish", "fin"),
+    "tr": ("Turkish", "tur"),
+    "ar": ("Arabic", "ara"),
+    "hi": ("Hindi", "hin"),
+    "ro": ("Romanian", "ron rum mol"),
+    "el": ("Greek", "ell gre"),
+    "he": ("Hebrew", "heb"),
+    "th": ("Thai", "tha"),
+    "vi": ("Vietnamese", "vie"),
+    "id": ("Indonesian", "ind"),
+    "bg": ("Bulgarian", "bul"),
+    "hr": ("Croatian", "hrv scr"),
+    "sr": ("Serbian", "srp scc"),
+    "sl": ("Slovenian", "slv"),
+    "ca": ("Catalan", "cat"),
+    "fa": ("Persian", "fas per"),
+    "et": ("Estonian", "est ekk"),
+    "lv": ("Latvian", "lav lvs"),
+    "lt": ("Lithuanian", "lit"),
+    "bs": ("Bosnian", "bos"),
+    "mk": ("Macedonian", "mkd mac"),
+    "sq": ("Albanian", "sqi alb"),
+    "be": ("Belarusian", "bel"),
+    "is": ("Icelandic", "isl ice"),
+    "ga": ("Irish", "gle"),
+    "cy": ("Welsh", "cym wel"),
+    "eu": ("Basque", "eus baq"),
+    "gl": ("Galician", "glg"),
+    "la": ("Latin", "lat"),
+    "ka": ("Georgian", "kat geo"),
+    "hy": ("Armenian", "hye arm"),
+    "kk": ("Kazakh", "kaz"),
+    "mn": ("Mongolian", "mon khk"),
+    "ur": ("Urdu", "urd"),
+    "bn": ("Bengali", "ben"),
+    "pa": ("Punjabi", "pan"),
+    "gu": ("Gujarati", "guj"),
+    "mr": ("Marathi", "mar"),
+    "ta": ("Tamil", "tam"),
+    "te": ("Telugu", "tel"),
+    "kn": ("Kannada", "kan"),
+    "ml": ("Malayalam", "mal"),
+    "my": ("Burmese", "mya bur"),
+    "bo": ("Tibetan", "bod tib"),
+    "ms": ("Malay", "msa may zsm"),
+    "tl": ("Filipino", "fil tgl tagalog"),
+    "yue": ("Cantonese", ""),
+    "mi": ("Maori", "mri mao"),
+    "af": ("Afrikaans", "afr"),
 }
+_NAMES = {code: name for code, (name, _) in _LANGUAGES.items()}
+_ALIASES = {alias: code for code, (name, others) in _LANGUAGES.items() for alias in (code, name.lower(), *others.split())}
 
 # The code for "we do not know". Used when a stream does not state a
 # language at all - which is fairly common in home libraries.
@@ -176,10 +165,10 @@ def display(code: str | None) -> str:
 # as parts they are words that are not on the list. Looking for a substring
 # would be a lottery.
 #
-# The second safeguard is for two-letter marks: they are taken **in upper
-# case only**. Lower-case "de", "es" or "ja" are common words in movie names
-# ("Casa de Papel", "Já", "Olga Hepnarová"), while a language mark is written in
-# upper case.
+# The second safeguard is for the short marks: before the year they are taken **in upper
+# case only**. Lower-case "de", "es" or "ja" are common words in movie names ("Casa de Papel",
+# "Já", "Olga Hepnarová"), while a language mark is written in upper case. In a title written
+# whole in capitals only those that are no word anywhere are left (_ALSO_WORDS).
 #
 # The third safeguard is the list itself: on purpose it has no shortcuts
 # that are also words or names - "no" (Norwegian, but also No Time To Die),
@@ -187,15 +176,15 @@ def display(code: str | None) -> str:
 # "dan", "fin", "nor", "por". Better not to find a language than to get it wrong.
 # ---------------------------------------------------------------------------
 
-# Two-letter marks in UPPER case only. What does not exist in ISO (JP, KR,
-# CN) is commonly written in names, so we translate it.
+# Two-letter marks. What does not exist in ISO (JP, KR, CN) is commonly written in
+# names, so we translate it.
 _UPPER_MARKS: dict[str, str] = {
     "CZ": "cs", "SK": "sk", "EN": "en", "DE": "de", "FR": "fr", "ES": "es",
     "PL": "pl", "HU": "hu", "RU": "ru", "UA": "uk", "PT": "pt", "NL": "nl",
     "JP": "ja", "KR": "ko", "CN": "zh",
 }
 
-# Longer marks pass in lower case too - mistaking them for a word is unlikely.
+# Longer marks: the shortcuts and the languages' names.
 _LONGER_MARKS: dict[str, str] = {
     "cze": "cs", "ces": "cs", "czech": "cs", "cesky": "cs", "cestina": "cs",
     "slk": "sk", "svk": "sk", "slovak": "sk", "slovensky": "sk",
@@ -216,15 +205,16 @@ _LONGER_MARKS: dict[str, str] = {
     "tur": "tr", "turkish": "tr",
 }
 
+# Marks that are words of titles too: "LA CASA DE PAPEL", "SPA NIGHT", "POL POT", "PT 109".
+_ALSO_WORDS = {"DE", "ES", "EN", "PT", "DEU", "FRA", "SPA", "POL", "HUN", "KOR", "TUR", "RUS"}
+
 # Words after which the language belongs to subtitles, not to the sound. "CZ tit"
 # are Czech subtitles of an English movie - taking it as sound would turn the
 # statistics upside down.
-_SUBTITLES = {"tit", "titulky", "tits", "sub", "subs", "subbed", "subtitle",
-              "subtitles", "sk-tit", "cz-tit", "forced"}
+_SUBTITLES = {"tit", "titulky", "tits", "sub", "subs", "subbed", "subtitle", "subtitles", "forced"}
 
 # "CZdab", "SKdabing" - one word with the mark glued to the dubbing.
-_DUBBING = re.compile(r"^(cz|sk|en|de|hu|pl|ru)[-_.]?dab(ing|ovan[eyá])?$",
-                      re.IGNORECASE)
+_DUBBING = re.compile(r"^(cz|sk|en|de|hu|pl|ru)dab(ing|ovan[eyá])?$", re.IGNORECASE)
 
 
 # What tells that the movie's name has ended and the marks have started.
@@ -304,30 +294,18 @@ def from_name(path: str | None) -> dict[str, list[str]]:
     sound: list[str] = []
     subtitles: list[str] = []
 
+    # Capitals tell a mark from a word only where the title is not written whole in them.
+    title = parts[:boundary] if boundary >= 0 else parts
+    capitals_tell = any(part != part.upper() for part in title)
+
     for i, part in enumerate(parts):
         code = None
-        after_boundary = 0 <= boundary < i
-
-        if part in _UPPER_MARKS:                 # upper case anywhere
-            code = _UPPER_MARKS[part]
-        elif after_boundary and part.upper() in _UPPER_MARKS:
-            # After the year or the resolution it is the zone of marks, not of
-            # the name - there "cz" in lower case passes too. Not before the
-            # boundary: there "de" from Casa de Papel or "es" from a name
-            # would be caught.
-            code = _UPPER_MARKS[part.upper()]
-        elif part.lower() in _LONGER_MARKS:
-            # Whole words ("italian", "cesky") are taken only after the
-            # boundary of the name. Shortcuts (CZ, ENG) can be anywhere -
-            # they do not appear as a word in a movie's name.
-            #
-            # When the name has no boundary at all ("The Italian Job.mkv"),
-            # whole words are not accepted at all: there is nothing to tell
-            # that they are not part of the name.
-            if len(part) > 3 and not after_boundary:
-                continue
-            code = _LONGER_MARKS[part.lower()]
-        elif _DUBBING.match(part):
+        # After the year or the resolution it is the zone of marks, not of the name: "cz", "italian" and "cesky" pass
+        # there too. Before it (and in a name without such a boundary, "The Italian Job.mkv") only a shortcut in
+        # capitals does - "de" of Casa de Papel, "Spa" of Spa Night or "Polish" of Polish Wedding are words of a title.
+        if 0 <= boundary < i or (part.isupper() and len(part) <= 3 and (capitals_tell or part not in _ALSO_WORDS)):
+            code = _UPPER_MARKS.get(part.upper()) or _LONGER_MARKS.get(part.lower())
+        if code is None and _DUBBING.match(part):
             code = _UPPER_MARKS.get(part[:2].upper())
 
         if code is None:
@@ -380,6 +358,8 @@ def combination_label(packed: str | None, max_codes: int = 4) -> str:
     codes = [c for c in unpack(packed) if c != UNKNOWN]
     if not codes:
         return translate("Not specified")
+    # A dub and a track nobody described are not "CS" alone.
+    unknown_too = " + " + translate("Not specified") if UNKNOWN in unpack(packed) else ""
 
     # At most `max_codes` languages are listed; the rest is summed up as
     # "others". Four codes can still be read at a glance, ten no longer.
@@ -387,4 +367,4 @@ def combination_label(packed: str | None, max_codes: int = 4) -> str:
     label = " + ".join(code.upper() for code in shown)
     if len(codes) > max_codes:
         label += " + " + translate("other")
-    return label
+    return label + unknown_too

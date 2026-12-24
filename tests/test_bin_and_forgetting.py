@@ -105,8 +105,8 @@ def where_it_returns(path: str, data: dict) -> str:
 
 print("--- the bin has the shape of the history ---")
 with db.connect() as conn:
-    playback_columns = db.columns_of(conn, "playback")
-    bin_columns = db.columns_of(conn, db.PLAYBACK_BIN)
+    playback_columns = list(conn.table_columns("playback"))
+    bin_columns = list(conn.table_columns(db.PLAYBACK_BIN))
 check(not [s for s in playback_columns if s not in bin_columns],
       f"the bin has all the history's columns ({len(playback_columns)})")
 check("event_id" in bin_columns, "and on top knows which forgetting it belongs to")
@@ -182,6 +182,32 @@ row = db.query_one("SELECT item_name, watched_seconds FROM playback"
 check(dict(row or {}).get("item_name") == "Titul 0"
       and dict(row or {}).get("watched_seconds") == 1200,
       f"with the content too, not just the count ({dict(row or {})})")
+
+print()
+print("--- bringing back while the viewer is watching ---")
+# Forgetting takes the running play along; ten seconds later the collector makes a new row of it. The old one came back
+# as running too, two of one session are not allowed - "Internal Server Error" until the film ended (22 Dec 2026).
+fill("u-watching", "Watching", 2)
+
+
+def running_play() -> None:
+    with db.connect() as conn:
+        conn.execute("INSERT INTO playback (session_key, user_id, user_name, item_id, started_at, last_seen_at, watched_seconds,"
+                     " is_active) VALUES ('s-now', 'u-watching', 'Watching', 'i-1', ?, ?, 60, 1)", (db.utcnow(), db.utcnow()))
+
+
+running_play()
+purge.forget_user("u-watching", to_bin=True, backup="")
+running_play()                       # the collector's next look
+event = db.query_value("SELECT id FROM forgettings WHERE user_id = 'u-watching'")
+try:
+    returned = purge.restore_from_bin(event)["returned"]
+except Exception as error:  # noqa: BLE001 - the failure itself is the finding
+    returned = f"{type(error).__name__}: {error}"
+rows = db.query_all("SELECT is_active, ended_at FROM playback WHERE session_key = 's-now' ORDER BY id")
+check(returned == 3 and in_history("u-watching") == 4 and in_bin("u-watching") == 0, f"all of it is back ({returned})")
+check(sorted((r["is_active"], bool(r["ended_at"])) for r in rows) == [(0, True), (1, False)],
+      f"the play from before has ended, the one running now runs on ({rows})")
 
 print()
 print("--- emptying at night is final ---")

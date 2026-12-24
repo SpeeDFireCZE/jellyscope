@@ -1,7 +1,8 @@
 {# The Prowlarr card "Indexer availability": how long every indexer was available in the period, and its days.
 
    From the stored samples of the indexers' status (cards_prowlarr.py, `d.rows`; stats.prowlarr_availability):
-   the share of the measured time Prowlarr did not skip the indexer, how many outages, the longest one, the last
+   the share of the measured time the indexer was not failing (an outage goes on through the waits between Prowlarr's
+   blocks, as long as no query works), how many outages, the longest one, the last
    failure (UTC, written in the app's zone) and the share of failed queries from the history. An indexer whose
    outage still runs has "unavailable" by its name - not by the longest outage, which may be an older one. Ready texts, "–" = nothing to compute from; the most troublesome first. While the
    samples do not reach back to the period's start, a note says since when it is measured, and the interval the
@@ -23,7 +24,7 @@
 <div class="card">
     <div class="card-head">
         <h2>{{ prefix }}{{ _(card.name) }}</h2>
-        <p class="card-note">{{ _("share of the measured time Prowlarr did not skip the indexer") }}</p>
+        <p class="card-note">{{ _("share of the measured time the indexer was not failing") }}</p>
     </div>
     {% if not d.sampled and d.measuring == "loop" %}
         <p class="card-note">{{ _("Availability is measured continuously from now on: Jellyscope keeps noting which indexers Prowlarr skips. Until then only the failed queries from the history are shown.") }}</p>

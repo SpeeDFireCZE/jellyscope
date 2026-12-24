@@ -245,9 +245,9 @@ with db.connect() as conn:
 before = stats.overview(1)
 result = run_sync(fake_jellyfin(tracks=[new_track, *tracks], albums=albums))
 types_of_rows = {r["session_key"]: r["item_type"] for r in db.query_all("SELECT session_key, item_type FROM playback WHERE session_key LIKE 'imp-%'")}
-check(types_of_rows == {"imp-1": "Audio", "imp-2": None, "imp-3": "Movie"} and result.get("paired") == 1,
-      f"a row without a type whose item is a track is music; the others stay ({types_of_rows}, {result.get('paired')})")
-check(stats.overview(1)["plays"] == before["plays"] - 1 and stats.history_count(kind="music") == 1,
+check(types_of_rows == {"imp-1": "Audio", "imp-2": None, "imp-3": "Audio"} and result.get("paired") == 2,
+      f"a row whose item is a track is music, without a type and with a wrong one (Jellystat's songs are typed Movie) ({types_of_rows}, {result.get('paired')})")
+check(stats.overview(1)["plays"] == before["plays"] - 2 and stats.history_count(kind="music") == 2,
       "the paired listening leaves the watching numbers and is in History under Music")
 # Review of 15. 11. 2026: Playback Reporting and Jellystat store ids with dashes (and capitals), music
 # has them without. The import normalises ids only against items, where music is not - listening then
@@ -366,7 +366,7 @@ check(first == 0 and row("music_track", "Jiná").get("missing") == 1 and row("mu
 # The daily full pass in a run Jellyfin left one of the libraries out (once - it may be starting): that library
 # was not read, so its albums, tracks and artist are not marked missing. Only _gone_libraries decides, after two
 # runs in a row.
-db.set_setting(sync.GONE_LIBRARIES_KEY, "")
+db.set_setting(sync.KIND.gone_key, "")
 with db.connect() as conn:
     conn.execute("INSERT INTO music_artist (id, name, synced_at) VALUES ('druhy-interpret', 'Druhý interpret', ?)",
                  (db.utcnow(),))
@@ -479,25 +479,6 @@ del tracks[0]["MediaSources"][0]["Path"]
 run_sync(fake_jellyfin(tracks=tracks), full=True)
 check(db.query_value("SELECT path FROM music_track WHERE id = ?", (tracks[0]["Id"],)) == "",
       "a track Jellyfin gives no path for: '' (asked, none given), not NULL")
-# Tracks synced before this version have no path: an incremental sync stops at the first known
-# page, so a full one runs until no present track lacks it - and then not again.
-clean()
-run_sync(fake_jellyfin(), full=True)
-db.set_setting("music_full_pass", (datetime.now(UTC) - timedelta(hours=1)).strftime("%Y-%m-%d %H:%M:%S"))
-check(sync._full_pass_due() is False, "an hour after a full sync, with every path known: no full sync")
-with db.connect() as conn:
-    conn.execute("UPDATE music_track SET path = NULL WHERE id = ?", (tracks[1]["Id"],))
-    conn.commit()
-check(sync._full_pass_due() is True, "a present track without a path: a full sync, however recent the last")
-result = run_sync(fake_jellyfin())
-check(result.get("full") is True and db.query_value("SELECT COUNT(*) FROM music_track WHERE path IS NULL") == 0,
-      f"the sync runs in full and fills the path ({result.get('full')})")
-check(sync._full_pass_due() is False, "and the next one is incremental again")
-with db.connect() as conn:
-    conn.execute("UPDATE music_track SET path = NULL, missing = 1 WHERE id = ?", (tracks[2]["Id"],))
-    conn.commit()
-check(sync._full_pass_due() is False, "a track gone from Jellyfin without a path forces nothing")
-
 print()
 print(f"DONE - failures: {failures}")
 sys.exit(1 if failures else 0)

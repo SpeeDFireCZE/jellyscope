@@ -46,11 +46,12 @@
 .event-effect > * { position: absolute; }
 
 /* Without motion (the system's "reduce motion" or the account's option) the layer
-   plays nothing; events.js then only places standing ornaments. */
+   plays nothing - events.js then only places standing ornaments -, the ornaments by the logo
+   stand and the games work, only nothing in them moves by itself. */
 @media (prefers-reduced-motion: reduce) {
-    .event-effect * { animation: none !important; }
+    .event-effect *, .brand-logo *, .brand-ornaments *, .event-scene *, .event-game * { animation: none !important; }
 }
-[data-event-motion="0"] .event-effect * { animation: none !important; }
+[data-event-motion="0"] :is(.event-effect, .brand-logo, .brand-ornaments, .event-scene, .event-game) * { animation: none !important; }
 
 /* Decoration does not belong on paper. */
 @media print {
@@ -154,12 +155,6 @@
 .event-confetti { position: absolute; width: 8px; height: 12px; border-radius: 2px; pointer-events: none; }
 .event-finale { position: fixed; inset: 0; z-index: 70; overflow: hidden; pointer-events: none; }
 
-/* Without motion the games work, only nothing moves by itself. */
-@media (prefers-reduced-motion: reduce) {
-    .event-scene *, .event-game * { animation: none !important; }
-}
-[data-event-motion="0"] .event-scene *,
-[data-event-motion="0"] .event-game * { animation: none !important; }
 @media print {
     .event-scene, .event-finale { display: none !important; }
 }

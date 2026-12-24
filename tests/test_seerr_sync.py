@@ -50,6 +50,7 @@ import httpx  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
 from jellyscope import accounts, db, scanner, seerr, services, tasks, web  # noqa: E402
+from jellyscope.jellyfin import id_without_dashes  # noqa: E402
 
 RESPONSES = PROJECT / "tests" / "seerr_responses"
 failures = 0
@@ -146,7 +147,7 @@ def sample(**changes) -> dict:
 
 
 print("--- A) a request as a row ---")
-check(seerr.normalize_id("34D3F8D3-AB12-cd34") == "34d3f8d3ab12cd34" and seerr.normalize_id(None) == "",
+check(id_without_dashes("34D3F8D3-AB12-cd34") == "34d3f8d3ab12cd34" and id_without_dashes(None) == "",
       "a Jellyfin id: lower case, without dashes")
 matrix = seerr.request_row(RECORDED[0])
 check(matrix["id"] == 1 and matrix["media_type"] == "movie" and matrix["tmdb_id"] == "603" and matrix["seasons"] is None,
@@ -158,7 +159,7 @@ check(matrix["created_at"] == "2026-11-13 06:28:48" and matrix["updated_at"] == 
 check(matrix["available_at"] == "2026-11-13 06:31:12", f"available = when the title arrived in the library ({matrix['available_at']})")
 check(matrix["jellyfin_id"] == RECORDED[0]["media"]["jellyfinMediaId"].lower(),
       "the title's id in Jellyfin (media.jellyfinMediaId) - pairing with the Jellyscope library")
-check(matrix["requester_name"] == "jana" and matrix["requester_jellyfin_id"] == seerr.normalize_id(
+check(matrix["requester_name"] == "jana" and matrix["requester_jellyfin_id"] == id_without_dashes(
     RECORDED[0]["requestedBy"]["jellyfinUserId"]) and matrix["handled_by_name"] == "admin", "the requester and who handled it")
 dark = seerr.request_row(next(r for r in RECORDED if r["id"] == 2))
 check(dark["media_type"] == "tv" and dark["seasons"] == 1 and dark["media_status"] == 4 and dark["available_at"] is None,
@@ -535,50 +536,6 @@ result = asyncio.run(tasks.run_now("seerr"))
 check(result == {"status": "ok", "message": "Seerr is not connected."}, f"the task without Seerr - the key ({result})")
 last = scanner.last_scan("seerr")
 check(last is not None and last.get("status") == "ok", "the task's run is in the task log")
-
-print()
-print("--- after the conversion to English names (database step 3) ---")
-# What Seerr no longer sends - the time of an approval or a decline seen after "pending", a request deleted in
-# Seerr, the poster's path - lives only in the table. After the conversion the next sync keeps it and doubles
-# nothing. The old shape is made from today's by the map turned around.
-from jellyscope import schema_names  # noqa: E402
-
-seerr.save_settings(True, "http://nas:5055/seerr", "tajny-klic")
-with db.connect() as conn:
-    conn.execute(f"DELETE FROM {next(t.new for t in schema_names.TABLES if t.new.startswith('seerr_'))}")
-    conn.commit()
-sync(Seerr(RECORDED))
-sync(Seerr(changed))
-sync(Seerr(without_6))
-table = next(t for t in schema_names.TABLES if t.new.startswith("seerr_"))
-KEPT = ("id", "status", "approved_at", "declined_at", "deleted_at", "seen_pending", "poster", "title", "is_4k", "requester_name")
-before = {r["id"]: {k: r[k] for k in KEPT} for r in db.query_all(f"SELECT * FROM {table.new}")}
-with db.connect() as conn:                 # the table and the keys as the dev before step 3 had them
-    for index in table.indexes.values():
-        conn.execute(f"DROP INDEX IF EXISTS {index}")
-    conn.execute(f"ALTER TABLE {table.new} RENAME TO {table.old}")
-    for old, new in table.columns.items():
-        conn.execute(f"ALTER TABLE {table.old} RENAME COLUMN {new} TO {old}")
-    old_keys = {old: new for old, new in schema_names.SETTING_KEYS.items() if new.startswith("seerr_")}
-    for old, new in old_keys.items():
-        conn.execute("UPDATE settings SET key = ? WHERE key = ?", (old, new))
-    moved = conn.execute("SELECT COUNT(*) FROM settings WHERE key IN (%s)" % ", ".join("?" * len(old_keys)),
-                         tuple(old_keys)).fetchone()
-    conn.commit()
-check(next(iter(moved.values())) if isinstance(moved, dict) else moved[0], "the old shape has the Seerr keys under the old names")
-db.forget_settings()
-db.init_db()
-db.forget_settings()
-asked = Seerr(without_6)
-again = sync(asked)
-after = {r["id"]: {k: r[k] for k in KEPT} for r in db.query_all(f"SELECT * FROM {table.new}")}
-check(bool(before) and after == before and again.get("deleted_count", 0) == 0,
-      f"the sync right after the conversion keeps the states Seerr no longer sends and doubles nothing ({len(before)} requests)")
-check(after[10]["approved_at"] == "2026-11-14 10:00:00" and after[12]["declined_at"] == "2026-11-14 11:00:00"
-      and after[6]["deleted_at"] is not None, "the approval, the decline and the deletion are still there")
-check(bool(asked.pages) and again.get("total") == len(without_6) and asked.names == [] and asked.checked == [],
-      f"after the conversion the sync walks all of Seerr's requests and asks for no title and no request again "
-      f"({again}, {asked.names}, {asked.checked})")
 
 print()
 print(f"DONE - failures: {failures}")

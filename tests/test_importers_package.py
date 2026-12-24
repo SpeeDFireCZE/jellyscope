@@ -66,30 +66,30 @@ WITH_EXAMPLES = {Path(__file__).name, "test_importers_package.py", "test_stats_p
 
 # Which top-level name lives in which submodule. A new name of the package adds itself here.
 SUBMODULES: dict[str, list[str]] = {
-    "base": ["ALREADY_IMPORTING", "_importing", "one_import_at_a_time", "NOT_LISTENING_OR_READING", "ImportError_", "_parse_time", "_existing_keys", "FORBIDDEN_WORDS", "read_only", "_normalize_id",
+    "base": ["ALREADY_IMPORTING", "_importing", "one_import_at_a_time", "ORPHANS", "NAMED_ORPHANS", "ImportError_", "_parse_time", "FORBIDDEN_WORDS", "read_only",
              "_insert", "LANGUAGE_COLUMNS", "_language_from_source", "_build_row", "_EPISODE_TITLE", "split_episode_title",
-             "MAX_IMPORTED_SECONDS", "duration_seconds"],
-    "matching": ["_epoch_slow", "_epoch", "_playback_index", "_already_there", "_remember", "_known_users", "_known_items"],
+             "MAX_IMPORTED_SECONDS", "duration_seconds", "OLDEST_PLAY", "plain", "failed_import"],
+    "matching": ["_epoch_slow", "_epoch", "merged_keys", "_note_merged", "_known_keys", "_put_back_times", "_span", "TimeIndex", "_playback_index",
+                 "_already_there", "_remember", "_known_users", "_known_items"],
     "creation": ["create_from_jellyfin", "_plays_waiting_for", "_episodes_under_series", "_libraries_by_path", "_library_for",
-                 "_episode_in_library"],
+                 "_library_titles", "_under_another_id"],
     "linking": ["_unify_ids", "refresh_playback_metadata", "_orphan_item_ids", "_relink",
-                "_link_by_tmdb", "_orphan_records", "_link_by_name", "_link_by_episode_number",
+                "_orphan_records", "_only_one", "_link_by_name", "_link_by_episode_number",
                 "link_imported_history"],
-    "pbr": ["PBR_QUERY", "PBR_QUERY_WITHOUT_ROWID", "_body_without_key", "playback_reporting_available",
+    "pbr": ["PBR_QUERY", "PBR_QUERY_WITHOUT_ROWID", "PLUGIN_PATH", "PluginError", "_ask_plugin", "playback_reporting_available",
             "import_playback_reporting", "PBR_TSV_COLUMNS", "_tsv_columns", "import_playback_reporting_tsv",
-            "_process_pbr", "_store_pbr"],
-    "jellystat": ["_jellystat_item_type", "JELLYSTAT_TABLES", "_find_jellystat_rows", "_pick", "_by_source",
+            "_process_pbr", "_read_records", "_store_pbr"],
+    "jellystat": ["_jellystat_item_type", "JELLYSTAT_TABLES", "_find_jellystat_rows", "_in_ascii", "_NOT_ASCII", "_RECORD_IDS", "_without_streams", "_pick", "_by_source",
                   "_read_record", "_fix_redirected", "_row_from_record", "_store_jellystat", "import_jellystat_json"],
     "cleanup": ["CAP_MULTIPLE", "cap_nonsense_durations", "duplicate_playback_groups", "merge_duplicate_playback",
-                "duplicate_playback_count"],
+                "duplicate_playback_count", "_LANGUAGE_COLUMNS", "unify_languages"],
     "duplicates": ["LENGTH_TOLERANCE_S", "MAX_GAP_S", "_title_for_comparison", "_import_exists",
                    "import_duplicate_groups", "_belong_together", "_completeness", "merge_import_duplicates",
-                   "import_duplicate_count", "misplaced_episode_rows"],
+                   "import_duplicate_count", "_sources", "_ours", "_series"],
     "orphans": ["orphan_playback_count", "stale_name_rows", "unify_names", "orphan_items_count", "LOOKUP_LIMIT",
                 "look_up_orphans_in_jellyfin", "REASON_ID", "REASON_ONE_MATCH", "REASON_SEVERAL_MATCHES",
                 "REASON_SERIES_EXISTS", "REASON_NO_SERIES", "REASON_KNOWS_SERIES", "REASON_NOTHING", "REASON_LABELS",
-                "ANALYSIS_LIMIT", "analyse_orphans", "candidates_for_orphan", "assign_manually", "relink_orphans",
-                "repair_episode_links"],
+                "ANALYSIS_LIMIT", "analyse_orphans", "candidates_for_orphan", "assign_manually", "relink_orphans"],
     "tidy": ["_tidy_steps", "tidy_data", "import_summary"],
 }
 FILES = list(SUBMODULES)
@@ -98,7 +98,7 @@ MAY = {
     "base": set(), "matching": {"base"}, "creation": {"base"}, "linking": {"base", "creation"},
     "pbr": {"base", "matching", "linking"}, "jellystat": {"base", "matching", "linking"},
     "cleanup": {"base", "matching"}, "duplicates": {"base", "matching"},
-    "orphans": {"base", "creation", "linking", "duplicates"}, "tidy": {"linking", "cleanup", "duplicates", "orphans"},
+    "orphans": {"base", "creation", "linking"}, "tidy": {"cleanup", "duplicates", "orphans"},
 }
 
 

@@ -111,16 +111,16 @@ print("--- without a tmdb id a duplicate is recognised by name and year ---")
 add_item("film-stary", "Zkouška", year=2019)
 add_item("film-novy", "Zkouška", year=2019)
 add_item("film-jiny", "Něco jiného", year=2019)
-found = scanner.duplicates_of_new(["film-novy"])
-check(found.get("film-novy") == ["film-stary"],
+found = scanner.older_alike(["film-novy"])
+check(found == ["film-stary"],
       f"an older one with the same name and year was found ({found})")
 check("film-jiny" not in str(found), "another movie does not get mixed in")
 
 add_item("dil-stary", "1. díl", kind="Episode", series="ser-1", season=1, episode=1)
 add_item("dil-novy", "1. díl", kind="Episode", series="ser-1", season=1, episode=1)
 add_item("dil-jiny", "2. díl", kind="Episode", series="ser-1", season=1, episode=2)
-found = scanner.duplicates_of_new(["dil-novy"])
-check(found.get("dil-novy") == ["dil-stary"],
+found = scanner.older_alike(["dil-novy"])
+check(found == ["dil-stary"],
       f"for an episode the series and the season and episode numbers decide ({found})")
 
 print()
@@ -129,12 +129,12 @@ print("--- the TMDB id decides, not the name ---")
 # duplicate would not be found; the tmdb id survives.
 add_item("tmdb-stary", "Zkouška jinak", year=2001, tmdb="12345")
 add_item("tmdb-novy", "Zkouška úplně jinak", year=2002, tmdb="12345")
-found = scanner.duplicates_of_new(["tmdb-novy"])
-check(found.get("tmdb-novy") == ["tmdb-stary"],
+found = scanner.older_alike(["tmdb-novy"])
+check(found == ["tmdb-stary"],
       f"the same tmdb id is enough, although the name and the year do not fit ({found})")
 
 add_item("tmdb-jiny", "Něco", year=2001, tmdb="99999")
-found = scanner.duplicates_of_new(["tmdb-jiny"])
+found = scanner.older_alike(["tmdb-jiny"])
 check(not found, "another tmdb id does not pair")
 
 # For an episode the tmdb id is the SERIES' - on its own it would merge a whole season.
@@ -144,14 +144,14 @@ add_item("ep-2", "2. díl", kind="Episode", series="s-2", season=1, episode=2,
          tmdb="777")
 add_item("ep-1-novy", "1. díl", kind="Episode", series="s-2", season=1, episode=1,
          tmdb="777")
-found = scanner.duplicates_of_new(["ep-1-novy"])
-check(found.get("ep-1-novy") == ["ep-1"],
+found = scanner.older_alike(["ep-1-novy"])
+check(found == ["ep-1"],
       f"for an episode the season and episode numbers are added to tmdb ({found})")
 check("ep-2" not in str(found), "the second episode is not merged")
 
 add_item("ep-bez-cisla", "Speciál", kind="Episode", series="s-2", season=None,
          episode=None, tmdb="777")
-found = scanner.duplicates_of_new(["ep-bez-cisla"])
+found = scanner.older_alike(["ep-bez-cisla"])
 check(not found,
       f"an episode without a number is not paired by tmdb at all ({found})")
 
@@ -162,8 +162,9 @@ client = FakeClient(known={"film-novy"})      # Jellyfin no longer knows the old
 result = asyncio.run(scanner.straighten_after_new(client, ["film-novy"]))
 check(client.queries and "film-stary" in client.queries[0],
       "Jellyfin was shown the old ItemId directly")
-check(result["archived"] == 1, f"the old one went to the archive ({result})")
-check(state("film-stary") == (1, 0), f"and is empty ({state('film-stary')})")
+check(result == ["film-stary"] and state("film-stary") == (1, 3), f"the old one is in the archive ({result})")
+scanner.merge_archive_into_live(certain_only=True, replaced=result)
+check(state("film-stary") == (-1, 0), f"and goes into the new one from there, nothing of it is left ({state('film-stary')})")
 check(state("film-novy") == (0, 3),
       f"the history is on the new one ({state('film-novy')})")
 
@@ -174,7 +175,7 @@ add_item("kopie-nova", "Dvakrát", year=2020)
 add_plays("kopie", "kopie-stara", 2)
 client = FakeClient(known={"kopie-stara", "kopie-nova"})
 result = asyncio.run(scanner.straighten_after_new(client, ["kopie-nova"]))
-check(result["archived"] == 0, f"nothing was archived ({result})")
+check(result == [], f"nothing was archived ({result})")
 check(state("kopie-stara") == (0, 2),
       f"the old copy kept its history ({state('kopie-stara')})")
 check(state("kopie-nova") == (0, 0), "and the new one stayed empty")
@@ -184,12 +185,12 @@ print("--- without newcomers nobody asks Jellyfin ---")
 client = FakeClient(known=set())
 result = asyncio.run(scanner.straighten_after_new(client, []))
 check(not client.queries, "no request")
-check(result["archived"] == 0, "and nothing changed")
+check(result == [], "and nothing changed")
 
 add_item("samotny", "Sám doma", year=1990)
 client = FakeClient(known={"samotny"})
 result = asyncio.run(scanner.straighten_after_new(client, ["samotny"]))
-check(not client.queries and result["duplicate_count"] == 0,
+check(not client.queries and result == [],
       "a title without a duplicate is not handled at all")
 
 print()

@@ -48,7 +48,7 @@ os.environ["JELLYFIN_API_KEY"] = "test-key"
 os.environ["JELLYSCOPE_DEMO"] = "0"
 
 from jellyscope import (collector, db, importers, insights, langstats,
-                        scanner, stats)  # noqa: E402
+                        same_title, scanner, stats)  # noqa: E402
 
 failures = 0
 
@@ -75,33 +75,20 @@ def episode(number: int, ident: str | None = None) -> dict[str, Any]:
     }
 
 
-def movie(ident: str, tmdb: str) -> dict[str, Any]:
-    return {"Id": ident, "Name": "Duna", "Type": "Movie",
-            "RunTimeTicks": 72_000_000_000, "ProviderIds": {"Tmdb": tmdb}}
-
-
 print("--- an episode is identified not by tmdb but by tmdb + season + episode ---")
 episodes = [episode(i) for i in range(1, 6)]
 check(len({scanner.tmdb_id_of(d) for d in episodes}) == 1,
       "all episodes have the same tmdb (it is the series' id)")
-identity = [scanner.item_identity(d) for d in episodes]
-check(len(set(identity)) == 5, f"but each has its own identity ({identity[:2]}…)")
-check(scanner.item_identity(movie("f1", "999")) == ("999", -1, -1),
-      "for a movie the season and the episode are -1")
-
-# An episode without a number cannot be determined unambiguously - such is better not merged.
-without_number = episode(9)
-without_number["IndexNumber"] = None
-check(scanner.item_identity(without_number) is None,
-      "an episode without a number is not merged at all")
+known = same_title.titles([scanner.title_row(d) for d in episodes])
+check([[r["id"] for r in same_title.same(scanner.title_row(episode(i, "another")), known)] for i in range(1, 6)] == [[f"ep-{i}"] for i in range(1, 6)],
+      "but each is only itself")
 
 
 print()
 print("--- the episodes' history does not merge at a scan ---")
 now = db.utcnow()
 rows = [scanner._item_row(d, "lib", {}, now) for d in episodes]
-pairs = [(scanner.item_identity(d), d["Id"]) for d in episodes]
-scanner._write_batch(list(rows), [], list(pairs), True)
+scanner._write_batch(list(rows), [], [], True)
 
 with db.connect() as conn:
     conn.execute("INSERT INTO libraries (id, name, synced_at) VALUES ('lib','Seriály',?)",
@@ -123,8 +110,9 @@ def distribution() -> dict[str, int]:
 
 
 before = distribution()
-scanner._write_batch(list(rows), [], list(pairs), True)
-scanner._write_batch(list(rows), [], list(pairs), True)
+for _ in range(2):
+    scanner._write_batch(list(rows), [], [], True)
+    scanner.merge_archive_into_live(certain_only=True)
 check(distribution() == before,
       f"two more scans did not move the history ({distribution()})")
 check(len(distribution()) == 5, "each episode still has its own plays")
@@ -134,8 +122,9 @@ print()
 print("--- but a transcoded file MUST be merged ---")
 # This is why the merging came about: a new ItemId, the same episode.
 new_file = episode(3, ident="ep-3-hevc")
-scanner._write_batch([scanner._item_row(new_file, "lib", {}, now)], [],
-                     [(scanner.item_identity(new_file), "ep-3-hevc")], True)
+scanner._write_batch([scanner._item_row(new_file, "lib", {}, now)], [], [], True)
+scanner.archive(["ep-3"])
+scanner.merge_archive_into_live(certain_only=True)
 after = distribution()
 check("ep-3-hevc" in after and "ep-3" not in after,
       f"the history of the 3rd episode moved to the new file ({sorted(after)})")
@@ -273,7 +262,7 @@ check(by_label.get("Rod Draka", {}).get("detail_url") == "/series/ser-hod",
 check("Pilot" not in by_label,
       "two series have 'Pilot', so nothing is guessed and it does not belong among the titles")
 pilot_key = stats.title_key({"item_name": "Pilot"},
-                            stats._episodes_by_name())[0]
+                            stats._episodes_by_name({}))[0]
 check(pilot_key.startswith("item:"),
       f"and it is filed under no series ({pilot_key})")
 
@@ -769,31 +758,6 @@ with db.connect() as conn:
             (key, device, start, end, end, seconds))
 check(importers.duplicate_playback_count() - before == 1,
       "an unknown device does not prevent merging - otherwise the old version would slip away")
-
-
-print()
-print("--- merged episode history can be returned to the right episodes ---")
-# The consequence of the bug described at the top: everything hangs on one
-# episode, but the episode's name in the record stayed right.
-with db.connect() as conn:
-    conn.execute("DELETE FROM playback WHERE item_name LIKE '%díl%'")
-    for i in range(1, 5):
-        conn.execute(
-            """INSERT INTO playback (session_key, user_id, item_id, item_name,
-                                     series_name, started_at, last_seen_at,
-                                     watched_seconds, is_active)
-               VALUES (?, 'u1', 'ep-1', ?, 'Kancelář', ?, ?, 1800, 0)""",
-            (f"slite-{i}", f"{i}. díl", now, now))
-
-check(len(importers.misplaced_episode_rows()) == 3,
-      f"three of four hang on another episode ({len(importers.misplaced_episode_rows())})")
-repair = importers.repair_episode_links()
-check(repair["moved"] == 3, f"and they return ({repair})")
-
-where = {r["item_id"] for r in db.query_all(
-    "SELECT DISTINCT item_id FROM playback WHERE item_name LIKE '%díl%'")}
-check(len(where) == 4, f"each episode has its own plays again ({sorted(where)})")
-check(importers.repair_episode_links()["moved"] == 0, "the second time there is nothing to return")
 
 
 print()

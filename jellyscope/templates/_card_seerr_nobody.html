@@ -25,7 +25,7 @@
             {% call link(z.detail_url, {"class": "poster-name", "title": z.title}) %}{{ z.title or "–" }}{% endcall %}
             <div class="poster-meta">
                 {%- if z.user_name is defined %}{{ requester(z) }}{% endif -%}
-                {%- if z.available_at %}{% if z.user_name is defined %} &middot; {% endif %}{{ _("in the library since") }} {{ z.available_at | czech_date }}{% endif -%}
+                {%- if z.available_at %}{% if z.user_name is defined %} &middot; {% endif %}{{ _("in the library since") }} {{ z.available_at | date }}{% endif -%}
             </div>
         </div>
         {% endfor %}
@@ -51,6 +51,6 @@
         </table>
     </div>
     {% else %}
-    <p class="chart-empty">{{ _("Somebody has watched everything that was requested.") }}</p>
+    <p class="chart-empty">{{ _("Somebody has watched everything that was requested.") if d.available_count else _("No data yet") }}</p>
     {% endif %}
 </div>

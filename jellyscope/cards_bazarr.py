@@ -80,8 +80,7 @@ ROWS = insights.INSIGHT_ROWS
 
 
 def card_key(name: str) -> str:
-    """The card's key in the registry: `bazarr_<name>` - stored in the layouts of dashboards (before 1.9.0 the name was
-    Czech, converted by schema_names)."""
+    """The card's key in the registry: `bazarr_<name>` - stored in the layouts of dashboards."""
     return f"bazarr_{name}"
 
 
@@ -266,12 +265,11 @@ def _card(name: str, title: str, description: str, data: Callable[[Any], dict[st
     key = card_key(name)
 
     def compute(period: Any) -> dict[str, Any]:
-        if data is None:
-            return {key: live_data() if live_data else {}}
-        return {key: data(_once(bazarr_period, period))}
+        return {key: live_data() if live_data else data(_once(bazarr_period, period))}
 
-    return Card(key, title, description, f"_card_bazarr_{name}.html", compute, uses_period=data is not None,
-                width=width, area="arr", has_table_window=table_window, group=NAME, available=available)
+    return Card(key, title, description, f"_card_bazarr_{name}.html", compute, uses_period=live_data is None,
+                width=width, area="arr", has_table_window=table_window, group=NAME, available=available,
+                live_state=(lambda: bazarr.live_state) if live_data else None)
 
 
 CARDS: tuple[Card, ...] = (

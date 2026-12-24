@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_macros.html" import pager, method_badge, transcode_description, link with context %}
+{% from "_macros.html" import pager, method_badge, transcode_description, link, title_href with context %}
 {% block title %}{{ _("History") }} &middot; Jellyscope{% endblock %}
 
 {% block content %}
@@ -40,7 +40,7 @@
 
     {% if filter_active %}
     <div class="filters" style="margin-bottom:14px">
-        {% if day %}<span class="chip active">{{ _("Day") }}: {{ day }}</span>{% endif %}
+        {% if day %}<span class="chip active">{{ _("Day") }}: {{ day | chart_day }}</span>{% endif %}
         {% if period != 'all' and not day %}
             <span class="chip active">
                 {% if period == 'custom' %}
@@ -50,7 +50,7 @@
                 {% endif %}
             </span>
         {% endif %}
-        {% if user_id %}<span class="chip active">{{ user_name }}</span>{% endif %}
+        {% if user_id and not own_viewer %}<span class="chip active">{{ user_name }}</span>{% endif %}
         {% if kind == 'movies' %}<span class="chip active">{{ _("Movies") }}</span>{% endif %}
         {% if kind == 'series' %}<span class="chip active">{{ _("TV shows") }}</span>{% endif %}
         {% if kind == 'music' %}<span class="chip active">{{ _("Music") }}</span>{% endif %}
@@ -107,32 +107,15 @@
                    you find through Users - it can just be reached
                    straight from here. Whoever may not open it gets just the name. #}
                 <td class="strong">
-                    {% if row.user_id %}
-                        {% call link("/users/" ~ row.user_id) %}{{ row.user_name or '?' }}{% endcall %}
-                    {% else %}
-                        {{ row.user_name or '?' }}
-                    {% endif %}
+                    {% call link(row.user_id and "/users/" ~ row.user_id) %}{{ row.user_name or '?' }}{% endcall %}
                 </td>
 
-                {# A track leads to its row on the album's page (it has no page of its own),
-                   a title of the library to its detail. What neither the library nor music knows
-                   (a track without an album, an item deleted before the library's
-                   sync saw it) is just text - otherwise the link would lead to a 404. #}
-                <td class="truncate" title="{{ row.item_name }}">
-                    {% if row.music_track_id %}
-                        {% call link("/album/" ~ row.music_album_id ~ "#track-" ~ row.item_id if row.music_album_id else "") %}
-                            {% if row.music_artist %}<span class="muted">{{ row.music_artist }} &ndash;</span> {% endif %}
-                            {{ row.item_name }}
-                        {% endcall %}
-                    {% elif row.item_id and row.in_library %}
-                        {% call link("/item/" ~ row.item_id) %}
-                            {% if row.series_name %}<span class="muted">{{ row.series_name }} &ndash;</span> {% endif %}
-                            {{ row.item_name }}
-                        {% endcall %}
-                    {% else %}
-                        {% if row.series_name %}<span class="muted">{{ row.series_name }} &ndash;</span> {% endif %}
-                        {{ row.item_name }}
-                    {% endif %}
+                {# Where it leads: see the macro title_href. #}
+                <td class="truncate" title="{{ row.item_name or '' }}">
+                    {% call link(title_href(row)) %}
+                        {% if row.music_artist or row.series_name %}<span class="muted">{{ row.music_artist or row.series_name }} &ndash;</span> {% endif %}
+                        {{ row.item_name or '?' }}
+                    {% endcall %}
                     {% if row.height %}<span class="muted">&middot; {{ row.height | resolution(row.width) }}</span>{% endif %}
                 </td>
 
@@ -171,7 +154,7 @@
 
     {% if not rows %}
         <p class="chart-empty">
-            {{ _("No history yet. The collector records every playback from the moment Jellyscope runs. Older data can be imported from Playback Reporting or Jellystat (see Settings).") }}
+            {% if filter_active %}{{ _("Nothing found.") }}{% else %}{{ _("No history yet. The collector records every playback from the moment Jellyscope runs. Older data can be imported from Playback Reporting or Jellystat (see Settings).") }}{% endif %}
         </p>
     {% endif %}
 
@@ -227,17 +210,13 @@
             </select>
         </div>
 
+        {% for bound, label, value, example in (("since", _("From"), since_text, "2026-08-01"), ("until", _("To"), until_text, "2026-08-31")) %}
         <div class="filter-fields filter-custom" {{ 'hidden' if period != 'custom' }}>
-            <label for="f-since">{{ _("From") }}</label>
-            <input type="text" id="f-since" name="since" data-calendar value="{{ since_text or '' }}"
-                   placeholder="1.8.2026" inputmode="numeric" autocomplete="off">
+            <label for="f-{{ bound }}">{{ label }}</label>
+            <input type="text" id="f-{{ bound }}" name="{{ bound }}" data-calendar value="{{ value or '' }}"
+                   placeholder="{{ example | date }}" inputmode="{{ 'text' if date_notation()[2] else 'numeric' }}" autocomplete="off">
         </div>
-
-        <div class="filter-fields filter-custom" {{ 'hidden' if period != 'custom' }}>
-            <label for="f-until">{{ _("To") }}</label>
-            <input type="text" id="f-until" name="until" data-calendar value="{{ until_text or '' }}"
-                   placeholder="31.8.2026" inputmode="numeric" autocomplete="off">
-        </div>
+        {% endfor %}
 
         <div class="filter-fields">
             <label for="f-method">{{ _("Method") }}</label>

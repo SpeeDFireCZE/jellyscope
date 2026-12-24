@@ -50,7 +50,7 @@ def running() -> list[dict]:
 
 
 db.init_db()
-demodata.prepare(quiet=True)
+demodata.prepare()
 
 print("--- after the seed the stream runs ---")
 check(len(running()) == 1, "the made-up stream is in Právě se hraje")

@@ -8,19 +8,13 @@ import logging
 from datetime import datetime, timedelta
 from typing import Any
 
-from .. import db, i18n
-from ..jellyfin import (
-    JellyfinClient,
-    JellyfinError,
-    extract_streams,
-    extract_tech_from_item,
-)
-from ..webhooks import sources as webhook_sources
+from .. import db, i18n, same_title
+from ..jellyfin import JellyfinClient, JellyfinError
+from ..webhooks.new_titles import around_sync
 from .copies import recount_copies_after_sync
-from .merging import archive, duplicates_of_new, move_history
-from .series_genres import fill_series_genres
-from .sync import _item_row, _save_new_items, _sync_libraries, _sync_users
+from .sync import _save_new_items, _sync_libraries, _sync_users
 from .task_state import (
+    _add_progress,
     _clear_progress,
     _clear_stop,
     _scan_lock,
@@ -29,7 +23,7 @@ from .task_state import (
     start_task_log,
 )
 from .tech_scan import run_tech_scan
-from .writing import _forget_images, _write_items, save_streams
+from .writing import _forget_images, archive, merge_archive_into_live
 
 log = logging.getLogger("jellyscope.scanner")
 
@@ -74,59 +68,51 @@ def _last_added() -> str | None:
     return (when - timedelta(minutes=RECENT_OVERLAP_MINUTES)).strftime(db.TIME_FORMAT)
 
 
+def _last_read() -> str | None:
+    """When the last sync of titles that went through began; None = none has yet."""
+    return db.query_value("SELECT MAX(started_at) FROM scan_log WHERE kind IN ('library', 'recent') AND status = 'done'")
+
+
+async def _with_old_dates(client: JellyfinClient, library_id: str, since: str | None, sent: set[str]) -> list[dict[str, Any]]:
+    """New titles whose files carry an old time: unpacked or copied with their times kept, or dated by Sonarr and Radarr
+    by the release. Jellyfin files them among those of years ago, where the quick sync does not look - but it knows when it
+    wrote them. Without this they came only with the full sync at night (the audit of 22 Dec 2026)."""
+    if since is None:
+        return []
+    ids = [item_id for item_id in await client.saved_since(since, library_id) if item_id not in sent]
+    here = {row["id"] for row in await asyncio.to_thread(
+        db.query_all_in, "SELECT id FROM items WHERE is_missing = 0 AND id IN ({})", ids)}
+    new = [item_id for item_id in ids if item_id not in here]
+    return await client.items_by_ids(new) if new else []
+
+
 async def refresh_item(item_id: str) -> dict[str, Any]:
     """Download one single item from Jellyfin again.
 
     What it is for: you fix the metadata of one movie in Jellyfin (a wrong year, a swapped name, a missing stream
     language) and want to see it here right away, without starting the sync of the whole library for it.
 
-    We do exactly what the sync does - only for one id: the values are read again, the streams rewritten, and
-    with the source "ffprobe" the file is measured again right away. Jellyfin is only **read** meanwhile (GET
+    We do exactly what the sync does - only for one id: the values are read again, the streams and versions rewritten,
+    and with the source "ffprobe" the file is measured again right away. Jellyfin is only **read** meanwhile (GET
     /Items).
 
     We do not take the lock: it is one request and one write. When a big sync is running, they will not get in
     each other's way - this item is written twice in a row the same at most.
     """
-    stored = db.query_one("SELECT * FROM items WHERE id = ?", (item_id,))
+    stored = await asyncio.to_thread(db.query_one, "SELECT name, library_id FROM items WHERE id = ?", (item_id,))
     if stored is None:
         return {"status": "error", "message": "There is no such item in the database."}
-
-    try:
-        async with JellyfinClient(*db.jellyfin_connection()) as client:
-            found = await client.items_by_ids([item_id])
-            await fill_series_genres(client, found, {})
-    except JellyfinError as exc:
-        return {"status": "error", "message": i18n.error_text(exc)}
-
+    # The library from the stored record: Jellyfin does not send it in the answer and overwriting it with an empty one
+    # would drop the item from the overviews.
+    found, answer = await _read_again([item_id], stored["library_id"])
+    if found is None:
+        return answer
     if not found:
         # The item is no longer in Jellyfin. We do not delete it - the play history refers to it -, we only say it
         # out loud.
         return {"status": "error",
                 "message": "Jellyfin no longer knows this item. It disappeared from the library, or its ItemId changed."}
-
-    item = found[0]
-    use_jellyfin_tech = db.get_setting("tech_source") == "jellyfin"
-    tech = extract_tech_from_item(item) if use_jellyfin_tech else {}
-
-    # We take the library from the stored record: Jellyfin does not send it in the answer and overwriting it with
-    # an empty one would drop the item from the overviews.
-    row = _item_row(item, stored["library_id"], tech, db.utcnow())
-    await asyncio.to_thread(_write_items, [row], not use_jellyfin_tech)
-
-    if use_jellyfin_tech:
-        streams = extract_streams(item)
-        if streams:
-            await asyncio.to_thread(save_streams, item_id, streams)
-
-    result = {"status": "ok", "name": item.get("Name") or stored["name"]}
-
-    if not use_jellyfin_tech:
-        # With the source ffprobe the technical data are not taken from Jellyfin, so they would stay old after the
-        # refresh. We measure right away - it is one file.
-        tech_result = await run_tech_scan(only_missing=False, item_ids=[item_id])
-        result["tech"] = tech_result
-
-    return result
+    return {"status": "ok", "name": found[0].get("Name") or stored["name"], **answer}
 
 
 async def refresh_series(series_id: str) -> dict[str, Any]:
@@ -142,67 +128,45 @@ async def refresh_series(series_id: str) -> dict[str, Any]:
 
     Jellyfin is only read (GET /Items).
     """
-    episodes = db.query_all(
-        "SELECT id, library_id FROM items WHERE series_id = ?", (series_id,))
+    episodes = await asyncio.to_thread(db.query_all, "SELECT id, library_id FROM items WHERE series_id = ?", (series_id,))
     if not episodes:
         return {"status": "error", "message": "There is no such series in the database."}
-
     library = next((d["library_id"] for d in episodes if d["library_id"]), None)
-    ids = [str(d["id"]) for d in episodes]
-    use_jellyfin_tech = db.get_setting("tech_source") == "jellyfin"
-
-    try:
-        async with JellyfinClient(*db.jellyfin_connection()) as client:
-            found = await client.items_by_ids(ids)
-            await fill_series_genres(client, found, {})
-    except JellyfinError as exc:
-        return {"status": "error", "message": i18n.error_text(exc)}
-
+    found, answer = await _read_again([str(d["id"]) for d in episodes], library)
+    if found is None:
+        return answer
     if not found:
         return {"status": "error",
                 "message": "Jellyfin no longer knows any episode of this series."}
-
-    rows = []
-    streams: list[tuple[str, list[dict[str, Any]]]] = []
-    now = db.utcnow()
-    for item in found:
-        tech = extract_tech_from_item(item) if use_jellyfin_tech else {}
-        rows.append(_item_row(item, library, tech, now))
-        if use_jellyfin_tech:
-            found_streams = extract_streams(item)
-            if found_streams:
-                streams.append((str(item.get("Id")), found_streams))
-
-    # _write_items compares the image tags itself and forgets the changed ones.
-    await asyncio.to_thread(_write_items, rows, not use_jellyfin_tech)
-    for item_id, found_streams in streams:
-        await asyncio.to_thread(save_streams, item_id, found_streams)
-
-    # The series' poster: we have no item for it, so the tag has nothing to compare with - we forget it outright.
-    # Next time it is downloaded again.
-    _forget_images([series_id])
-
-    result: dict[str, Any] = {
-        "status": "ok",
-        "episode_count": len(found),
-        "name": next((i.get("SeriesName") for i in found if i.get("SeriesName")),
-                     ""),
-    }
-    if not use_jellyfin_tech:
-        # With the source ffprobe the technical data from Jellyfin would stay old.
-        result["tech"] = await run_tech_scan(
-            only_missing=False, item_ids=[str(i.get("Id")) for i in found])
+    await asyncio.to_thread(_forget_images, [series_id])
     log.info("series %s refreshed: %s episodes", series_id, len(found))
-    return result
+    return {"status": "ok", "episode_count": len(found),
+            "name": next((i.get("SeriesName") for i in found if i.get("SeriesName")), ""), **answer}
+
+
+async def _read_again(ids: list[str], library_id: str | None) -> tuple[list[dict[str, Any]] | None, dict[str, Any]]:
+    """The items Jellyfin still knows, written as the sync writes them (_save_new_items), and what more the answer says:
+    the measuring of their files. (None, the error's answer) when Jellyfin did not answer."""
+    use_jellyfin_tech = db.get_setting("tech_source") == "jellyfin"
+    try:
+        async with JellyfinClient(*db.jellyfin_connection()) as client:
+            found = await client.items_by_ids(ids)
+            await _save_new_items(client, found, library_id, use_jellyfin_tech)
+    except JellyfinError as exc:
+        return None, {"status": "error", "message": i18n.error_text(exc)}
+    if use_jellyfin_tech or not found:
+        return found, {}
+    # With the source ffprobe the technical data are not taken from Jellyfin, so they would stay old after the refresh.
+    # We measure right away.
+    return found, {"tech": await run_tech_scan(only_missing=False, item_ids=[str(i["Id"]) for i in found if i.get("Id")])}
 
 
 def _recent_message(since: str | None, added: int, seen: int,
-                    replaced: int = 0, recreated: int = 0) -> i18n.Message:
+                    replaced: int = 0, gone: int = 0) -> i18n.Message:
     """The message for the log of the task "recently added titles".
 
-    The sentences about the archive end with a full stop, the start of the message does not ("Nic noveho
-    (zkontrolovano 40)"). They used to be glued with ". ", and when something was archived for both reasons at
-    once, two full stops stood in a row in the log.
+    The sentences about the archive end with a full stop, the start of the message does not ("Nothing new (40
+    checked)"). They used to be glued with ". ", and with both of them two full stops stood in a row in the log.
     """
     if not since:
         message = i18n.Message("{n} newest titles (the library was empty)", n=added)
@@ -216,13 +180,9 @@ def _recent_message(since: str | None, added: int, seen: int,
     # When it was about replaced files, the task's log is to show it - otherwise "3 new titles" is confusing: they
     # are not new, only of another size.
     if since and added and replaced:
-        sentences.append(i18n.Message(
-            "{n} of them replaced an older file. Those are archived and their history "
-            "is attached.", n=replaced))
-    if recreated:
-        sentences.append(i18n.Message(
-            "{n} items stored earlier were created again by Jellyfin in the meantime; the old ones are in "
-            "the archive.", n=recreated))
+        sentences.append(i18n.Message("{n} of them replaced an older file and took over its history.", n=replaced))
+    if gone:
+        sentences.append(i18n.Message("{n} titles are no longer in Jellyfin; they are in the archive.", n=gone))
     if not sentences:
         return message
     # The first sentence has no full stop of its own ("3 new titles (40 checked)").
@@ -254,16 +214,14 @@ async def sync_recent(max_items: int = 2000) -> dict[str, Any]:
     if _scan_lock.locked():
         return {"status": "busy", "message": "Another task is already running."}
 
-    since = _last_added()
-
-    async with _scan_lock:
+    async with _scan_lock, around_sync("items"):         # no await between the question above and the lock
         _clear_stop()
-        scan_id = start_task_log("recent")
+        since, began = await asyncio.to_thread(_last_added), db.utcnow()
+        scan_id = await asyncio.to_thread(start_task_log, "recent")
         seen = 0
         new_ids: list[str] = []
         sent: set[str] = set()
-        straightened: dict[str, Any] = {}
-        review: dict[str, int] = {}
+        gone: list[str] = []
 
         try:
             async with JellyfinClient(*db.jellyfin_connection()) as client:
@@ -274,57 +232,49 @@ async def sync_recent(max_items: int = 2000) -> dict[str, Any]:
                 use_jellyfin_tech = db.get_setting("tech_source") == "jellyfin"
                 _start_progress("recent", 0)
 
+                last_read = await asyncio.to_thread(_last_read)
                 for library in libraries:
                     items = await client.recent_items(
                         since, cap=max_items, parent_id=library["id"])
-                    seen += len(items)
                     sent.update(str(i["Id"]) for i in items if i.get("Id"))
-                    new_ids.extend(await _save_new_items(
-                        items, library["id"], use_jellyfin_tech, client))
+                    items += await _with_old_dates(client, library["id"], last_read, sent)
+                    seen += len(items)
+                    new_ids += await _save_new_items(client, items, library["id"], use_jellyfin_tech)
+                    _add_progress(len(items))
 
                 # What we stored during that day and Jellyfin did not send now is checked by id - otherwise an episode
                 # from the time Jellyfin had not filed it under its series would hang there. Not when Jellyfin listed
                 # no library: a starting one finds nothing, and every title of the last day was archived (audit
                 # 14 Dec 2026, A4-05 - the rule of the full sync).
                 if since and libraries:
-                    review = await _review_recent(client, since, sent,
-                                                  use_jellyfin_tech)
+                    gone = await _review_recent(client, since, sent, use_jellyfin_tech)
 
                 # New titles often are not new titles but new FILES of the same title. It must be straightened right
                 # away - otherwise the same movie stands in the library twice until the full sync, and that is overnight.
                 #
                 # Inside `async with`: it needs to ask Jellyfin whether it still knows the old ItemId.
                 if new_ids:
-                    straightened = await straighten_after_new(client, new_ids)
-
-                # Items archived by the review without a successor at the same path may have had history. The tidy tries
-                # to attach it by the series and the episode number - unless the straightening a few lines above
-                # started it already.
-                if review.get("without_successor") and not straightened.get("tidied"):
-                    from .. import importers  # only here: importers reach the scanner
-
-                    await importers.tidy_data()
+                    gone += await straighten_after_new(client, new_ids)
+                # What went to the archive may have a successor an earlier run stored, and what is new may have been in
+                # the archive for long.
+                if new_ids or gone:
+                    await asyncio.to_thread(merge_archive_into_live, True, gone)
 
         except JellyfinError as exc:
             _clear_progress()
-            finish_task_log(scan_id, "error", message=exc)
+            await asyncio.to_thread(finish_task_log, scan_id, "error", message=exc)
             return {"status": "error", "message": i18n.error_text(exc)}
         except Exception as exc:  # noqa: BLE001
             _clear_progress()
             log.exception("the quick sync failed")
-            finish_task_log(scan_id, "error", message=exc)
+            await asyncio.to_thread(finish_task_log, scan_id, "error", message=exc)
             return {"status": "error", "message": i18n.translate_with("Unexpected error: {error}", None, error=exc)}
 
         _clear_progress()
         added = len(new_ids)
-        message = _recent_message(since, added, seen,
-                                  replaced=straightened.get("archived", 0),
-                                  recreated=review.get("archived", 0))
-        finish_task_log(scan_id, "done", total=seen, ok=added, message=message)
-        # The first sync of an empty library is no news: only titles added to a library we knew.
-        if since is not None:
-            webhook_sources.library_added(new_ids)
-
+        replaced, left = await asyncio.to_thread(_replaced_and_gone, new_ids, began, gone)
+        message = _recent_message(since, added, seen, replaced=replaced, gone=left)
+        await asyncio.to_thread(finish_task_log, scan_id, "done", total=seen, ok=added, message=message)
 
     # Only after the lock: the tech analysis takes it itself.
     #
@@ -344,9 +294,17 @@ async def sync_recent(max_items: int = 2000) -> dict[str, Any]:
             "since": since, "tech": tech}
 
 
+def _replaced_and_gone(new_ids: list[str], began: str, archived: list[str]) -> tuple[int, int]:
+    """How many of the new titles are only new files of titles the library had before the run began (they have it since the
+    old one came, same_title.take_over), and how many of the archived ones nothing has taken over."""
+    replaced = db.query_all_in("SELECT id FROM items WHERE (first_seen_at IS NULL OR first_seen_at < ?) AND id IN ({})", new_ids, (began,))
+    left = db.query_all_in("SELECT id FROM items WHERE is_missing = 1 AND id IN ({})", archived)
+    return len(replaced), len(left)
+
+
 async def _review_recent(client: JellyfinClient, since: str, sent: set[str],
-                         use_jellyfin_tech: bool) -> dict[str, int]:
-    """Recently stored items Jellyfin did not send in this run.
+                         use_jellyfin_tech: bool) -> list[str]:
+    """Recently stored items Jellyfin did not send in this run. Returns those that went to the archive.
 
     The quick sync sees only what Jellyfin sends - and during a scan the items change under one's hands. An
     episode first shows up not yet filed under its series, or Jellyfin creates it again under a new id when filing
@@ -356,13 +314,12 @@ async def _review_recent(client: JellyfinClient, since: str, sent: set[str],
     Here the same is done, only for the last day: every item added since `since` that did not come in this run
     is checked by id.
 
-    * Jellyfin does not know it -> into the archive. Exactly what the full sync would do with it; the history is
-      then attached to the live episode by the tidy.
+    * Jellyfin does not know it -> into the item with the same path when there is one, else into the archive. Exactly
+      what the full sync would do with it.
     * Jellyfin knows it (it only did not send it, say because of the cap) -> it is written again, with everything
       Jellyfin knows about it now.
 
-    Nothing is deleted here and nothing is merged by a guess - only what Jellyfin says about a particular id
-    decides.
+    Nothing is merged by a guess here - only what Jellyfin says about a particular id decides.
     """
     rows = await asyncio.to_thread(
         db.query_all,
@@ -374,7 +331,7 @@ async def _review_recent(client: JellyfinClient, since: str, sent: set[str],
     candidates = {str(r["id"]): r["library_id"] for r in rows
                   if str(r["id"]) not in sent}
     if not candidates:
-        return {"verified": 0, "archived": 0, "refreshed": 0}
+        return []
     ids = list(candidates)[:REVIEW_CAP]
 
     known = {str(i["Id"]): i for i in await client.items_by_ids(ids) if i.get("Id")}
@@ -385,19 +342,17 @@ async def _review_recent(client: JellyfinClient, since: str, sent: set[str],
     for item_id, item in known.items():
         by_library.setdefault(candidates[item_id], []).append(item)
     for library_id, items in by_library.items():
-        await _save_new_items(items, library_id, use_jellyfin_tech, client)
+        await _save_new_items(client, items, library_id, use_jellyfin_tech)
 
     unknown = [i for i in ids if i not in known]
-    archived = await asyncio.to_thread(archive, unknown)
+    await asyncio.to_thread(archive, unknown)
     pairs = await asyncio.to_thread(_successors_by_path, unknown)
-    moved = await asyncio.to_thread(move_history, pairs)
-
-    if archived:
+    await asyncio.to_thread(same_title.take_over, pairs)
+    gone = [i for i in unknown if i not in pairs]
+    if gone:
         log.info("quick sync: Jellyfin no longer knows %s recent items; they "
-                 "are in the archive", archived)
-    return {"verified": len(ids), "archived": archived,
-            "refreshed": len(known), "history": moved,
-            "without_successor": len(unknown) - len(pairs)}
+                 "are in the archive", len(gone))
+    return gone
 
 
 def _successors_by_path(old_ids: list[str]) -> dict[str, str]:
@@ -423,45 +378,39 @@ def _successors_by_path(old_ids: list[str]) -> dict[str, str]:
     return pairs
 
 
-async def straighten_after_new(client: JellyfinClient,
-                               new_ids: list[str]) -> dict[str, Any]:
-    """After new titles, straighten the library so that no duplicates stand in it.
+def older_alike(new_ids: list[str]) -> list[str]:
+    """The live titles that look like one of the newcomers.
 
-    Three steps, and each is here for another reason:
-
-    1. **find duplicates** - older items that look like the same thing,
-    2. **ask Jellyfin** whether it still knows them. This is the whole decision: what Jellyfin knows is a second copy
-       (4K beside 1080p) and must not be merged; what it does not know is a replaced file,
-    3. **tidy the data** - attach the archived item's history to the live one. There is a finished task for that,
-       so it is called, not copied.
-
-    Without step 2 "I have a movie in two qualities" would become one movie and half the history would disappear.
+    By the TMDB id, which survives transcoding, renaming the file and Jellyfin filling in another name; an episode by its
+    series and its numbers too, a film by its name and year (same_title). Whether it really is a replacement and not
+    a second copy is decided only by Jellyfin - see `straighten_after_new`.
     """
-    from .. import importers  # only here: importers reach the scanner
+    if not new_ids:
+        return []
+    rows = {row["id"]: row for row in db.query_all(f"SELECT {', '.join(same_title.COLUMNS)} FROM items WHERE is_missing = 0")}
+    live = same_title.titles(rows.values(), year_known=False)
+    found: set[str] = set()
+    for new_id in set(new_ids) & set(rows):
+        # Not an episode by the name of its series: two series of one name in a library are two.
+        by = same_title.EVERY_MARK if rows[new_id]["type"] != "Episode" else (same_title.BY_FILE, same_title.BY_SERIES, same_title.BY_TMDB)
+        found |= {str(old["id"]) for old in same_title.same(rows[new_id], live, by, year_known=False)}
+    return sorted(found)
 
-    suspected = await asyncio.to_thread(duplicates_of_new, new_ids)
-    if not suspected:
-        return {"duplicate_count": 0, "archived": 0, "tidied": None}
 
-    candidates = sorted({old for olds in suspected.values()
-                         for old in olds})
-    live = await client.items_by_ids(candidates)
-    known = {str(i["Id"]) for i in live if i.get("Id")}
-    replaced_ids = [old for old in candidates if old not in known]
+async def straighten_after_new(client: JellyfinClient, new_ids: list[str]) -> list[str]:
+    """After new titles, straighten the library so that no duplicates stand in it. Returns what was replaced: it is in
+    the archive now, and goes into the new title from there (writing.merge_archive_into_live).
 
-    archived = await asyncio.to_thread(archive, replaced_ids)
-    if archived:
-        log.info("after the new titles: %s replaced files went to the archive",
-                 archived)
-
-    # We must move the history ourselves: the tidy can attach an episode from the archive (by the season and episode
-    # number), but for a movie without a tmdb id it has nothing to tell it is the same title by. We know it - we just
-    # asked Jellyfin.
-    pairs = {old: new for new, olds in suspected.items()
-             for old in olds if old in set(replaced_ids)}
-    moved = await asyncio.to_thread(move_history, pairs)
-
-    # And then the usual tidy: episodes of series, orphan records, duplicates.
-    tidied = await importers.tidy_data() if archived else None
-    return {"duplicate_count": len(candidates), "archived": archived,
-            "history": moved, "tidied": tidied}
+    Jellyfin is asked whether it still knows the older items that look like the same thing. This is the whole decision:
+    what it knows is a second copy (4K beside 1080p) and must not be merged; what it does not know is a replaced file.
+    Without this "I have a movie in two qualities" would become one movie and half the history would disappear.
+    """
+    older = await asyncio.to_thread(older_alike, new_ids)
+    if not older:
+        return []
+    known = {str(item["Id"]) for item in await client.items_by_ids(older) if item.get("Id")}
+    replaced = [item_id for item_id in older if item_id not in known]
+    if replaced:
+        await asyncio.to_thread(archive, replaced)
+        log.info("after the new titles: %s files are gone from Jellyfin", len(replaced))
+    return replaced

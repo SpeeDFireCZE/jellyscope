@@ -14,7 +14,6 @@ import os
 import sys
 import tempfile
 import threading
-from datetime import UTC, datetime
 from pathlib import Path
 
 PROJECT = Path(__file__).resolve().parent.parent
@@ -55,20 +54,18 @@ check(with_token.get("Authorization") == "Bearer k" and with_token.get("X-Jellys
       and with_token.get("User-Agent") == f"Jellyscope/{__version__}", "the headers with a token", repr(with_token))
 without = delivery.headers("arr.health.problem", b"{}", "")
 check("Authorization" not in without and "X-Jellyscope-Signature" not in without, "no token: neither Bearer nor signature")
-body = delivery.payload("arr.health.problem", {"app": "sonarr"}, now=datetime(2026, 12, 18, 21, 30, tzinfo=UTC))
-check(json.loads(body) == {"event": "arr.health.problem", "time": "2026-12-18T21:30:00Z", "schema": 1,
-                           "source": {"app": "jellyscope", "version": __version__}, "data": {"app": "sonarr"}},
+real_utcnow, db.utcnow = db.utcnow, lambda: "2026-12-18 21:30:00"
+body = delivery.payload("arr.health.problem", {"app": "sonarr"})
+db.utcnow = real_utcnow
+message = json.loads(body)
+number = message.pop("id", "")
+check(message == {"event": "arr.health.problem", "time": "2026-12-18T21:30:00Z", "schema": 1,
+                  "source": {"app": "jellyscope", "version": __version__}, "data": {"app": "sonarr"}},
       "the message as the spec gives it", body.decode())
+check(len(number) == 32 and json.loads(delivery.payload("arr.health.problem", {})).get("id") != number,
+      "every message has an id of its own", number)
 
-# --- the retry ---------------------------------------------------------------------------------------------------------
-waits: list[float] = []
-
-
-async def fake_sleep(seconds: float) -> None:
-    waits.append(seconds)
-
-
-delivery.SLEEP = fake_sleep
+# --- one try -----------------------------------------------------------------------------------------------------------------
 HOOK = {"id": 1, "name": "Flowyard", "url": "https://flow.example/webhook/secret-path", "token": "tok-123456"}
 
 
@@ -84,25 +81,15 @@ def answering(*statuses: int, location: str = ""):
     return httpx.MockTransport(handler), seen
 
 
-def deliver(transport, retry: bool = True, hook=None) -> dict:
-    waits.clear()
-    return asyncio.run(delivery.deliver(hook or HOOK, "arr.health.problem", b"{}", retry=retry, transport=transport))
+def deliver(transport, hook=None) -> dict:
+    delivery.TRANSPORT = transport
+    return asyncio.run(delivery.deliver(hook or HOOK, "arr.health.problem", b"{}"))
 
 
-transport, seen = answering(503, 503, 200)
+transport, seen = answering(503)
 result = deliver(transport)
-check(result["ok"] and len(seen) == 3 and waits == [10, 50], "503, 503, 200: delivered on the third try",
-      f"{result} {len(seen)} {waits}")
+check(not result["ok"] and result["status"] == 503 and len(seen) == 1, "deliver() (the Try button): one try only", f"{result}")
 check(seen[0].headers.get("Authorization") == "Bearer tok-123456", "the token goes along")
-transport, seen = answering(503)
-result = deliver(transport)
-check(not result["ok"] and len(seen) == 3 and result["status"] == 503, "three failures: given up", f"{result}")
-transport, seen = answering(400)
-check(not deliver(transport)["ok"] and len(seen) == 1, "a 400 is not tried again")
-transport, seen = answering(429, 200)
-check(deliver(transport)["ok"] and len(seen) == 2, "a 429 is tried again")
-transport, seen = answering(503)
-check(not deliver(transport, retry=False)["ok"] and len(seen) == 1, "retry=False: one try only")
 
 transport, seen = answering(302, location="https://evil.example/steal")
 result = deliver(transport)
@@ -145,8 +132,8 @@ async def never_answers(request: httpx.Request) -> httpx.Response:
 def bounded(transport) -> dict | None:
     """One delivery, given five seconds at most (None when it did not finish in them)."""
     async def run() -> dict:
-        return await asyncio.wait_for(delivery.deliver(HOOK, "arr.health.problem", b"{}", retry=False,
-                                                       transport=transport), 5)
+        return await asyncio.wait_for(delivery.deliver(HOOK, "arr.health.problem", b"{}"), 5)
+    delivery.TRANSPORT = transport
     try:
         return asyncio.run(run())
     except TimeoutError:
@@ -217,46 +204,104 @@ check(hosts == ["one.example", "two.example"], "emit from a thread reaches every
 check(all(message["event"] == "playback.started" and message["data"] == {"user": "Adam"} for _, message in got),
       "they get the event and its data")
 
-# --- a receiver that is down: what waits behind it gets old and is dropped, the queue has a ceiling (review I1) ---
-clock = [0.0]
-delivery.CLOCK = lambda: clock[0]
+# --- the retries -------------------------------------------------------------------------------------------------------------
+# The time runs a thousand times faster here: a second of the delivery is a millisecond.
+import time  # noqa: E402
 
-
-async def advancing_sleep(seconds: float) -> None:
-    clock[0] += seconds
-
-
-delivery.SLEEP = advancing_sleep
-hits: list[str] = []
-
-
-def always_down(request: httpx.Request) -> httpx.Response:
-    if request.url.host == "one.example":
-        hits.append(json.loads(request.content)["data"]["n"])
-    return httpx.Response(503)
-
-
-delivery.TRANSPORT = httpx.MockTransport(always_down)
+delivery.SLEEP, delivery.CLOCK = (lambda seconds: asyncio.sleep(seconds / 1000)), (lambda: time.monotonic() * 1000)
 one = next(w for w in store.list_webhooks() if w["name"] == "One")
+store.save_webhook(one["id"], "One", "", "", ["playback.started", "library.added"], True)
+Tries = list[tuple[float, str, dict]]
 
 
-async def backlog() -> None:
-    runner = asyncio.create_task(delivery.run_forever())
-    await asyncio.sleep(0.02)
-    for n in (1, 2, 3):
-        delivery.emit("playback.started", {"n": n})
-    for _ in range(200):
+def tries_at_one(respond, emit, seconds: float = 200) -> Tries:
+    """What webhook One got within `seconds`: (when, the event, the message); `respond(event, how many so far)` = the answer."""
+    tries: Tries = []
+    started = delivery.CLOCK()
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        message = json.loads(request.content)
+        if request.url.host != "one.example":
+            return httpx.Response(204)
+        tries.append((delivery.CLOCK() - started, message["event"], message))
+        return httpx.Response(respond(message["event"], len(tries)))
+
+    async def run() -> None:
+        runner = asyncio.create_task(delivery.run_forever())
         await asyncio.sleep(0.01)
-    runner.cancel()
+        emit()
+        await delivery.SLEEP(seconds)
+        runner.cancel()
+        await asyncio.gather(runner, return_exceptions=True)
+
+    delivery.TRANSPORT = httpx.MockTransport(handler)
+    asyncio.run(run())
+    return tries
 
 
-asyncio.run(backlog())
-check(hits.count(1) == 3 and hits.count(2) == 3 and 3 not in hits,
-      "behind a receiver that is down, a message older than MAX_AGE is dropped, not sent late", f"{hits}")
+tries = tries_at_one(lambda event, n: 200 if n == 3 else 503, lambda: delivery.emit("playback.started", {"n": 1}))
+gaps = [int(b[0] - a[0]) for a, b in zip(tries, tries[1:])]
+check(len(tries) == 3 and gaps[0] >= 10 and gaps[1] >= 50, "503, 503, 200: delivered on the third try, after 10 and 50 s",
+      f"{gaps}")
+check(len({message["id"] for _, _, message in tries}) == 1 and delivery.recent(one["id"])[0]["ok"],
+      "a repeated try has the id of the first one", repr(delivery.recent(one["id"])[:1]))
+check(len(tries_at_one(lambda event, n: 503, lambda: delivery.emit("playback.started", {}))) == 3, "three failures: given up")
+check(len(tries_at_one(lambda event, n: 400, lambda: delivery.emit("playback.started", {}))) == 1, "a 400 is not tried again")
+check(len(tries_at_one(lambda event, n: 429 if n == 1 else 200, lambda: delivery.emit("playback.started", {}))) == 2,
+      "a 429 is tried again")
+
+
+def two_kinds() -> None:
+    for n in (1, 2):
+        delivery.emit("library.added", {"n": n})
+    delivery.emit("playback.started", {"n": 3})
+
+
+# One automation of the receiver answers 500: its two messages held the queue for two minutes and the playback behind
+# them was dropped (the audit of 22 Dec 2026, A1-17).
+tries = tries_at_one(lambda event, n: 500 if event == "library.added" else 204, two_kinds)
+order = [event for _, event, _ in tries]
+check(order[:3] == ["library.added", "library.added", "playback.started"],
+      "a message that fails holds back nobody: the ones behind it go before its next try", f"{order}")
+check(order.count("library.added") == 6 and order.count("playback.started") == 1, "and it has its three tries all the same")
+
+clock = [0.0]
+
+
+def slow(event: str, n: int) -> int:
+    """Takes 40 seconds with each message - by the delivery's clock, whatever the speed of this machine."""
+    clock[0] += 40
+    return 204
+
+
+def five() -> None:
+    for n in range(1, 6):
+        delivery.emit("playback.started", {"n": n})
+
+
+delivery.CLOCK = lambda: clock[0]
+tries = tries_at_one(slow, five)
+check([message["data"]["n"] for _, _, message in tries] == [1, 2, 3],
+      "behind a slow receiver a message older than MAX_AGE is dropped, not sent late", f"{[(int(w), m['data']['n']) for w, _, m in tries]}")
 dropped = [line for line in delivery.recent(one["id"]) if "dropped" in line["error"]]
-check(len(dropped) >= 1 and not dropped[0]["ok"], "the drop shows in the recent deliveries", repr(dropped[:1]))
+check(len(dropped) == 2 and not dropped[0]["ok"], "the drop shows in the recent deliveries", repr(dropped[:1]))
 
-delivery.SLEEP, delivery.CLOCK = fake_sleep, __import__("time").monotonic
+
+def switched_off(status: int):
+    """The administrator switches the webhook off while its first message is on the way."""
+    def respond(event: str, n: int) -> int:
+        store.save_webhook(one["id"], "One", "", "", ["playback.started"], False)
+        return status
+    return respond
+
+
+delivery.CLOCK = time.monotonic
+check(len(tries_at_one(switched_off(204), five)) == 1, "a webhook switched off meanwhile gets nothing more of its queue")
+store.save_webhook(one["id"], "One", "", "", ["playback.started"], True)
+check(len(tries_at_one(switched_off(503), lambda: delivery.emit("playback.started", {}))) == 1, "nor the next try of a failed message")
+store.save_webhook(one["id"], "One", "", "", ["playback.started"], True)
+
+delivery.SLEEP, delivery.CLOCK = asyncio.sleep, time.monotonic
 seen_n: list[int] = []
 
 
@@ -273,14 +318,14 @@ async def flood_then_delete() -> None:
     await asyncio.sleep(0.02)
     webhook = store.subscribers("playback.started")[0]
     for n in range(delivery.MAX_QUEUE + 5):
-        delivery._enqueue(webhook, "playback.started", delivery.payload("playback.started", {"n": n}))
+        delivery._put(delivery._Message(webhook, "playback.started", delivery.payload("playback.started", {"n": n}), delivery.CLOCK()))
     for _ in range(200):
         if len(seen_n) >= delivery.MAX_QUEUE:
             break
         await asyncio.sleep(0.01)
     seen_n.append(-1)
     other = store.subscribers("library.added")[0]
-    delivery._enqueue(other, "library.added", delivery.payload("library.added", {"n": 999}))
+    delivery._put(delivery._Message(other, "library.added", delivery.payload("library.added", {"n": 999}), delivery.CLOCK()))
     store.delete_webhook(other["id"])
     await asyncio.sleep(0.2)
     runner.cancel()
@@ -290,6 +335,26 @@ asyncio.run(flood_then_delete())
 check(seen_n[:-1] == list(range(5, delivery.MAX_QUEUE + 5)) and seen_n[-1] == -1,
       "a full queue drops its oldest messages", f"{seen_n[:3]}... {len(seen_n)}")
 check(999 not in seen_n, "a webhook deleted meanwhile gets nothing of its queue")
+
+# --- the application has threads for a dead name server too ---------------------------------------------------------------
+# Finding an address waits in the thread pool of asyncio.to_thread - on a small server 5 to 8 threads. With a dead name
+# server the webhooks took them all and the collector's write waited 13 s (the audit of 22 Dec 2026, A1-18).
+from jellyscope.web.start import lifespan  # noqa: E402
+
+
+async def many_blocked() -> float:
+    async with lifespan(None):
+        blocked = [asyncio.create_task(asyncio.to_thread(time.sleep, 1.0)) for _ in range(store.MAX_WEBHOOKS)]
+        await asyncio.sleep(0.1)
+        started = time.monotonic()
+        await asyncio.to_thread(lambda: None)
+        waited = time.monotonic() - started
+        await asyncio.gather(*blocked)
+        return waited
+
+
+waited = asyncio.run(many_blocked())
+check(waited < 0.5, "every webhook waiting for a name server leaves a thread for the collector", f"{waited:.2f} s")
 
 got.clear()
 os.environ["JELLYSCOPE_DEMO"] = "1"

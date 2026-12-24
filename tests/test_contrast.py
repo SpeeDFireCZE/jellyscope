@@ -127,7 +127,7 @@ print("--- text in a state's or the application's colour: at least 4.5 : 1 ---")
 # --serious and --accent gave 2.4-4.4 : 1 as text in the light theme. Each has its --*-text.
 for theme, blocks in THEMES.items():
     p = compose(blocks)
-    for text in ("--good-text", "--warning-text", "--serious-text", "--accent-text"):
+    for text in ("--good-text", "--warning-text", "--serious-text", "--critical-text", "--accent-text"):
         worst = min((contrast(value_of(p, text), value_of(p, background)), background)
                     for background in ("--page", "--surface-1", "--surface-2"))
         check(worst[0] >= 4.5, f"{theme}: {text}", f"{worst[0]:.2f} : 1 on {worst[1]}")
@@ -136,6 +136,26 @@ for rule, token in ((".delta.up", "--good-text"), (".session-tags .badge.good {"
                     (".session-bitrate {", "--accent-text")):
     body = CSS[CSS.index(rule):CSS.index("}", CSS.index(rule))]
     check(f"color: var({token})" in body, f"{rule.rstrip(' {')} takes its text from {token}")
+
+# And the other way round: whatever colour a rule gives to its text, it is readable on the surfaces - the log's warnings
+# had 2.3 : 1, a button that looks like a link 3.5, a missing number in the classic dark look 3.3 (audit 22 Dec 2026).
+# --accent never stands on the second surface: a group's heading and the links of the release notes are on cards.
+NOT_ON_A_SURFACE = ("--ink-", "--accent-ink", "--page", "--y-")       # text on a coloured field, checked below
+text_rules: dict[str, list[str]] = {}
+for rule in re.finditer(r"([^{};]+)\{([^{}]*)\}", re.sub(r"/\*.*?\*/", "", CSS, flags=re.S)):
+    for token in re.findall(r"(?<![-\w])color:\s*var\((--[\w-]+)", rule.group(2)):
+        if not token.startswith(NOT_ON_A_SURFACE):
+            text_rules.setdefault(token, []).append(" ".join(rule.group(1).split()))
+check(len(text_rules) >= 8, f"the rules with a text colour were found ({sorted(text_rules)})")
+for theme, blocks in THEMES.items():
+    p = compose(blocks)
+    pale = []
+    for token, selectors in text_rules.items():
+        surfaces = ("--page", "--surface-1") if token == "--accent" else ("--page", "--surface-1", "--surface-2")
+        worst = min(contrast(value_of(p, token), value_of(p, background)) for background in surfaces)
+        if worst < 4.5:
+            pale.append(f"{token} {worst:.2f} in {selectors[:3]}")
+    check(not pale, f"{theme}: every rule's text colour", str(pale))
 
 print()
 print("--- text on a coloured background: at least 4.5 : 1 ---")
@@ -184,6 +204,9 @@ check("color: #fff" not in CSS[CSS.index(".stack-seg span"):CSS.index(".stack-se
 
 button = CSS[CSS.index(".btn.danger {"):CSS.index("}", CSS.index(".btn.danger {"))]
 check("var(--ink-critical)" in button, "the red button takes its text from --ink-critical")
+# White on the first series colour had 4.42 : 1; the accent is the shade made for it.
+button = CSS[CSS.index('[data-skin="classic"] .btn.primary {'):CSS.index("}", CSS.index('[data-skin="classic"] .btn.primary {'))]
+check("background: var(--accent)" in button, "the classic look's main button stands on the accent")
 
 # Hard-coded white on a theme colour. The selected day in the calendar (white
 # on --series-1) had 2.2 : 1 in the dark theme - the token check above did not

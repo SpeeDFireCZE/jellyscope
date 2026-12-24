@@ -13,22 +13,22 @@ B) The registry of apps is `jellyscope/arr/registry.py` - the only place that kn
 C) Every app has its own package (`arr/sonarr/`, `arr/radarr/`, …). One app's package imports neither
    another's package nor the registry, the door `arr/__init__.py` imports nothing and
    `import jellyscope.arr.<app>` in a clean process loads no other app. The shared package of Sonarr
-   and Radarr (`ArrKlient`, `arr.NAZVY`, …) is gone.
+   and Radarr (`ArrKlient`, `arr.NAZVY`, …) is gone. What the apps do the same way is in the shared
+   files beside the registry (`SHARED`, since 24. 12. 2026): they name no app, no app's table and
+   nothing only one app has (a series, an album) - they get it from the app's package.
 D) The statistics are by app (`stats/sonarr.py`, `stats/radarr.py`, …). The shared computations
    (`stats/shared.py`) know no app nor table. One app's statistics do not reach into another's
    tables; another app's data they take only through its public function (Bazarr: the import times of
    files from Sonarr and Radarr).
 E) The tables are by app (`sonarr_event`, `radarr_title`, …). The old shared `arr_event` and
-   `arr_titul` are known only by the conversion at start-up (db.py) and its test. One app's tables are
-   read only by its code.
+   `arr_titul` are known nowhere (no release had them). One app's tables are read only by its code.
 F) The cards and templates are by app (`cards_sonarr.py`, `_card_sonarr_*.html`, `arr_sonarr.html`,
    …). One app's cards and templates do not know another; the web (`web/arr.py`,
    `web/settings/arr.py`) and the cards' base (`cards_base.py`) know none - they ask the registry.
 G) The tests and recorded answers are by app (`tests/test_sonarr_*.py`, `tests/sonarr_responses/`, …).
-   There are only three shared `test_arr_*.py`: this guard, the registry of apps (with what concerns
-   several apps at once) and the conversion of the old tables. One app's test does not use another's
-   helpers nor its package's modules - except the listed relations (Bazarr and Seerr take data from
-   Sonarr and Radarr).
+   There are only two shared `test_arr_*.py`: this guard and the registry of apps (with what concerns
+   several apps at once). One app's test does not use another's helpers nor its package's modules -
+   except the listed relations (Bazarr and Seerr take data from Sonarr and Radarr).
 H) The guard catches what it should: over a copy of the tree into which a "growing together" is put on
    purpose (a call of another app's statistics from an app's package, another app's template, an app's
    table in shared code, another app's module in a test), it must report an error.
@@ -132,9 +132,14 @@ nowhere(r"^\s*(from|import)\b[^#\n]*\bregistry\b", [ARR / "__init__.py"], "the d
 
 print("--- C) every app has its own package ---")
 APPS = ("sonarr", "radarr", "lidarr", "readarr", "bazarr", "prowlarr")
+SHARED = ("history_sync.py", "download_queue.py")
 under_arr = sorted(p.name for p in ARR.iterdir() if p.name != "__pycache__")
-check(under_arr == sorted(["__init__.py", "registry.py", *APPS]),
-      f"under jellyscope/arr/ there are only __init__.py, registry.py and the apps' folders ({under_arr})")
+check(under_arr == sorted(["__init__.py", "registry.py", *SHARED, *APPS]),
+      f"under jellyscope/arr/ there are only __init__.py, registry.py, the shared files and the apps' folders ({under_arr})")
+nowhere(rf"(?i){'|'.join(APPS)}|seerr|chaptarr|bookshelf|^\s*(from|import)\b[^#\n]*\bregistry\b", [ARR / name for name in SHARED],
+        "the shared files name no app and do not import the registry")
+nowhere(r"(?i)\b(series|episodes?|movies?|films?|albums?|tracks?|artists?|books?|authors?)\b", [ARR / name for name in SHARED],
+        "the shared files talk about nothing only one app has")
 door_imports = [node for node in ast.walk(ast.parse((ARR / "__init__.py").read_text(encoding="utf-8")))
                 if isinstance(node, (ast.Import, ast.ImportFrom)) and getattr(node, "module", "") != "__future__"]
 check(not door_imports, "the door arr/__init__.py imports nothing")
@@ -154,17 +159,12 @@ nowhere(r"\bArrKlient\b|\bArrError\b|\barr\.NAZVY\b|\barr\.APLIKACE\b|\bnastaven
 for app in APPS:
     nowhere(r"\bAPP\b|\b_(POSLEDNI|PRIKAZ|TITULY|LAST|LAST_COMMAND|TITLES)\b", sources(ARR / app, suffixes=(".py",)),
             f"the package {app} keeps no state in a dict with the app's single key")
-    progress_file = ARR / app / "progress.py"
-    if progress_file.is_file():
-        # Nobody reaches the live downloads' cache from outside (tests move the clock): a plain module value.
-        nowhere(r"\bprogress\.CACHE\b", sources(ARR / app, suffixes=(".py",)),
-                f"nobody refers to the live downloads' cache of the app {app}")
-        nowhere(r"\bCACHE\b", [progress_file], f"the live downloads of the app {app} have their cache as a plain module value")
 # In a clean process: what of jellyscope.arr loads with one app.
 environment = dict(os.environ, JELLYSCOPE_HOME=tempfile.mkdtemp())
 for app in () if OVER_COPY else APPS:
+    own = [app, *(name.removesuffix(".py") for name in SHARED)]
     code = (f"import sys, jellyscope.arr.{app}; "
-            f"print(sorted(m for m in sys.modules if m.startswith('jellyscope.arr.') and m.split('.')[2] != '{app}'))")
+            f"print(sorted(m for m in sys.modules if m.startswith('jellyscope.arr.') and m.split('.')[2] not in {own}))")
     run = subprocess.run([sys.executable, "-c", code], cwd=PROJECT, env=environment, capture_output=True, text=True, timeout=180)
     output = run.stdout.strip() or (run.stderr.strip().splitlines() or ["?"])[-1]
     check(run.returncode == 0 and output == "[]", f"import jellyscope.arr.{app} loads no other app nor the registry ({output[:160]})")
@@ -187,8 +187,6 @@ for app in APPS:
     nowhere(rf"^\s*(from|import)\b[^#\n]*\b({forbidden})\b", [STATS / f"{app}.py"], f"stats/{app}.py does not import another app's statistics")
     nowhere(r"\b(" + "|".join(others_list) + r")_(udalost|titul|hodina|vyzadane|indexer)\b|\barr_(event|titul)\b(?=[^\n]*app = '(" + "|".join(others_list) + r")')",
             [STATS / f"{app}.py"], f"stats/{app}.py does not read another app's tables")
-nowhere(r"\barr_event\b|\barr_titul\b", [STATS / "bazarr.py", STATS / "prowlarr.py", STATS / "seerr.py"],
-        "the statistics of Bazarr, Prowlarr and Seerr do not read the tables of Sonarr and Radarr")
 
 print("--- E) tables by app ---")
 for schema in ("schema.sql", "schema_postgres.sql"):
@@ -197,10 +195,7 @@ for schema in ("schema.sql", "schema_postgres.sql"):
                          "readarr_event", "readarr_title")
                if f"CREATE TABLE IF NOT EXISTS {t} (" not in schema_text]
     check(not missing, f"{schema} creates the tables of Sonarr, Radarr, Lidarr and Readarr ({missing})")
-MAY_OLD = {PACKAGE / "db.py", TESTS / "test_arr_table_conversion.py",
-           TESTS / "test_conversion_restore.py"}   # a restore drops the old names too (database step 1)
-nowhere(r"\barr_event\b|\barr_titul\b", [f for f in EVERYWHERE if f not in MAY_OLD],
-        "the old shared tables are known only by the conversion in db.py and its test")
+nowhere(r"\barr_event\b|\barr_titul\b", EVERYWHERE, "the old shared tables are known nowhere")
 APP_TABLES = {"sonarr": r"sonarr_(event|title)", "radarr": r"radarr_(event|title)", "lidarr": r"lidarr_(event|title)", "readarr": r"readarr_(event|title)", "bazarr": r"bazarr_event",
               "prowlarr": r"prowlarr_(hour|grab|indexer|sample)"}
 
@@ -297,10 +292,10 @@ for app, pattern in FOREIGN_WORDS.items():
             f"the cards and templates of the app {app} do not talk about what belongs to another app")
 
 print("--- G) tests and recorded answers by app ---")
-SHARED_TESTS = {"test_arr_tree.py", "test_arr_registry.py", "test_arr_table_conversion.py"}
+SHARED_TESTS = {"test_arr_tree.py", "test_arr_registry.py"}
 extra = sorted(f.name for f in TESTS.glob("test_arr_*.py") if f.name not in SHARED_TESTS)
 check(not extra and all((TESTS / name).is_file() for name in SHARED_TESTS),
-      f"there are only three shared *Arr tests: the tree guard, the registry of apps and the tables' conversion ({extra})")
+      f"there are only two shared *Arr tests: the tree guard and the registry of apps ({extra})")
 for app in APPS:
     folder = TESTS / f"{app}_responses"
     recordings = sorted(f.name for f in folder.glob("*.json"))
@@ -345,6 +340,8 @@ if not OVER_COPY:
          "the templates of the app sonarr refer to no other app's templates nor addresses"),
         ("jellyscope/templates/_radarr_downloading_body.html", '\n<a href="/arr/sonarr">vedle</a>\n',
          "the templates of the app radarr refer to no other app's templates nor addresses"),
+        ("jellyscope/arr/history_sync.py", "\n_cizi = 'Sonarr'\n", "the shared files name no app"),
+        ("jellyscope/arr/download_queue.py", "\n# the album's covers\n", "the shared files talk about nothing only one app has"),
         ("jellyscope/web/arr.py", '\n_DOTAZ = "SELECT COUNT(*) FROM sonarr_event"\n',
          "shared code names no app's table"),
         ("jellyscope/cards_base.py", '\n_DOTAZ = "SELECT 1 FROM prowlarr_hour"\n',

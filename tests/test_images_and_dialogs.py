@@ -186,7 +186,7 @@ db.set_setting("ui_max_streams", "2")
 
 # They have their own section in Settings - a note for next time, when choices of the look
 # are added: they belong there, not into General.
-sections = dict((k, n) for k, n, _a in web.SETTINGS_SECTIONS)
+sections = dict(web.SETTINGS_SECTIONS)
 check(i18n.translate(sections.get("interface", ""), "cs") == "Rozhraní",
       "the look has its own settings section")
 with TestClient(app) as client:
@@ -214,7 +214,6 @@ with TestClient(app) as client:
     # The *Arr and Seerr tables have ceilings of their own (tests/test_insights_limit.py watches them).
     check(web._limits() == {"stream_limit": 7, "stream_limit_mobile": 2,
                             "people_limit": 9, "people_limit_mobile": 4,
-                            "insights_row_limit": 10, "insights_row_limit_mobile": 5,
                             "table_limits": {"insights": (10, 5), "arr": (10, 5), "seerr": (10, 5), "music": (10, 5)}},
           f"and the values from the form were saved ({web._limits()})")
 db.set_setting("ui_max_streams", "2")

@@ -8,13 +8,15 @@ app's zone.
 
 Three notions almost everything stands on:
 
-* **Import** - a file taken into the library (`*FolderImported`). That is what "was added".
+* **Import** - a file taken into the library (`*FolderImported`). That is what "was added". Sonarr writes one record
+  per episode, so a file with several episodes is put together from its records (`_files`).
 * **The import's grab** - the grab (`grabbed`) with the same `download_id`, the last one before the import. The
   indexer, the client, the protocol and the source (RSS, search, a manual pick...) are taken from it. The Blackhole
   client does not report `download_id` with a grab - then the last not yet paired grab of the same item without
   `download_id` before the import is taken.
-* **Upgrade** - deleting a file with the reason `Upgrade`. Sonarr writes it when taking a better version, so it pairs
-  with an import of the same item within ten minutes (forward and back): that import is an upgrade, not a new
+* **Upgrade** - deleting a file with the reason `Upgrade`. Sonarr writes it when taking a better version, before the new
+  file is moved or copied into the library, so it pairs with the next import of the same item (within three hours - a
+  big file on a slow disk; stats/shared.py, `_pair_upgrades`): that import is an upgrade, not a new
   episode.
 
 Pairing and percentiles are computed in Python over rows picked by one query - SQL would need window functions for
@@ -25,6 +27,7 @@ from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Iterable
+from datetime import timedelta
 from typing import Any
 
 from .. import db
@@ -36,6 +39,7 @@ from .shared import (
     UNKNOWN,
     UPGRADE_PAIRING_WINDOW,
     _downloads,
+    _failed_downloads,
     _local,
     _pair_grabs,
     _pair_upgrades,
@@ -50,7 +54,9 @@ TRIGGERS = {"Rss": "automatic", "Search": "automatic", "UserInvokedSearch": "use
             "InteractiveSearch": "manual", "ReleasePush": "external"}
 
 _COLUMNS = ("arr_id, event_type, happened_at, title, title_id, episode, item_id, quality, resolution, size_bytes, indexer,"
-            " release_group, client, protocol, source, reason, download_id, released_at")
+            " release_group, client, protocol, source, reason, download_id, released_at, file_id")
+# The records of one file are written one after another; the same file_id later is another file (Sonarr installed anew).
+ONE_FILE = timedelta(minutes=1)
 
 
 def _is_import(row: dict[str, Any]) -> bool:
@@ -61,10 +67,36 @@ def _is_upgrade(row: dict[str, Any]) -> bool:
     return str(row["event_type"]).endswith("FileDeleted") and row["reason"] == "Upgrade"
 
 
+def _files(imports: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The imports (sorted by time) put together into files: one row per file, `parts` = the numbers of its records.
+
+    Sonarr writes an import per EPISODE, each with the size of the whole file. A file with two episodes ("S01E01E02",
+    most cartoons) was therefore two files with twice its gigabytes, and stood twice among the largest. Its records share
+    `file_id`; a record without one (its series was gone from Sonarr when the column came) is a file of its own.
+    """
+    files: list[dict[str, Any]] = []
+    open_files: dict[Any, dict[str, Any]] = {}
+    for i in imports:
+        key = (i["title_id"], i["file_id"])
+        file = open_files.get(key) if i["file_id"] else None
+        if file is None or _time(i["happened_at"]) - _time(file["happened_at"]) > ONE_FILE:
+            file = open_files[key] = {**i, "parts": set(), "episodes": set()}
+            files.append(file)
+        file["parts"].add(i["arr_id"])
+        if i["episode"]:
+            file["episodes"].add(i["episode"])
+    for file in files:
+        labels = sorted(file["episodes"], key=lambda label: [int(n) for n in label[1:].split("E")])
+        if len(labels) > 1:         # "S01E01-E02", over two seasons "S01E22-S02E01"
+            season = labels[0].split("E")[0]
+            file["episode"] = f"{labels[0]}-{labels[-1].removeprefix(season)}"
+    return files
+
+
 def _analysis(days: Any) -> dict[str, Any]:
     """The period's events with the neighbours needed for pairing, already paired.
 
-    A month before the period is picked too (grabs of the imports in the period) and ten minutes after it (the
+    A month before the period is picked too (grabs of the imports in the period) and three hours after it (the
     import of an upgrade right before the end). Only what is in the period counts into the numbers then.
     """
     period = _as_period(days)
@@ -88,14 +120,24 @@ def _analysis(days: Any) -> dict[str, Any]:
     failed_grabs = {g["arr_id"] for g in _pair_grabs(grabs, failed_by_end).values()}
     # A season pack is a grab per episode with one download_id: one download (stats/shared.py, _downloads).
     downloads = _downloads([g for g in grabs if g["happened_at"] < period.until], imported_grabs, failed_grabs)
+    files = _files(imports)
+    upgraded = {i["arr_id"] for i in import_by_upgrade.values()}
+    # One upgrade per file: the deletion of a file with two episodes is two records too, and so is its better version.
+    file_of = {part: f["arr_id"] for f in files for part in f["parts"]}
+    first: dict[Any, int] = {}
+    for d in upgrades:
+        cause = import_by_upgrade.get(d["arr_id"])
+        first.setdefault(file_of[cause["arr_id"]] if cause else ("alone", d["arr_id"]), d["arr_id"])
+    counted = set(first.values())
     return {
-        "imports": [i for i in imports if in_period(i)],
+        "imports": [f for f in files if in_period(f)],
         "grabs_list": [g for g in grabs if in_period(g)],
-        "upgrades": [d for d in upgrades if in_period(d)],
+        "upgrades": [d for d in upgrades if d["arr_id"] in counted and in_period(d)],
         "grab_imports": grab_imports,
         "upgrade_import": import_by_upgrade,
-        "upgrade_imports": {i["arr_id"] for i in import_by_upgrade.values()},
+        "upgrade_imports": {f["arr_id"] for f in files if f["parts"] & upgraded},
         "downloads": [d for d in downloads if in_period(d["grab"])],
+        "failed_downloads": _failed_downloads(grabs, [f for f in failed_by_end if in_period(f)]),
     }
 
 
@@ -134,15 +176,12 @@ def sonarr_heatmap(days: Any = 30, analysis: dict[str, Any] | None = None) -> li
     return grid
 
 
-def sonarr_largest(days: Any = 30, limit: int = 10) -> list[dict[str, Any]]:
+def sonarr_largest(days: Any = 30, limit: int = 10, analysis: dict[str, Any] | None = None) -> list[dict[str, Any]]:
     """The largest imported files in the period. `title_id` is the series' id in Sonarr (see sonarr_detail_links)."""
-    period = _as_period(days)
-    # `size_bytes IS NOT NULL`: PostgreSQL sorts NULL on top with DESC, SQLite at the bottom.
-    return [dict(r) for r in db.query_all(
-        "SELECT title, title_id, episode, size_bytes, happened_at, quality FROM sonarr_event"
-        " WHERE event_type LIKE ? AND happened_at >= ? AND happened_at < ? AND size_bytes IS NOT NULL"
-        " ORDER BY size_bytes DESC, happened_at DESC LIMIT ?",
-        ("%FolderImported", period.since, period.until, int(limit)))]
+    files = [i for i in (analysis or _analysis(days))["imports"] if i["size_bytes"] is not None]
+    files.sort(key=lambda i: (i["size_bytes"], i["happened_at"], i["arr_id"]), reverse=True)
+    keys = ("title", "title_id", "episode", "size_bytes", "happened_at", "quality")
+    return [{k: i[k] for k in keys} for i in files[:max(0, int(limit))]]
 
 
 # ---------------------------------------------------------------------------
@@ -282,14 +321,16 @@ def sonarr_upgrades(days: Any = 30, analysis: dict[str, Any] | None = None, titl
     upgrades = r["upgrades"]
     item_count = len({d["item_id"] for d in upgrades})
     transitions: Counter = Counter()
+    # Counted by the series' id, not by its name: two series may share one, and one renamed in Sonarr is one. The newest name holds.
     by_title: Counter = Counter()
-    title_id_by_name: dict[str, Any] = {}        # name -> the series' id in Sonarr (for the link, see sonarr_detail_links)
+    names: dict[Any, dict[str, Any]] = {}
     trigger_counts: Counter = Counter()
     for d in upgrades:
         new_import = r["upgrade_import"].get(d["arr_id"])
         transitions[(d["quality"] or UNKNOWN, (new_import or {}).get("quality") or UNKNOWN)] += 1
-        by_title[d["title"] or UNKNOWN] += 1
-        title_id_by_name.setdefault(d["title"] or UNKNOWN, d["title_id"])
+        key = d["title_id"] if d["title_id"] is not None else d["title"]
+        by_title[key] += 1
+        names[key] = {"title": d["title"] or UNKNOWN, "title_id": d["title_id"]}
         g = r["grab_imports"].get(new_import["arr_id"]) if new_import else None
         trigger_counts[_trigger(g["source"]) if g else "unknown"] += 1
     return {
@@ -298,8 +339,8 @@ def sonarr_upgrades(days: Any = 30, analysis: dict[str, Any] | None = None, titl
         "per_item": round(len(upgrades) / item_count, 2) if item_count else 0,
         "transitions": [{"z": old_quality, "to": new_quality, "count": n} for (old_quality, new_quality), n in
                      sorted(transitions.items(), key=lambda p: (-p[1], p[0]))],
-        "titles": [{"title": t, "count": n, "title_id": title_id_by_name.get(t)}
-                   for t, n in sorted(by_title.items(), key=lambda p: (-p[1], p[0]))[:max(0, int(titles))]],
+        "titles": [{**names[k], "count": n}
+                   for k, n in sorted(by_title.items(), key=lambda p: (-p[1], names[p[0]]["title"], str(p[0])))[:max(0, int(titles))]],
         "how": dict(trigger_counts),
         "how_all": dict(Counter(_trigger(g["source"]) for g in r["grabs_list"])),
     }
@@ -315,26 +356,23 @@ def sonarr_first() -> str:
                               (OLDEST_HISTORY,), default="") or "")
 
 
-def sonarr_failures(days: Any = 30) -> int:
-    """How many downloads failed in the period."""
-    period = _as_period(days)
-    return int(db.query_value(
-        "SELECT COUNT(*) FROM sonarr_event WHERE event_type = 'downloadFailed' AND happened_at >= ? AND happened_at < ?",
-        (period.since, period.until)) or 0)
+def sonarr_failures(days: Any = 30, analysis: dict[str, Any] | None = None) -> int:
+    """How many downloads failed in the period - releases, as in sonarr_indexer_reliability, not the items in them."""
+    return (analysis or _analysis(days))["failed_downloads"]
 
 
 # ---------------------------------------------------------------------------
 # Links into the library
 # ---------------------------------------------------------------------------
 
-def sonarr_library(title_ids: Iterable[Any] | None = None) -> dict[int, dict[str, str]]:
+def sonarr_library(title_ids: Iterable[Any]) -> dict[int, dict[str, str]]:
     """Sonarr's series that are in the library: {the series' id in Sonarr: the detail and the poster}.
 
     The value is `{"detail_url", "poster_id", "poster_tag"}`: the address of the detail in the library and the
     series' poster for the route /image/ (the same as "Recently added", so the same file in the image cache).
 
-    `title_ids` limits the search to the series the card really draws (a few dozen rows) - without them the whole
-    Sonarr library would be looked up in the library on every page load. Without them (`None`) all series.
+    Only for `title_ids`, the series the card really draws (a few dozen rows) - the whole Sonarr library would be
+    looked up on every page load otherwise.
 
     Only series that really are in the library - a series Sonarr is still downloading is not in the result and the
     card leaves it without a link (a link leading nowhere is worse than none). It pairs by the series' Jellyfin id
@@ -344,11 +382,8 @@ def sonarr_library(title_ids: Iterable[Any] | None = None) -> dict[int, dict[str
 
     An episode that disappeared from Jellyfin (`is_missing`) does not count.
     """
-    if title_ids is None:
-        rows = db.query_all("SELECT title_id, jellyfin_id FROM sonarr_title")
-    else:
-        rows = db.query_all_in("SELECT title_id, jellyfin_id FROM sonarr_title WHERE title_id IN ({})",
-                               sorted({int(i) for i in title_ids if isinstance(i, int)}))
+    rows = db.query_all_in("SELECT title_id, jellyfin_id FROM sonarr_title WHERE title_id IN ({})",
+                           sorted({int(i) for i in title_ids if isinstance(i, int)}))
     series_by_id = {id_without_dashes(r["series_id"]): {"detail_url": f"/series/{r['series_id']}", "poster_id": str(r["series_id"]),
                                                         "poster_tag": str(r["fingerprint"] or "")}
                     for r in db.query_all_in(
@@ -358,7 +393,7 @@ def sonarr_library(title_ids: Iterable[Any] | None = None) -> dict[int, dict[str
     return {r["title_id"]: series_by_id[r["jellyfin_id"]] for r in rows if r["jellyfin_id"] in series_by_id}
 
 
-def sonarr_detail_links(title_ids: Iterable[Any] | None = None) -> dict[int, str]:
+def sonarr_detail_links(title_ids: Iterable[Any]) -> dict[int, str]:
     """Where a series' link from the cards leads: {the series' id in Sonarr: the address of the detail in the library} (see sonarr_library)."""
     return {title_id: title["detail_url"] for title_id, title in sonarr_library(title_ids).items()}
 

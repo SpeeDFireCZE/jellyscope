@@ -155,7 +155,7 @@ ERRORS = ("not responding", "could not", "not answering", "Traceback")
 INCLUDE = {"includeBook": "true", "includeAuthor": "true"}
 
 db.init_db()
-demodata.prepare(quiet=True)
+demodata.prepare()
 catalog = demo_world.books()
 seed_warnings = list(WARNINGS)
 titles = {entry["title"] for entry in catalog}
@@ -220,7 +220,7 @@ check(all(last_import.get(entry["number"], {}).get("file_count") == entry["parts
 check(any(entry["parts"] > 1 for entry in catalog), "an audiobook in several files is among them")
 stored_titles = {row["title"] for row in db.query_all("SELECT DISTINCT title FROM readarr_event")}
 check(stored_titles == titles, f"the history names the demo's books, each once ({sorted(stored_titles ^ titles)})")
-library = stats.readarr_library()
+library = stats.readarr_library(range(1000))
 own = {n: library[n] for n in library if n in by_number}
 check(sorted(own) == sorted(by_number) and all(own[n]["book_id"] == by_number[n]["jellyfin_id"] for n in own),
       f"every book of the library is paired with its book, an audiobook with its first part ({sorted(set(own) ^ set(by_number))})")
@@ -330,7 +330,7 @@ base = datetime.now(UTC).replace(microsecond=0)
 
 def downloading_at(at: datetime) -> str:
     demo_world.now = lambda: at
-    readarr.progress._memory = None      # the card reads the queue again
+    readarr.progress.QUEUE.memory = None      # the card reads the queue again
     return card("arr_readarr_downloading")[1]
 
 
@@ -376,7 +376,7 @@ check(isinstance(recent, list) and bool(recent) and all(moment(r["date"]) >= sin
 
 demo_world.now = lambda: base
 whole_queue = answer("GET", "queue", page=1, pageSize=200, includeUnknownAuthorItems="true", **INCLUDE) or {}
-blocks = readarr.progress.blocks(whole_queue.get("records") or [])
+blocks = readarr.progress.QUEUE.blocks(whole_queue.get("records") or [])
 states = [block["state"] for block in blocks]
 check(2 <= len(blocks) <= 4 and whole_queue.get("totalRecords") == len(whole_queue.get("records") or []),
       f"the queue: 2-4 downloads ({len(blocks)}, {whole_queue.get('totalRecords')} records)")

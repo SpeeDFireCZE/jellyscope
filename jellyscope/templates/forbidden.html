@@ -6,16 +6,23 @@
 {% extends "base.html" %}
 {% block title %}{{ _("You cannot open this") }}{% endblock %}
 {% block content %}
-<div class="card" style="max-width:560px">
-    <div class="card-head">
-        <h2>{{ _("You cannot open this") }}</h2>
-        <p class="card-note">{{ _("this page is about other viewers or about the server settings") }}</p>
+<div class="page-head">
+    <div>
+        <h1>{{ _("You cannot open this") }}</h1>
+        <p class="subtitle">{{ _("this page is about other viewers or about the server settings") }}</p>
     </div>
+</div>
+<div class="card" style="max-width:560px">
+    {# A viewer from Jellyfin has statistics of their own; a reader's account belongs to no viewer. #}
     <p>
-        {{ _("You are signed in as a viewer, so you see your own playback and the title charts. What others watch, who connects from where, and the server settings belong to the administrator.") }}
+        {% if own_viewer %}
+            {{ _("You are signed in as a viewer, so you see your own playback and the title charts. What others watch, who connects from where, and the server settings belong to the administrator.") }}
+        {% else %}
+            {{ _("The administrator decides what your account sees, and this page is not part of it.") }}
+        {% endif %}
     </p>
     <div class="btn-row" style="margin-top:14px">
-        <a class="btn primary" href="/">{{ _("Back to my statistics") }}</a>
+        <a class="btn primary" href="/">{{ _("Back to my statistics") if own_viewer else _("Back to overview") }}</a>
     </div>
 </div>
 {% endblock %}

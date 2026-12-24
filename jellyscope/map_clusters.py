@@ -87,8 +87,8 @@ def clusters(places: list[dict[str, Any]]) -> list[dict[str, Any]]:
     nearest lower one). It ends with the level on which every place stands
     alone - or MAX_LEVEL, when some places are so close they never part.
 
-    The places are dicts from stats.hotspots (lat, lon, sekund, plays,
-    bajtu, divaci, popis).
+    The places are dicts from stats.hotspots (lat, lon, seconds, plays,
+    byte_count, viewers, description).
     """
     if not places:
         return []

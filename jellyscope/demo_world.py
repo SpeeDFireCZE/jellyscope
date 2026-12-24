@@ -292,27 +292,32 @@ def movie_release(movie: Mapping[str, Any]) -> datetime | None:
     """
     from . import demodata    # here, not above: demodata imports this module
 
-    for key, (_title, _days, hours) in demodata.NEW_MOVIES.items():
-        if movie.get("jellyfin_id") == jellyfin_id(key) and movie.get("added_at"):
-            return movie["added_at"] - timedelta(hours=hours)
-    return None
+    return _released(movie, next((key for key in demodata.NEW_MOVIES if movie.get("jellyfin_id") == jellyfin_id(key)), None), demodata.NEW_MOVIES)
+
+
+def _released(entry: Mapping[str, Any], key: str | None, new: Mapping[str, tuple]) -> datetime | None:
+    """When a title of the last weeks (`new`: demodata's NEW_... table, the hours from the release its last value) came out."""
+    return entry["added_at"] - timedelta(hours=new[key][-1]) if key is not None and entry.get("added_at") else None
+
+
+def _coming(moment: datetime, rows: Iterable[tuple], *names: str) -> list[dict[str, Any]]:
+    """The titles the library does not have yet (demodata's COMING_... table: key, title, `names`, days) as at `moment`, in
+    their order: key, title, `names`, year and `released` - at midnight UTC, that many days from the moment's day (before
+    it for one that is out already)."""
+    today = moment.astimezone(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
+    found = []
+    for key, title, *rest, days in rows:
+        released = today + timedelta(days=days)
+        found.append({"key": key, "title": title, **dict(zip(names, rest, strict=True)), "year": released.year, "released": released})
+    return found
 
 
 def coming_movies(moment: datetime) -> list[dict[str, Any]]:
-    """The movies the library does not have yet (demodata.COMING_MOVIES) as at `moment`, in their order.
-
-    key, title, tmdb_id, imdb_id, year and `released` - the digital release at midnight UTC, that many days from the
-    moment's day (before it for a movie out already). The made-up Radarr knows them: its calendar, missing and queue.
-    """
+    """The movies the library does not have yet (_coming) with their tmdb_id and imdb_id; `released` is the digital release.
+    The made-up Radarr knows them: its calendar, missing and queue."""
     from . import demodata    # here, not above: demodata imports this module
 
-    today = moment.astimezone(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
-    found = []
-    for key, title, days in demodata.COMING_MOVIES:
-        released = today + timedelta(days=days)
-        found.append({"key": key, "title": title, "tmdb_id": tmdb_id(key), "imdb_id": imdb_id(key), "year": released.year,
-                      "released": released})
-    return found
+    return [{**movie, "tmdb_id": tmdb_id(movie["key"]), "imdb_id": imdb_id(movie["key"])} for movie in _coming(moment, demodata.COMING_MOVIES)]
 
 
 # ---------------------------------------------------------------------------
@@ -334,10 +339,7 @@ def album_release(album: Mapping[str, Any]) -> datetime | None:
     """
     from . import demodata    # here, not above: demodata imports this module
 
-    key = _new_album_key(album)
-    if key is None or not album.get("added_at"):
-        return None
-    return album["added_at"] - timedelta(hours=demodata.NEW_ALBUMS[key][-1])
+    return _released(album, _new_album_key(album), demodata.NEW_ALBUMS)
 
 
 def album_upgrade(album: Mapping[str, Any]) -> timedelta | None:
@@ -352,23 +354,12 @@ def album_upgrade(album: Mapping[str, Any]) -> timedelta | None:
 
 
 def coming_albums(moment: datetime) -> list[dict[str, Any]]:
-    """The albums the library does not have yet (demodata.COMING_ALBUMS) as at `moment`, in their order.
-
-    key, title, artist, artist_number (the place in demodata.MUSIC_ARTISTS from 1), tracks, year and `released` - at
-    midnight UTC, that many days from the moment's day (before it for an album out already). The made-up Lidarr knows
-    them: its calendar, missing and queue.
-    """
+    """The albums the library does not have yet (_coming) with their artist, artist_number (the place in
+    demodata.MUSIC_ARTISTS from 1) and tracks. The made-up Lidarr knows them: its calendar, missing and queue."""
     from . import demodata    # here, not above: demodata imports this module
 
-    today = moment.astimezone(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
-    artists = {key: (number, name) for number, (key, name) in enumerate(demodata.MUSIC_ARTISTS, start=1)}
-    found = []
-    for key, title, artist, tracks, days in demodata.COMING_ALBUMS:
-        released = today + timedelta(days=days)
-        number, name = artists[artist]
-        found.append({"key": key, "title": title, "artist": name, "artist_number": number, "tracks": tracks,
-                      "year": released.year, "released": released})
-    return found
+    artists = {key: {"artist": name, "artist_number": number} for number, (key, name) in enumerate(demodata.MUSIC_ARTISTS, start=1)}
+    return [{**album, **artists[album["artist"]]} for album in _coming(moment, demodata.COMING_ALBUMS, "artist", "tracks")]
 
 
 # ---------------------------------------------------------------------------
@@ -396,10 +387,7 @@ def book_release(book: Mapping[str, Any]) -> datetime | None:
     """
     from . import demodata    # here, not above: demodata imports this module
 
-    key = _new_book_key(book)
-    if key is None or not book.get("added_at"):
-        return None
-    return book["added_at"] - timedelta(hours=demodata.NEW_BOOKS[key][-1])
+    return _released(book, _new_book_key(book), demodata.NEW_BOOKS)
 
 
 def book_upgrade(book: Mapping[str, Any]) -> timedelta | None:
@@ -414,20 +402,11 @@ def book_upgrade(book: Mapping[str, Any]) -> timedelta | None:
 
 
 def coming_books(moment: datetime) -> list[dict[str, Any]]:
-    """The books the library does not have yet (demodata.COMING_BOOKS) as at `moment`, in their order.
-
-    key, title, author, audiobook, year and `released` - at midnight UTC, that many days from the moment's day (before it
-    for a book out already). The made-up Readarr knows them: its calendar, missing and queue.
-    """
+    """The books the library does not have yet (_coming) with their author and whether it is an audiobook. The made-up
+    Readarr knows them: its calendar, missing and queue."""
     from . import demodata    # here, not above: demodata imports this module
 
-    today = moment.astimezone(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
-    found = []
-    for key, title, author, audiobook, days in demodata.COMING_BOOKS:
-        released = today + timedelta(days=days)
-        found.append({"key": key, "title": title, "author": author, "audiobook": audiobook, "year": released.year,
-                      "released": released})
-    return found
+    return _coming(moment, demodata.COMING_BOOKS, "author", "audiobook")
 
 
 # ---------------------------------------------------------------------------
@@ -477,8 +456,8 @@ def series() -> list[dict[str, Any]]:
     """The demo's series, by number: number, title, jellyfin_id, tmdb_id, tvdb_id, year, added_at, seasons.
 
     The TV library has episodes only (as Jellyscope stores them): a series is what its episodes share - the
-    series' id and name, the TMDB id (Jellyfin gives an episode its series' one), the earliest year and the
-    earliest arrival. The TVDB id is made from the key (no table holds one). `seasons` = {season number:
+    series' id and name, the TMDB id (an episode has its series' one), the earliest year and the earliest
+    arrival. The TVDB id is made from the key (no table holds one). `seasons` = {season number:
     [episode, ...]} by episode number, an episode {number, season, episode, title, jellyfin_id, added_at}.
     """
     known = _keys()["series"]

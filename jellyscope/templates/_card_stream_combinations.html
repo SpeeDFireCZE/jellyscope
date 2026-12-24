@@ -1,8 +1,4 @@
-{# A card of the Languages page (video/languages.html).
-
-   Included by that page and by dashboards (cards.py, key `combinations`) - one
-   template, so the two places do not drift apart. In a dashboard there is also
-   `in_dashboard` (True).
+{# A card of the Languages page (video/languages.html; cards.py, key `combinations`).
    Expects `combinations, all_combinations, undefined_items (langstats)`. #}
 <div class="card">
     <div class="card-head">
@@ -27,7 +23,7 @@
                            becomes a button to a window with the complete list. #}
                         <button class="link-button" type="button" data-modal="modal-combinations">
                             {{ row.label }}
-                            <span class="muted">({{ row.combinations }} {{ _("more combinations") }})</span>
+                            <span class="muted">({{ _n("{n} more combinations", row.combinations) }})</span>
                         </button>
                     {% else %}
                         {{ row.label }}

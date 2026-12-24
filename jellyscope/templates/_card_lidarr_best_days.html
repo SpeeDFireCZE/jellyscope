@@ -17,7 +17,7 @@
         <tbody>
         {% for r in d.rows %}
             <tr>
-                <td>{{ r.day | czech_date }}</td>
+                <td>{{ r.day | date }}</td>
                 <td class="num strong">{{ r.count | number }}</td>
                 <td class="num muted">{{ r.track_count | number }}</td>
                 <td class="num muted">{{ r.size_bytes | bytes }}</td>

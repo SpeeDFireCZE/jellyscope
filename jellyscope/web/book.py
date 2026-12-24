@@ -8,7 +8,6 @@ length and size. Any file of a multi-file audiobook leads to the same book. "Who
 """
 from __future__ import annotations
 
-import asyncio
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -23,17 +22,17 @@ router = APIRouter()
 
 
 @router.get("/book/{book_id}", response_class=HTMLResponse)
-async def book_detail(request: Request, book_id: str, account: dict[str, Any] = Depends(require_login)):
+def book_detail(request: Request, book_id: str, account: dict[str, Any] = Depends(require_login)):
     """A book: its files with format and size, who read it (with the area)."""
     check_id(book_id)
-    data = await asyncio.to_thread(book_data, book_id)
+    data = book_data(book_id)
     if data is None:
         raise HTTPException(status_code=404)
     if not access.account_sees(account, "books_who"):
         data["readers"] = None
     work = data["work"]
     return templates.TemplateResponse(request, "library/book.html", _context(
-        request, account, d=data, genre_list=[g.strip() for g in str(work["genres"]).split("|") if g.strip()],
+        request, account, d=data, genre_list=stats.split_genres(work["genres"]),
         cover=cards_books.cover(work["id"], work["cover_tag"]),
         # The library tile it belongs to (it may be gone from Jellyfin: then just its name).
         library=stats.library(work["library_id"]) if work["library_id"] else None,

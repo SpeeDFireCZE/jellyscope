@@ -60,7 +60,6 @@ def write_disk_snapshot(day: str | None = None) -> int:
                                           for kind in content_kinds.KINDS
                                           if kind.key in measured or row["kind"] == "single"}, sort_keys=True)),
             )
-        conn.commit()
     return len(rows)
 
 

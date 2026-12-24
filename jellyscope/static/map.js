@@ -167,7 +167,12 @@
         }, { passive: false });
     }
 
+    /* The main button and the first finger only. A second finger threw the map aside by the distance of the
+       two, and after the right button, whose release goes to the browser's menu (Linux, macOS), the map went
+       on following the mouse. */
     map.addEventListener("pointerdown", function (event) {
+        if (dragging && !event.isPrimary) { dragging.moved = true; }      /* two fingers are no click */
+        if (event.button || !event.isPrimary) { return; }
         dragging = { x: event.clientX, y: event.clientY,
                   vx: view[0], vy: view[1], moved: false };
         markUse();
@@ -175,7 +180,7 @@
     });
 
     map.addEventListener("pointermove", function (event) {
-        if (!dragging) { return; }
+        if (!dragging || !event.isPrimary) { return; }
         var box = map.getBoundingClientRect();
         /* A move of a few pixels is not a drag yet - neither a mouse nor a finger
            holds perfectly still while clicking. Without this tolerance the click
@@ -191,12 +196,12 @@
     });
 
     function release(event) {
-        if (!dragging) { return; }
+        if (!dragging || !event.isPrimary) { return; }
         /* A click = press and release without a drag. It zooms ×2 to the
            clicked place - so a click on a cluster splits it right away. With Alt
-           (or the right button) it zooms out. */
+           it zooms out. */
         if (!dragging.moved && map.dataset.zoom !== "wheel") {
-            zoom(event.altKey || event.button === 2 ? 2 : 0.5, pointUnderMouse(event));
+            zoom(event.altKey ? 2 : 0.5, pointUnderMouse(event));
         }
         dragging = null;
         markUse();
@@ -209,7 +214,7 @@
        style.css): no click, so no zoom, and the map goes back to where the gesture found it -
        the first few pixels of the swipe had already moved it. */
     map.addEventListener("pointercancel", function (event) {
-        if (!dragging) { return; }
+        if (!dragging || !event.isPrimary) { return; }
         view[0] = dragging.vx;
         view[1] = dragging.vy;
         draw();

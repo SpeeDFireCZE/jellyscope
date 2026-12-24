@@ -22,11 +22,14 @@ The application packages (`arr/`, `seerr/`) derive their own client from
 from __future__ import annotations
 
 import asyncio
+import functools
 import hashlib
 import json
 import logging
 import re
-from collections.abc import Callable, Mapping
+import ssl
+from collections.abc import AsyncIterator, Callable, Mapping
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import unquote, urlsplit
@@ -45,6 +48,7 @@ INVALID_ADDRESS = "The app address is not valid."
 NOT_AN_API = "There is no {name} API at this address (404 on {path}). Is the address right, including the path behind a reverse proxy?"
 NOT_JSON = "The {name} API is not answering at this address ({path} did not return JSON). Is there a proxy login in front of it?"
 UNEXPECTED = "The {name} API is not answering at this address ({path} returned an unexpected answer)."
+SIGN_IN_ELSEWHERE = "{name} redirects to another server at this address ({target}). Is there a proxy login in front of it?"
 INVALID_KEY = "The API key contains a character that does not belong there (a space, an accented letter or an invisible character). Copy it again."
 
 
@@ -147,6 +151,22 @@ def save_service_settings(prefix: str, enabled: bool, url: str, key: str,
     return ""
 
 
+# The live states being loaded right now: {the function that asks: its task} (one_load).
+_LOADING: dict[Callable[[], Any], asyncio.Task[Any]] = {}
+
+
+async def one_load(live_state: Callable[[], Any]) -> Any:
+    """The app's live state for everybody who asks for it at this moment: one load, the others wait for its end.
+
+    A live state keeps its answer for a minute, but until the first one comes everybody who asks starts a load of their
+    own: thirty questions of a dashboard at once were a hundred and twenty requests to Prowlarr. For the server's event
+    loop (the API); the cards, computed in threads, have a lock for the same (cards_base.live)."""
+    task = _LOADING.get(live_state)
+    if task is None or task.done() or task.get_loop() is not asyncio.get_running_loop():
+        task = _LOADING[live_state] = asyncio.ensure_future(live_state())
+    return await asyncio.shield(task)          # whoever gives up waiting does not stop it for the others
+
+
 def write_state(key: str, result: str, new_count: int, error: Exception | None = None) -> None:
     """Stores the state of the last sync into the setting `key` (JSON).
 
@@ -157,14 +177,15 @@ def write_state(key: str, result: str, new_count: int, error: Exception | None =
     # The *Arr apps' state (arr_<app>_state, not music, books nor Seerr): a change between working and failing is
     # a webhook event.
     app = key[len("arr_"):-len("_state")] if key.startswith("arr_") and key.endswith("_state") else ""
-    before = str(read_state(key).get("result") or "") if app else ""
-    state = {"at": db.utcnow(), "result": result, "new_count": new_count, "error": str(error) if error else "",
+    previous, now = read_state(key), db.utcnow()
+    state = {"at": now, "ok_at": now if result == "ok" else previous["ok_at"], "result": result,
+             "new_count": new_count, "error": str(error) if error else "",
              "template": getattr(error, "template", ""), "values": getattr(error, "values", {})}
     db.set_setting(key, json.dumps(state, ensure_ascii=False, default=str))
     if app:
         from .webhooks import sources as webhook_sources     # here: services is loaded by the webhooks themselves
 
-        webhook_sources.arr_sync(app, before, result, error)
+        webhook_sources.arr_sync(app, previous["result"], result, error)
 
 
 # The live state of an *Arr app (the queue, the calendar, health...) waits at most this long: a page waits for it
@@ -182,14 +203,6 @@ def settings_fingerprint(url: str, key: str) -> str:
     return url + "|" + hashlib.sha256(key.encode()).hexdigest()
 
 
-def _stored(prefix: str) -> dict[str, Any]:
-    try:
-        stored = json.loads(db.get_setting(f"{prefix}_counts", "") or "{}")
-    except ValueError:
-        return {}
-    return stored if isinstance(stored, dict) else {}
-
-
 async def count_wanted(prefix: str, client: Any, fingerprint: str) -> dict[str, int | None]:
     """Counts the wanted lists (WANTED_COUNTS) with COUNT_TIMEOUT and stores them with their time.
 
@@ -197,7 +210,7 @@ async def count_wanted(prefix: str, client: Any, fingerprint: str) -> dict[str, 
     fails keeps the last known one with its time - the sync goes on, a warning goes to the log. Returns what was
     counted now, None for a failed one.
     """
-    stored = _stored(prefix)
+    stored = db.get_json(f"{prefix}_counts", {})
     if stored.get("fingerprint") != fingerprint:
         stored = {"fingerprint": fingerprint}
     counted: dict[str, int | None] = {}
@@ -210,14 +223,26 @@ async def count_wanted(prefix: str, client: Any, fingerprint: str) -> dict[str, 
                         prefix, name, type(error).__name__)
             continue
         stored[name] = {"count": counted[name], "at": db.utcnow()}
-    db.set_setting(f"{prefix}_counts", json.dumps(stored))
+    await asyncio.to_thread(db.set_setting, f"{prefix}_counts", json.dumps(stored))
     return counted
+
+
+def numbers_below_zero(conn: Any, table: str, column: str, numbers: list[int]) -> list[tuple[int, int]]:
+    """[(a new number, the old one)] for records whose number the app has given to something else.
+
+    An app installed anew, or restored from its older backup, counts its records and titles from a smaller number
+    again. What Jellyscope holds under such a number is another record - often the only copy of it there is - so it
+    must not be written over: it gets a number below zero, which no app uses, and stays. The order is kept (the
+    statistics sort by the time and the number).
+    """
+    lowest = min(int(conn.execute(f"SELECT MIN({column}) AS lowest FROM {table}").fetchone()["lowest"] or 0), 0)
+    return [(lowest - len(numbers) + n, number) for n, number in enumerate(sorted(numbers))]
 
 
 def stored_counts(prefix: str, fingerprint: str) -> dict[str, Any]:
     """The stored counts {"missing", "missing_at", "cutoff", "cutoff_at"}; None and "" = not counted yet (for this
     address and key)."""
-    stored = _stored(prefix)
+    stored = db.get_json(f"{prefix}_counts", {})
     same = stored.get("fingerprint") == fingerprint
     result: dict[str, Any] = {}
     for name in WANTED_COUNTS:
@@ -228,19 +253,17 @@ def stored_counts(prefix: str, fingerprint: str) -> dict[str, Any]:
 
 
 def read_state(key: str) -> dict[str, Any]:
-    """The state of the last sync: when (UTC), the result ("ok" / "error" / ""), how many were added, the error (translated)."""
-    try:
-        stored = json.loads(db.get_setting(key, "") or "{}")
-    except ValueError:
-        stored = {}
-    stored = stored if isinstance(stored, dict) else {}
+    """The state of the last sync: when (UTC), the result ("ok" / "error" / ""), how many were added, the error
+    (translated), and when the last one that worked ended (`ok_at`, "" = none yet)."""
+    stored = db.get_json(key, {})
     error = str(stored.get("error") or "")
     if stored.get("template"):
         try:
             error = ServiceError(str(stored["template"]), **(stored.get("values") or {})).translated()
         except (KeyError, IndexError, TypeError, ValueError):
             pass   # the template changed (a new version): the stored text stays as it was
-    return {"at": str(stored.get("at") or ""), "result": str(stored.get("result") or ""),
+    at, result = str(stored.get("at") or ""), str(stored.get("result") or "")
+    return {"at": at, "ok_at": str(stored.get("ok_at") or (at if result == "ok" else "")), "result": result,
             "new_count": integer(stored.get("new_count")), "error": error}
 
 
@@ -254,6 +277,11 @@ def integer(value: Any, default: int | None = 0) -> int | None:
         return int(value)
     except (TypeError, ValueError, OverflowError):      # OverflowError: infinity (JSON allows it)
         return default
+
+
+def as_dict(value: Any) -> dict[str, Any]:
+    """An object from an application's answer; nonsense (a text, null, a list) = an empty one, as with `integer`."""
+    return value if isinstance(value, dict) else {}
 
 
 def address(url: str) -> tuple[str, str]:
@@ -355,13 +383,24 @@ def _secrets_from_address(url: str) -> list[str]:
 
 
 def shown_address(url: str) -> str:
-    """The address without a name and password in it - for the log and the console (run.py prints it)."""
-    return _without_credentials(url)
-
-
-def _without_credentials(url: str) -> str:
-    """The address without credentials (`http://name:password@server/…` -> `http://server/…`) - for an error's text."""
+    """The address without credentials (`http://name:password@server/…` -> `http://server/…`) - for the log, the
+    console (run.py prints it) and an error's text."""
     return _CREDENTIALS_IN_ADDRESS.sub("", url)
+
+
+def _one_line(text: str) -> str:
+    """The body of an error answer as one line of plain text. A proxy in front of the app answers with a page ("<html>…
+    502 Bad Gateway …"): its source is not what a person should read, and a line break in it would start a line of its own
+    in the log."""
+    text = re.sub(r"(?s)<(script|style)\b.*?</\1>|<[^>]*>", " ", text)
+    return " ".join("".join(c if c.isprintable() else " " for c in text).split())
+
+
+@functools.cache
+def _certificates() -> ssl.SSLContext:
+    """What the apps' servers are verified against, read once. httpx reads it for every client anew, for http:// too:
+    5 ms of the event loop here and several times that on a small server, with every refresh of the Downloading card."""
+    return httpx.create_ssl_context()
 
 
 class HttpClient:
@@ -396,10 +435,18 @@ class HttpClient:
                 headers={"X-Api-Key": key, "Accept": "application/json"},
                 timeout=timeout or QUICK_TIMEOUT,
                 transport=transport if transport is not None else demo_switch.transport(name),
+                verify=_certificates(),
             )
         except httpx.InvalidURL:
             # An address stored before address() guarded it: an error, not a failing page.
             raise self.error_class(INVALID_ADDRESS) from None
+
+    def _whole(self, timeout: httpx.Timeout | None) -> asyncio.Timeout:
+        """The limit of one answer as a whole: twice the limit of a single read. httpx limits only the pieces - an app
+        that sends a byte every two seconds (a remote one behind a slow line) held a page for 38 seconds, and could hold
+        the queue of the scheduled tasks for good (the audit of 22 Dec 2026)."""
+        read = (timeout or self._client.timeout).read
+        return asyncio.timeout(None if read is None else 2 * read)
 
     async def __aenter__(self) -> HttpClient:
         return self
@@ -462,16 +509,14 @@ class HttpClient:
         data = await self._json_with_list(path, fields, params, timeout)
         return [record for record in data if isinstance(record, dict)] if isinstance(data, list) else []
 
-    async def _send(self, path: str, params: dict[str, Any] | None = None,
-                    timeout: httpx.Timeout | None = None, *, body: dict[str, Any] | None = None) -> httpx.Response:
-        """Sends a GET (with `body` a POST with a JSON body) and returns the answer. Converts a connection error to `self.error_class` without the key in the text."""
-        limit = timeout if timeout is not None else httpx.USE_CLIENT_DEFAULT
+    @asynccontextmanager
+    async def _asking(self, path: str, timeout: httpx.Timeout | None = None) -> AsyncIterator[None]:
+        """Around one question: the limit of the whole answer, and a connection error converted to `self.error_class`
+        without the key in the text."""
         try:
-            if body is None:
-                response = await self._client.get(path, params=params, timeout=limit)
-            else:
-                response = await self._client.post(path, params=params, json=body, timeout=limit)
-        except httpx.TimeoutException:
+            async with self._whole(timeout):
+                yield
+        except (httpx.TimeoutException, TimeoutError):
             raise self.error_class("{name} did not answer in time ({path}).", name=self.name, path=path) from None
         except httpx.InvalidURL:
             raise self.error_class(INVALID_ADDRESS) from None
@@ -481,7 +526,15 @@ class HttpClient:
             # be written into the log.
             raise self.error_class("{name} is not answering: {reason}", name=self.name,
                                    reason=self._without_key(str(error) or error.__class__.__name__)) from None
-        return response
+
+    async def _send(self, path: str, params: dict[str, Any] | None = None,
+                    timeout: httpx.Timeout | None = None, *, body: dict[str, Any] | None = None) -> httpx.Response:
+        """Sends a GET (with `body` a POST with a JSON body) and returns the answer."""
+        limit = timeout if timeout is not None else httpx.USE_CLIENT_DEFAULT
+        async with self._asking(path, timeout):
+            if body is None:
+                return await self._client.get(path, params=params, timeout=limit)
+            return await self._client.post(path, params=params, json=body, timeout=limit)
 
     def _content(self, response: httpx.Response, path: str) -> Any:
         """The answer's status -> the content, or an error with a clear message."""
@@ -502,9 +555,13 @@ class HttpClient:
             # redirect would take them from our address and the message goes to
             # the page and the log.
             target = response.url.join(response.headers.get("location", ""))
-            where = str(target.copy_with(userinfo=b"")).split("?")[0]
+            where = self._without_key(str(target.copy_with(userinfo=b"")).split("?")[0].split(self._api)[0].rstrip("/"))
+            if target.host != response.url.host:
+                # Another server is the sign-in of a proxy (Authelia, Authentik). Its address must not be offered as the
+                # app's: a person would type the app's key again and send it there.
+                raise self.error_class(SIGN_IN_ELSEWHERE, name=self.name, target=where)
             raise self.error_class("{name} redirects elsewhere at this address. Enter the address {target} directly.",
-                                   name=self.name, target=self._without_key(where.split(self._api)[0].rstrip("/")))
+                                   name=self.name, target=where)
         if response.status_code == 401:
             raise self.error_class("{name} rejected the API key (401).", name=self.name)
         if response.status_code == 403:
@@ -514,10 +571,9 @@ class HttpClient:
         if response.status_code >= 400:
             # Clean first, cut after: a key split by the boundary of two hundred
             # characters would otherwise not be replaced and its start would leak.
-            reserve = max((len(secret) for secret in self._secrets), default=0)
             raise self.error_class("{name} returned error {code} on {path}: {text}", name=self.name,
                                    code=response.status_code, path=path,
-                                   text=self._without_key(response.text[:200 + reserve])[:200])
+                                   text=_one_line(self._without_key(response.text)[:4000])[:200])
 
     async def _image(self, url: str) -> bytes | None:
         """Downloads an image from the application. None = the application does not have it (404) or it is over the ceiling.
@@ -531,26 +587,18 @@ class HttpClient:
         checked only by whoever stores it (images.save_title) - by the content,
         not by the header.
         """
-        try:
-            async with self._client.stream("GET", url, headers={"Accept": "image/*"}) as response:
-                if response.status_code == 404:
+        path = self._without_key(shown_address(url.split("?")[0]))
+        async with self._asking(path), self._client.stream("GET", url, headers={"Accept": "image/*"}) as response:
+            if response.status_code == 404:
+                return None
+            if response.status_code != 200:
+                raise self.error_class("{name} returned error {code} on {path}: {text}", name=self.name,
+                                       code=response.status_code, path=path, text="")
+            content = bytearray()
+            async for chunk in response.aiter_bytes():
+                content.extend(chunk)
+                if len(content) > MAX_BYTES:
                     return None
-                if response.status_code != 200:
-                    raise self.error_class("{name} returned error {code} on {path}: {text}", name=self.name,
-                                           code=response.status_code, path=self._without_key(_without_credentials(url.split("?")[0])), text="")
-                content = bytearray()
-                async for chunk in response.aiter_bytes():
-                    content.extend(chunk)
-                    if len(content) > MAX_BYTES:
-                        return None
-        except httpx.TimeoutException:
-            raise self.error_class("{name} did not answer in time ({path}).", name=self.name,
-                                   path=self._without_key(_without_credentials(url.split("?")[0]))) from None
-        except httpx.InvalidURL:
-            raise self.error_class(INVALID_ADDRESS) from None
-        except httpx.RequestError as error:
-            raise self.error_class("{name} is not answering: {reason}", name=self.name,
-                                   reason=self._without_key(str(error) or error.__class__.__name__)) from None
         return bytes(content) or None
 
     async def _object(self, path: str, params: dict[str, Any] | None = None,

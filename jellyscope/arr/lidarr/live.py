@@ -21,9 +21,7 @@ import time
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-import httpx
-
-from ... import db, i18n
+from ... import db, formatting, i18n
 from ...services import LIVE_TIMEOUT, integer, settings_fingerprint, stored_counts, utc_time
 from .client import SETTINGS_PREFIX, LidarrClient, LidarrError
 
@@ -54,7 +52,8 @@ def _title(record: dict[str, Any]) -> str:
 
 
 def _queue(answer: dict[str, Any]) -> dict[str, Any]:
-    """The count of items in the queue and those with an error or a warning (and why)."""
+    """The count of items in the queue, those with an error or a warning (and why), and how many were not looked at:
+    the live state reads the queue's first page, sorted by the time left - one stuck in the import comes last."""
     raw = answer.get("records")
     records = [r for r in raw if isinstance(r, dict)] if isinstance(raw, list) else []
     with_error = []
@@ -72,7 +71,8 @@ def _queue(answer: dict[str, Any]) -> dict[str, Any]:
             "state": str(r.get("trackedDownloadState") or r.get("status") or ""),
             "message": str(r.get("errorMessage") or "; ".join(str(m) for m in messages[:2])),
         })
-    return {"count": integer(answer.get("totalRecords"), None) or len(records), "with_error": with_error}
+    count = integer(answer.get("totalRecords"), None) or len(records)
+    return {"count": count, "with_error": with_error, "unchecked": max(0, count - len(records))}
 
 
 def _calendar(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -85,7 +85,14 @@ def _calendar(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
         tracks = statistics.get("trackFileCount") if isinstance(statistics, dict) else None
         result.append({"title": _title(r), "title_id": integer(r.get("id"), None), "at": utc_time(r.get("releaseDate")),
                        "kind": "", "has_file": bool(tracks)})
-    return sorted(result, key=lambda r: (r["at"] or "", r["title"]))[:30]
+    return sorted(result, key=lambda r: (r["at"] or "", r["title"]))
+
+
+def _today() -> str:
+    """Where the calendar starts: today's date in the app's zone. An album comes out on a day, not at a moment:
+    Lidarr writes it as midnight UTC. Asked from this very moment on, it left out the albums of the whole day
+    (the audit of 22 Dec 2026)."""
+    return datetime.now(UTC).astimezone(formatting.zone()).strftime("%Y-%m-%dT00:00:00Z")
 
 
 def _empty() -> dict[str, Any]:
@@ -93,18 +100,16 @@ def _empty() -> dict[str, Any]:
             "calendar": None, "health": None}
 
 
-async def _load(url: str, key: str,
-                transport: httpx.AsyncBaseTransport | None) -> tuple[dict[str, Any], LidarrError | None]:
+async def _load(url: str, key: str) -> tuple[dict[str, Any], LidarrError | None]:
     """Three requests at once. What fails stays None (unknown); if everything fails, Lidarr is unavailable.
 
     None, not zero: "0 in the queue" or "nothing comes out" after a failed request would be a claim
     nobody checked. The returned error is the first one that happened - even when the rest loaded.
     """
     state = _empty()
-    now = datetime.now(UTC)
-    start, end = now.strftime("%Y-%m-%dT%H:%M:%SZ"), (now + timedelta(days=CALENDAR_DAYS)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    start, end = _today(), (datetime.now(UTC) + timedelta(days=CALENDAR_DAYS)).strftime("%Y-%m-%dT%H:%M:%SZ")
     try:
-        client = LidarrClient(url, key, transport=transport, timeout=LIVE_TIMEOUT)
+        client = LidarrClient(url, key, timeout=LIVE_TIMEOUT)
     except LidarrError as error:             # an invalid stored address
         return state, error
     async with client as c:
@@ -126,7 +131,7 @@ async def _load(url: str, key: str,
     return state, first
 
 
-async def live_state(transport: httpx.AsyncBaseTransport | None = None) -> dict[str, Any]:
+async def live_state() -> dict[str, Any]:
     """Lidarr's state now (from the cache, if it is younger than a minute).
 
     The error is translated only here, on every read: the cache is shared by everyone and everyone is
@@ -138,6 +143,6 @@ async def live_state(transport: httpx.AsyncBaseTransport | None = None) -> dict[
     if cached and cached[1] == fingerprint and time.monotonic() - cached[0] < TTL:
         _, _, state, error = cached
     else:
-        state, error = await _load(url, key, transport)
+        state, error = await _load(url, key)
         CACHE["lidarr"] = (time.monotonic(), fingerprint, state, error)
     return {**state, **stored_counts(SETTINGS_PREFIX, fingerprint), "error": error.translated() if error else ""}

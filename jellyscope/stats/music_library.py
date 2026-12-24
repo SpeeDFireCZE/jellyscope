@@ -7,14 +7,15 @@ that links from the history do not lead into emptiness.
 """
 from __future__ import annotations
 
-import unicodedata
 from collections import Counter
 from typing import Any
 
 from .. import db
+from .genres import split_genres
 from .kinds import only_music
-from .music_listening import PLAY_FROM_SECONDS, TICKS, music_first, music_analysis
+from .music_listening import PLAY_FROM_SECONDS, TICKS, music_analysis, music_first, music_listeners
 from .periods import _as_period, whole_history_period
+from .shared import _people
 
 # Codecs of lossless sound (as Jellyfin / ffprobe report them). PCM and DSD are told by the start.
 LOSSLESS = frozenset({"flac", "alac", "ape", "wavpack", "tta", "mlp", "truehd"})
@@ -108,7 +109,7 @@ def library_genres(tracks: list[dict[str, Any]] | None = None) -> list[dict[str,
     """Genres by the count of tracks (a track with more genres counts for each)."""
     counts: Counter = Counter()
     for s in library_tracks() if tracks is None else tracks:
-        for genre in {z.strip() for z in str(s["genres"] or "").split("|") if z.strip()}:
+        for genre in set(split_genres(s["genres"])):
             counts[genre] += 1
     return [{"genre": z, "track_count": n} for z, n in sorted(counts.items(), key=lambda pair: (-pair[1], pair[0].lower()))]
 
@@ -124,10 +125,15 @@ def music_decades(library_id: str | None = None) -> list[dict[str, Any]]:
 
 
 # An album's track count and size: its tracks that are in Jellyfin (alias s, joined or filtered with
-# s.chybi = 0). One definition for the music cards (_ALBUMS_SQL) and the album grid (_album_totals).
+# s.missing = 0). One definition for the music cards (_ALBUMS_SQL) and the album grid (_album_totals).
+#
+# PRESENT_TRACKS joins them. The plus keeps SQLite off the index on `missing` (it is for has_music): nobody tells it how
+# many tracks a value has, and it went through every track of the library once per album - 2 500 albums of 30 000 songs
+# took eleven seconds, on Music's overview and on the Library page.
+PRESENT_TRACKS = "music_track s ON s.album_id = a.id AND +s.missing = 0"
 _ALBUM_TOTALS = "COUNT(s.id) AS track_count, COALESCE(SUM(s.size_bytes), 0) AS size_bytes"
 _ALBUM_COLUMNS = f"a.id, a.name, a.artist_id, a.artist, a.year, a.cover_tag, a.added_at, {_ALBUM_TOTALS}"
-_ALBUMS_SQL = (f"SELECT {_ALBUM_COLUMNS} FROM music_album a LEFT JOIN music_track s ON s.album_id = a.id AND s.missing = 0"
+_ALBUMS_SQL = (f"SELECT {_ALBUM_COLUMNS} FROM music_album a LEFT JOIN {PRESENT_TRACKS}"
                " WHERE a.missing = 0 {where}"
                " GROUP BY a.id, a.name, a.artist_id, a.artist, a.year, a.cover_tag, a.added_at")
 
@@ -174,13 +180,7 @@ def _numbers(rows: list[dict[str, Any]]) -> dict[str, int]:
 
 
 def _listeners(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    people: dict[str, dict[str, Any]] = {}
-    for x in rows:
-        person = people.setdefault(x["user_id"] or "name:" + str(x["user_name"]),
-                                   {"user_id": x["user_id"], "user_name": x["user_name"], "seconds": 0, "plays": 0})
-        person["seconds"] += x["watched_seconds"]
-        person["plays"] += int(x["plays"])
-    return sorted(people.values(), key=lambda c: (-c["seconds"], str(c["user_name"] or "").lower()))
+    return [{**person, "plays": sum(1 for x in plays if x["plays"])} for person, plays in _people(rows)]
 
 
 def _album_listening(albums: list[str], days: Any) -> dict[str, int]:
@@ -219,16 +219,9 @@ def music_artist(artist_id: str, days: Any) -> dict[str, Any] | None:
 
 def music_viewer(user_id: str, days: Any) -> dict[str, Any]:
     """One viewer's listening in the period: seconds, plays, the most listened artist."""
-    rows = music_analysis(days, user_id=user_id)["rows"]
-    artists: Counter = Counter()
-    names: dict[str, str] = {}
-    for x in rows:
-        if x["artist_id"]:
-            artists[x["artist_id"]] += x["watched_seconds"]
-            names[x["artist_id"]] = x["artist"] or ""
-    top = sorted(artists.items(), key=lambda pair: (-pair[1], names.get(pair[0], "")))
-    return {"seconds": sum(x["watched_seconds"] for x in rows), "plays": sum(1 for x in rows if x["plays"]),
-            "artist_id": top[0][0] if top else None, "artist": names.get(top[0][0], "") if top else ""}
+    listeners = music_listeners(music_analysis(days, user_id=user_id))
+    nobody = {"seconds": 0, "plays": 0, "artist_id": None, "artist": ""}
+    return {key: listeners[0][key] for key in nobody} if listeners else nobody
 
 
 # ---------------------------------------------------------------------------
@@ -236,12 +229,6 @@ def music_viewer(user_id: str, days: Any) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 ALBUM_SORTS = ("added", "name", "artist", "year", "size")
 ALBUMS_PER_PAGE = 60
-
-
-def _folded(text: Any) -> str:
-    """Text for searching and sorting: case and diacritics do not matter ("Okrajové" = "okrajove")."""
-    decomposed = unicodedata.normalize("NFKD", str(text or "").casefold())
-    return "".join(char for char in decomposed if not unicodedata.combining(char))
 
 
 def _totals_by_album(rows: list[dict[str, Any]]) -> dict[str, dict[str, int]]:
@@ -278,14 +265,14 @@ def library_albums(library_id: str, search: str = "", sort: str = "added", page:
     albums = [dict(r) for r in db.query_all(
         "SELECT id, name, artist_id, artist, year, cover_tag, added_at FROM music_album"
         " WHERE missing = 0 AND library_id = ?", (library_id,))]
-    needle = _folded(search.strip())
+    needle = db.folded(search.strip())
     if needle:
-        albums = [a for a in albums if needle in _folded(a["name"]) or needle in _folded(a["artist"])]
+        albums = [a for a in albums if needle in db.folded(a["name"]) or needle in db.folded(a["artist"])]
     # By name first (stable sorts below keep it for equal keys), the id last - a fixed order everywhere.
-    albums.sort(key=lambda a: (_folded(a["name"]), a["id"]))
+    albums.sort(key=lambda a: (db.folded(a["name"]), a["id"]))
     totals: dict[str, dict[str, int]] = {}
     if sort == "artist":
-        albums.sort(key=lambda a: _folded(a["artist"]))
+        albums.sort(key=lambda a: db.folded(a["artist"]))
     elif sort == "year":
         albums.sort(key=lambda a: (a["year"] is not None, a["year"] or 0), reverse=True)
     elif sort == "size":
@@ -327,7 +314,7 @@ def album_detail(album_id: str) -> dict[str, Any] | None:
                             " bit_depth, size_bytes, missing FROM music_track WHERE album_id = ?", (album_id,)):
         track = {**dict(row), "format": codec_format(row["codec"]), **listening.get(row["id"], {"seconds": 0, "plays": 0})}
         tracks.append(track)
-    tracks.sort(key=lambda t: (t["disk"] or 1, t["track_number"] or 0, _folded(t["name"]), t["id"]))
+    tracks.sort(key=lambda t: (t["disk"] or 1, t["track_number"] or 0, db.folded(t["name"]), t["id"]))
     discs: dict[int, list[dict[str, Any]]] = {}
     for track in tracks:
         discs.setdefault(track["disk"] or 1, []).append(track)
@@ -385,8 +372,8 @@ def library_overview(library_id: str | None = None, cards: tuple[str, ...] = LIB
 def library_listening(library_id: str, days: Any) -> dict[str, Any]:
     """The Activity tab of a music library: listening of the period, and the last listens.
 
-    `totals` (listening time, plays, listeners, albums), the most played albums and the
-    listeners (both as `label`/`hours` for a bar chart; a listener row keeps `user_id`, so
+    `totals` (listening time, plays, listeners, albums), the most played albums (`top`) and the
+    listeners (`people`; both as `label`/`hours` for a bar chart; a listener row keeps `user_id`, so
     anonymisation knows the label is a name), and the last RECENT_LISTENS listens whatever the
     period. A play is what it is everywhere in music (at least PLAY_FROM_SECONDS seconds or half of
     the track).
@@ -396,9 +383,9 @@ def library_listening(library_id: str, days: Any) -> dict[str, Any]:
     for row in rows:
         if not row["album_id"]:
             continue
-        album = albums.setdefault(row["album_id"], {"label": row["album"] or "?", "seconds": 0})
+        album = albums.setdefault(row["album_id"], {"id": row["album_id"], "label": row["album"] or "?", "seconds": 0})
         album["seconds"] += row["watched_seconds"]
-    top_albums = sorted(albums.values(), key=lambda a: (-a["seconds"], _folded(a["label"])))[:TOP_ALBUMS]
+    top_albums = sorted(albums.values(), key=lambda a: (-a["seconds"], db.folded(a["label"])))[:TOP_ALBUMS]
     recent = db.query_all(
         "SELECT p.started_at, p.user_id, COALESCE(u.name, p.user_name) AS user_name, p.item_id, p.play_method,"
         " p.watched_seconds, s.name AS track, s.artist, s.album_id"
@@ -406,7 +393,7 @@ def library_listening(library_id: str, days: Any) -> dict[str, Any]:
         f" WHERE s.library_id = ? AND p.watched_seconds > 0{only_music('p.')}"
         " ORDER BY p.started_at DESC, p.id DESC LIMIT ?", (library_id, RECENT_LISTENS))
     return {"totals": {**_numbers(rows), "album_count": len(albums)},
-            "top_albums": [{"label": a["label"], "hours": a["seconds"] / 3600} for a in top_albums],
-            "listeners": [{"label": p["user_name"] or "?", "user_id": p["user_id"], "hours": p["seconds"] / 3600}
+            "top": [{"id": a["id"], "label": a["label"], "hours": a["seconds"] / 3600} for a in top_albums],
+            "people": [{"label": p["user_name"] or "?", "user_id": p["user_id"], "hours": p["seconds"] / 3600}
                           for p in _listeners(rows)],
             "recent": recent}

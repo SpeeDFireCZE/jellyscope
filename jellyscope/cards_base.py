@@ -24,8 +24,9 @@ from __future__ import annotations
 
 import asyncio
 import threading
-from collections.abc import Awaitable, Callable, Mapping
-from contextvars import ContextVar
+from collections.abc import Awaitable, Callable, Iterable, Mapping
+from concurrent.futures import ThreadPoolExecutor
+from contextvars import ContextVar, copy_context
 from dataclasses import dataclass, field
 from typing import Any, TypeVar
 
@@ -51,7 +52,7 @@ _account: ContextVar[dict[str, Any] | None] = ContextVar("cards_account", defaul
 def choice(key: str, default: str) -> str:
     """A card's choice (`kind`, `top_kind`) the route passed to data_for.
 
-    The session remembers it (web._kind), so it holds the same on the Overview and
+    The session remembers it (web.periods._kind), so it holds the same on the Overview and
     in the custom dashboard - it is the same card. Outside data_for, or when the
     route passed nothing, the default.
     """
@@ -196,6 +197,23 @@ def live(coroutine: Callable[..., Awaitable[T]], *args: Any) -> T:
     raise RuntimeError("live() is called from a thread, not from the asyncio loop: run data_for through asyncio.to_thread")
 
 
+def fetch_live(questions: Iterable[Callable[[], Awaitable[Any]]]) -> None:
+    """Asks for all the live states of one page at once, before its cards are computed (data_for).
+
+    A card asks through live() when its turn comes, one app after another: a dashboard over four apps on a server that
+    is off waited three seconds for each, twelve in all (the audit of 22 Dec 2026). Here each question has a thread of
+    its own, with the page's context (the reader's language) and under the same lock; the cards find the answers in the
+    memo. A question that fails is left to its card, which asks again and fails by itself.
+    """
+    memo = _memo.get()
+    questions = list(dict.fromkeys(questions))
+    if memo is None or len(questions) < 2:
+        return
+    with ThreadPoolExecutor(len(questions)) as pool:
+        asked = [(question, pool.submit(copy_context().run, _run, question, ())) for question in questions]
+    memo.update({(_run, (question, ())): answer.result() for question, answer in asked if answer.exception() is None})
+
+
 # What a card's data come from: by a change of which the card shows something else (Card.sources). Every
 # source but "live" has a marker in /health (web/status.py), so an open page knows which cards to redraw:
 # "plays" moves when a play starts or ends (and once a minute while something plays), "library" with the
@@ -264,7 +282,7 @@ class Card:
     after_sync: bool = field(default=False, kw_only=True)
     # The group of one app's cards ("Sonarr", "Radarr", "Seerr"). It is the heading in
     # the cards menu and the prefix of the name everywhere outside the app's own page
-    # ("Sonarr · Indexery") - without it two cards "Indexers" would stand in a dashboard
+    # ("Sonarr · Indexers") - without it two cards "Indexers" would stand in a dashboard
     # and it could not be told whose is which. The app's own name, not translated.
     # Empty = a card of no app; in the menu it then stands under the name of its area.
     group: str = field(default="", kw_only=True)
@@ -276,6 +294,9 @@ class Card:
     # What the card's data come from (SOURCES): an open page redraws the card when one of them moved. Empty =
     # derived from the area and the period (default_sources); a card that mixes two says so itself.
     sources: tuple[str, ...] = field(default=(), kw_only=True)
+    # A live card of an app: gives the async function whose answer it reads through live(), so that data_for can ask
+    # for all of a page's at once (fetch_live). Looked up only when asked, as in the registry of apps (_later).
+    live_state: Callable[[], Callable[[], Awaitable[Any]]] | None = field(default=None, kw_only=True)
 
     def __post_init__(self) -> None:
         if not self.sources:

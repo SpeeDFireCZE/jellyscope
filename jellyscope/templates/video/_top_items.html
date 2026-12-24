@@ -3,6 +3,7 @@
    A template of its own, because it is drawn from two places: when the Overview loads
    and again when the filter switches (see /video/partials/top-items). Were it
    there twice, one copy would drift from the other in time. #}
+{% from "_macros.html" import chosen %}
 
 <div class="card-head">
     <div>
@@ -16,11 +17,11 @@
        and `data-keep-scroll` puts the scroll back where it was. With JavaScript
        only this card is replaced and the page does not move at all. #}
     <div class="filters">
-        <a class="chip {{ 'active' if top_kind == 'both' }}"
+        <a {{ chosen(top_kind == 'both') }}
            data-kind="both" data-keep-scroll href="?top_kind=both">{{ _("Both") }}</a>
-        <a class="chip {{ 'active' if top_kind == 'movies' }}"
+        <a {{ chosen(top_kind == 'movies') }}
            data-kind="movies" data-keep-scroll href="?top_kind=movies">{{ _("Movies") }}</a>
-        <a class="chip {{ 'active' if top_kind == 'series' }}"
+        <a {{ chosen(top_kind == 'series') }}
            data-kind="series" data-keep-scroll href="?top_kind=series">{{ _("TV shows") }}</a>
     </div>
 </div>
@@ -55,6 +56,6 @@
 {% if top_items and top_items[0]._hidden %}
 <p class="card-note" style="margin-top:12px">
     {{ _n("Not shown: {n} titles with no counterpart in the library or the archive. The record does not say what they were.", top_items[0]._hidden) }}
-    <a href="/settings?section=import">{{ _("Try to match them") }}</a>
+    {% if may_open("/settings") %}<a href="/settings?section=import">{{ _("Try to match them") }}</a>{% endif %}
 </p>
 {% endif %}

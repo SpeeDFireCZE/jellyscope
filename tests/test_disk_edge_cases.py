@@ -112,7 +112,7 @@ first = stats.runs_out_first(90)
 check(first is None or first["days_left"] is None, f"no forecast \"runs out in 0 days\" ({first})")
 db.set_setting("notify_misto_dnu", "100")
 db.forget_settings()
-check(not notifications.space_running_out()[0], f"and no alarm ({notifications.space_running_out()})")
+check(not notifications.disks_running_out(), f"and no alarm ({notifications.disks_running_out()})")
 check(not scanner.disk_state()["suspicions"], "unknown numbers are no suspicion of the same disk")
 check(scanner.set_capacity("dev-a", "manual", TB) == "" and rows()["dev-a"]["free"] == TB - 30 * GB,
       "a manual capacity holds even when Jellyfin does not know the space")
@@ -164,8 +164,6 @@ set_value(scanner.CONVERTED_KEY, "")
 set_value(scanner.CAPACITY_KEY, str(4 * TB))                                # before: one manual capacity
 MOUNT = [folder("/media/serialy", "dev-b", 1000 * TB, 1 * TB)]             # the cloud's mount reports nonsense
 jellyfin(Filmy=MOVIES, Serialy=MOUNT)
-scanner.remember_space_from_jellyfin({"Libraries": [{"Name": "Serialy", "Folders": MOUNT}]})
-db.forget_settings()
 expected = 4 * TB - 50 * GB
 check(rows()["dev-b"]["free"] == expected, "the card: the manual capacity is at the disk with the series")
 # Since 23. 11. 2026 the one number is the sum of the disks (the movies' disk has 500 GB free) - still with the

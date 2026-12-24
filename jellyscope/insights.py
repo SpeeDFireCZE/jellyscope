@@ -20,7 +20,8 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from . import db, dialect, formatting, stats
-from .stats.kinds import video_library_sql
+from .stats import _bounds
+from .stats.kinds import REMOVED_AFTER_RUNS, video_library_sql
 
 # How many rows the Insights tables take from the database - on the Insights
 # page and in the overview too. Only a few are shown right away (Settings ->
@@ -30,14 +31,6 @@ from .stats.kinds import video_library_sql
 # would go through thousands of unwatched episodes in the window.
 INSIGHT_ROWS = 100
 
-
-def _bounds(period: Any) -> tuple[str, str]:
-    """The bounds of the chosen period - (start, end).
-
-    `stats` computes them, so the computation is in one place: Insights ask
-    for the same days as the rest of the application, own period included.
-    """
-    return stats._bounds(period)
 
 # How many seconds a playback must last to count. Below this boundary it
 # tends to be "clicked by mistake and closed" - and such records would skew the numbers.
@@ -99,7 +92,12 @@ def dead_storage(limit: int = 25, days: int = 365) -> dict[str, Any]:
     )
     dead_bytes = totals.get("size_bytes") or 0
 
+    recorded = stats.first_record()
     return {
+        # Since when the history really tells ("" = nothing is recorded yet) and whether that is the whole period: on a
+        # server Jellyscope has watched since yesterday nearly everything is "not played in a year".
+        "history_from": recorded,
+        "history_complete": bool(recorded) and recorded[:10] <= _bounds(days)[0][:10],
         # The key is on purpose not called "items" - in the template it would
         # clash with the dictionary's method .items() and a dash would quietly
         # show instead of the number. See chapter 9 in `JAK-TO-FUNGUJE.md`.
@@ -271,8 +269,10 @@ def transcode_speeds(days: int) -> dict[str, Any]:
 
     by_hw: dict[str, list[dict[str, Any]]] = {}
     for r in playbacks:
-        # Empty = Jellyfin reported no acceleration, so the processor.
-        by_hw.setdefault(str(r["transcode_hw"] or "").lower(), []).append(r)
+        # Empty = Jellyfin reported no acceleration, so the processor. Since 10.10 it says "none"; the collector keeps that
+        # as empty since the audit of 22 Dec 2026, the plays before it have it stored.
+        hw = str(r["transcode_hw"] or "").lower()
+        by_hw.setdefault("" if hw == "none" else hw, []).append(r)
     groups = [{"hw": hw, **summary(members)} for hw, members in by_hw.items()]
     groups.sort(key=lambda s: s["playbacks"], reverse=True)
     return {**summary(playbacks), "by_hw": groups}
@@ -363,7 +363,7 @@ def transcode_reasons(days: int) -> list[dict[str, Any]]:
     # documentation by it), `name` a sentence for a person that the page shows.
     return [
         {"label": label, "name": formatting.transcode_reasons_text(label), "plays": plays}
-        for label, plays in sorted(counter.items(), key=lambda pair: -pair[1])
+        for label, plays in sorted(counter.items(), key=lambda pair: (-pair[1], pair[0]))
     ]
 
 
@@ -449,6 +449,8 @@ def oversized_rarely_watched(days: int, limit: int = 15) -> list[dict[str, Any]]
         f"""
         SELECT i.id,
                COALESCE(i.series_name, i.name) AS label,
+               i.name,
+               i.series_name,
                i.type,
                i.parent_index_number,
                i.index_number,
@@ -523,9 +525,10 @@ def storage_efficiency(days: int) -> list[dict[str, Any]]:
                    {stats.watching_only("p.")}) AS watched_items
         FROM libraries l
         LEFT JOIN items i ON i.library_id = l.id AND i.is_missing = 0
-        WHERE {video_library_sql("l")}
+        -- A library that is no longer in Jellyfin takes no space.
+        WHERE {video_library_sql("l")} AND l.missing_runs < {REMOVED_AFTER_RUNS}
         GROUP BY l.id, l.name
-        ORDER BY size_bytes DESC
+        ORDER BY size_bytes DESC, l.name, l.id
         """,
         (*_bounds(days), MIN_PLAY_SECONDS, *_bounds(days)),
     )
@@ -593,16 +596,20 @@ def duplicate_candidates(limit: int = 30) -> list[dict[str, Any]]:
 def never_finished(days: int, limit: int = 15) -> list[dict[str, Any]]:
     """Started, but not finished.
 
-    We compare how far the playback got with the item's total length. Below
-    15 % of the length we take as "tried and gave up". One row per title: a
+    We compare how far the playback got with the item's total length - by its last
+    position, or by the time watched when that is more: an import has no position, and
+    whoever goes back to the start before turning the film off has seen it all the same.
+    Below 15 % of the length we take as "tried and gave up". One row per title: a
     series by its id (nobody got past 15 % in any of its episodes), a movie by
     its record (copies of one movie in one library are one, scanner/copies.py).
     """
+    seen = dialect.greatest(db.current_dialect(), "COALESCE(p.position_ticks, 0)", "p.watched_seconds * 10000000.0")
     return db.query_all(
         f"""
         SELECT MAX(COALESCE(p.series_name, p.item_name)) AS label,
+               COALESCE(i.series_id, i.main_id, i.id) AS title_id, MAX(i.series_id) AS series_id,
                COUNT(*) AS attempts,
-               MAX(p.position_ticks * 100.0 / i.runtime_ticks) AS best_percent,
+               MAX({seen} * 100.0 / i.runtime_ticks) AS best_percent,
                MAX(i.runtime_ticks) / 600000000.0 AS runtime_minutes
         FROM playback p
         JOIN items i ON i.id = p.item_id
@@ -610,9 +617,8 @@ def never_finished(days: int, limit: int = 15) -> list[dict[str, Any]]:
         {stats.watching_only("p.")}
           AND p.watched_seconds >= ?
           AND i.runtime_ticks > 0
-          AND p.position_ticks IS NOT NULL
         GROUP BY COALESCE(i.series_id, i.main_id, i.id)
-        HAVING MAX(p.position_ticks * 100.0 / i.runtime_ticks) < 15
+        HAVING MAX({seen} * 100.0 / i.runtime_ticks) < 15
         -- On a tie the name and the key of the group: without them the limit
         -- picks other titles in SQLite than in PostgreSQL.
         ORDER BY attempts DESC, best_percent ASC, label, COALESCE(i.series_id, i.main_id, i.id)

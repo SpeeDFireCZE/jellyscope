@@ -60,7 +60,7 @@ HOW_LABELS = {
 # The buckets "from release to import" (stats.sonarr_speed) and their labels.
 BUCKET_LABELS = {"1h": "within an hour", "6h": "within 6 hours", "1d": "within a day", "7d": "within a week", "longer": "longer"}
 BEST_DAYS = 5
-# Download states (arr/sonarr/progress.py) for the "Downloading" card: the label and the badge's colour.
+# Download states (arr/download_queue.py) for the "Downloading" card: the label and the badge's colour.
 DOWNLOAD_STATES = {
     "downloading": ("downloading", "good"),
     "waiting_client": ("queued in the client", "neutral"),
@@ -81,8 +81,7 @@ ROWS = insights.INSIGHT_ROWS
 
 
 def card_key(name: str) -> str:
-    """The card's key in the registry: `arr_sonarr_<name>` - stored in the layouts of dashboards (before 1.9.0 the name
-    was Czech, converted by schema_names)."""
+    """The card's key in the registry: `arr_sonarr_<name>` - stored in the layouts of dashboards."""
     return f"arr_sonarr_{name}"
 
 
@@ -132,7 +131,7 @@ def with_details(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
     Returns copies: the rows come from shared results (the memo of the computation,
     the cache of the live state). Where the link leads stats.sonarr_detail_links
-    knows; whether the account may open it the template decides (the odkaz macro).
+    knows; whether the account may open it the template decides (the link macro).
     """
     # Only the series of these rows: Sonarr's library can have thousands of series
     # and the card draws a few dozen.
@@ -178,7 +177,7 @@ def _downloads_for_template(item: dict[str, Any]) -> dict[str, Any]:
 
 
 def downloading(state: dict[str, Any], admin: bool) -> dict[str, Any]:
-    """The data of the body of the "Stahuje se" card from the queue's state (sonarr.download_state).
+    """The data of the body of the "Downloading" card from the queue's state (sonarr.download_state).
 
     Blocks get a link into the library and a poster: a series from the library has
     the one from Jellyfin (/image/, the same file as "Recently added"), the others a
@@ -230,7 +229,7 @@ def _live() -> dict[str, Any]:
     if state["queue"] is not None:
         state["queue"] = {**state["queue"], "with_error": with_details(state["queue"]["with_error"])}
     if state["calendar"] is not None:
-        state["calendar"] = with_details(state["calendar"])
+        state["calendar"] = with_details(state["calendar"][:ROWS])
     return state
 
 
@@ -268,7 +267,7 @@ def _d_numbers(period: Any) -> dict[str, Any]:
     additions = _once(_additions, period)
     return {"count": sum(r["count"] for r in additions), "new_count": sum(r["new_count"] for r in additions),
             "upgrade_count": sum(r["upgrade_count"] for r in additions), "size_bytes": sum(r["size_bytes"] for r in additions),
-            "failures": stats.sonarr_failures(period)}
+            "failures": stats.sonarr_failures(period, analysis=_events(period))}
 
 
 def _d_by_day(period: Any) -> dict[str, Any]:
@@ -285,7 +284,7 @@ def _d_best_days(period: Any) -> dict[str, Any]:
 
 
 def _d_largest(period: Any) -> dict[str, Any]:
-    return {"rows": with_details(stats.sonarr_largest(period, limit=ROWS))}
+    return {"rows": with_details(stats.sonarr_largest(period, limit=ROWS, analysis=_events(period)))}
 
 
 def _d_downloads(period: Any) -> dict[str, Any]:
@@ -353,7 +352,7 @@ def _card(name: str, title: str, description: str,
     `data(period)` returns a dict for the template; the registry gets it under the
     card's key. Without `data` the card is live: it reads Sonarr's state now, the
     period is not its business - the shared live state (`_live`), or its own
-    (`live_data()`, the "Stahuje se" card). The template is
+    (`live_data()`, the "Downloading" card). The template is
     `_card_sonarr_<name>.html`, unless said otherwise (the six source cards and the
     two "how it was downloaded" cards share one each).
     """
@@ -368,7 +367,8 @@ def _card(name: str, title: str, description: str,
 
     return Card(key, title, description, template or f"_card_sonarr_{name}.html", compute,
                 uses_period=data is not None, width=width, area="arr", has_table_window=table_window,
-                group=sonarr.NAME, available=lambda: sonarr.is_connected())
+                group=sonarr.NAME, available=lambda: sonarr.is_connected(),
+                live_state=(lambda: _right_now) if data is None else None)
 
 
 def _source(name: str, title: str, description: str) -> Card:

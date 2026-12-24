@@ -3,25 +3,26 @@
 A part of the subpackage web/settings (see jellyscope/web/settings/__init__.py)."""
 from __future__ import annotations
 
-import os
-import time
 from fastapi import APIRouter, Depends, Form, Request
 from fastapi.responses import RedirectResponse
+from starlette.datastructures import FormData
 from typing import Any
 
 from ... import cards, db, i18n, navigation, updates
+from ...config import use_time_zone
 from ..base import (
     LIMIT_MAX,
     LIMIT_MIN,
+    LIMITS,
     MAP_BASEMAPS,
     SELF_REFRESH_KEY,
     SKINS,
-    TABLE_LIMITS,
     YEAR_REVIEW_KEY,
     ZOOM_MODES,
     _clamp,
     _flash,
     require_admin,
+    sent_form,
 )
 from .common import _zone_exists
 
@@ -29,90 +30,34 @@ router = APIRouter()
 
 
 @router.post("/settings/interface")
-def settings_interface(request: Request,
-                       ui_max_streams: str = Form(""),
-                       ui_max_streams_mobile: str = Form(""),
-                       ui_max_viewers: str = Form(""),
-                       ui_max_viewers_mobile: str = Form(""),
-                       ui_max_rows: str = Form(""),
-                       ui_max_rows_mobile: str = Form(""),
-                       ui_rows_arr: str = Form(""),
-                       ui_max_rows_arr: str = Form(""),
-                       ui_max_rows_arr_mobile: str = Form(""),
-                       ui_rows_seerr: str = Form(""),
-                       ui_max_rows_seerr: str = Form(""),
-                       ui_max_rows_seerr_mobile: str = Form(""),
-                       ui_rows_music: str = Form(""),
-                       ui_max_rows_music: str = Form(""),
-                       ui_max_rows_music_mobile: str = Form(""),
-                       ui_map_zoom: str = Form("click"),
-                       ui_map_base: str = Form("drawn"),
-                       ui_skin: str = Form("new"),
-                       ui_exact_time: str = Form("0"),
-                       ui_dashboard: str = Form("0"),
-                       dashboard_name: str = Form(""),
-                       ui_events: str = Form("1"),
-                       ui_year_review: str = Form("1"),
-                       ui_self_refresh: str = Form("1"),
-                       ui_default_page: str = Form(""),
+def settings_interface(request: Request, form: FormData = Depends(sent_form),
                        account: dict[str, Any] = Depends(require_admin)):
     """Settings → Interface: the limits of long lists, the map, the skin, the dashboard for everyone.
 
     The limits are cut to their bounds at saving already (`_clamp`) and to be safe
     again at reading (`_limits`): the form then shows exactly the number that
-    holds. An empty or nonsense field means the default.
-
-    The limits of the *Arr, Seerr and music tables are in the form only with a connected
-    app (music only with music), and when they are not in it, saving anything else must not put them
-    back to the default. But an empty field cannot be told from a missing one (FastAPI
-    takes an empty form value as not given), so a form with the fields
-    sends the marker `ui_rows_arr` / `ui_rows_seerr` / `ui_rows_music` too: without it the counts
-    are left alone.
+    holds. An empty or nonsense field means the default. The rows of the *Arr, Seerr and
+    music tables are in the form only with a connected app (music only with music); what is
+    not in it is left alone.
     """
-    db.set_setting("ui_max_streams", str(_clamp(ui_max_streams, LIMIT_MIN,
-                                                LIMIT_MAX, 10)))
-    db.set_setting("ui_max_streams_mobile",
-                   _clamp(ui_max_streams_mobile, LIMIT_MIN,
-                          LIMIT_MAX, 3))
-    db.set_setting("ui_max_viewers", str(_clamp(ui_max_viewers, LIMIT_MIN,
-                                                LIMIT_MAX, 10)))
-    db.set_setting("ui_max_viewers_mobile",
-                   _clamp(ui_max_viewers_mobile, LIMIT_MIN, LIMIT_MAX, 5))
-    db.set_setting("ui_max_rows", _clamp(ui_max_rows, LIMIT_MIN, LIMIT_MAX, 10))
-    db.set_setting("ui_max_rows_mobile",
-                   _clamp(ui_max_rows_mobile, LIMIT_MIN, LIMIT_MAX, 5))
-    # Row counts of their own for *Arr, Seerr and music; the keys and the defaults are in web.TABLE_LIMITS.
-    sent = {"arr": (ui_rows_arr, ui_max_rows_arr, ui_max_rows_arr_mobile),
-            "seerr": (ui_rows_seerr, ui_max_rows_seerr, ui_max_rows_seerr_mobile),
-            "music": (ui_rows_music, ui_max_rows_music, ui_max_rows_music_mobile)}
-    for where, (in_form, everywhere, mobile) in sent.items():
-        if in_form != "1":
-            continue
-        key, default, default_mobile = TABLE_LIMITS[where]
-        db.set_setting(key, _clamp(everywhere, LIMIT_MIN, LIMIT_MAX, default))
-        db.set_setting(key + "_mobile", _clamp(mobile, LIMIT_MIN, LIMIT_MAX, default_mobile))
-    # Anything outside the known modes is a typo or a forged form -
-    # in both cases the right answer is the default, not saving it.
-    db.set_setting("ui_map_zoom",
-                   ui_map_zoom if ui_map_zoom in ZOOM_MODES else "click")
-    # The OSM basemap sends the viewers' browsers to a foreign server - only when
-    # it is explicitly "osm", anything else is the drawn map.
-    db.set_setting("ui_map_base",
-                   ui_map_base if ui_map_base in MAP_BASEMAPS else "drawn")
-    db.set_setting("ui_skin", ui_skin if ui_skin in SKINS else "new")
-    db.set_setting("ui_exact_time", "1" if ui_exact_time == "1" else "0")
-    # Seasonal decoration: only an explicit "0" switches it off. A form without the field
-    # (another card, an older page) leaves it on - the default is on.
-    db.set_setting("ui_events", "0" if ui_events == "0" else "1")
-    # The Year in review: the same - only an explicit "0" switches it off, the default is on.
-    db.set_setting(YEAR_REVIEW_KEY, "0" if ui_year_review == "0" else "1")
-    # Cards that refresh by themselves: the same - only an explicit "0" switches them off.
-    db.set_setting(SELF_REFRESH_KEY, "0" if ui_self_refresh == "0" else "1")
+    values = {name: _clamp(str(form[name]), LIMIT_MIN, LIMIT_MAX, fallback)
+              for key, default, default_mobile in LIMITS
+              for name, fallback in ((key, default), (key + "_mobile", default_mobile)) if name in form}
+    # Anything outside the known modes is a typo or a forged form - in both cases the right answer is the
+    # default, not saving it. (The OSM basemap sends the viewers' browsers to a foreign server: only an explicit "osm".)
+    for key, modes, default in (("ui_map_zoom", ZOOM_MODES, "click"), ("ui_map_base", MAP_BASEMAPS, "drawn"), ("ui_skin", SKINS, "new")):
+        values[key] = str(form[key]) if form.get(key) in modes else default
+    values.update({key: "1" if form.get(key) == "1" else "0" for key in ("ui_exact_time", "ui_dates_by_language")})
+    # The seasonal decoration, the Year in review and the cards that refresh by themselves are on by default: only an
+    # explicit "0" switches one off - a form without the field (another card, an older page) leaves it on.
+    values.update({key: "0" if form.get(key) == "0" else "1" for key in ("ui_events", YEAR_REVIEW_KEY, SELF_REFRESH_KEY)})
+    db.set_settings(values)
+    dashboard_name, ui_default_page = str(form.get("dashboard_name") or ""), str(form.get("ui_default_page") or "")
     # The dashboard for everyone has a name that goes into the menu. It is checked whenever
     # somebody sends it or switches the dashboard on; an invalid one is not saved and the
     # previous one holds. Without a valid name the dashboard is not switched on - there
     # would be nothing to write in the menu. The other settings are saved all the same.
-    wants_dashboard = ui_dashboard == "1"
+    wants_dashboard = form.get("ui_dashboard") == "1"
     name_error = None
     if wants_dashboard or dashboard_name.strip():
         try:
@@ -157,7 +102,7 @@ async def settings_updates(request: Request,
     Only a one-off click is left here, which asks regardless of
     whether the task is on: that is an action, not a schedule.
     """
-    result = await updates.check(forced=True)
+    result = await updates.check()
     new_release = bool(result.get("is_newer"))
     translations = int(result.get("new_translations") or 0)
     # Four answers, each different - a person is to know from the message what is
@@ -198,15 +143,11 @@ def settings_language(
     # The zone is saved only when Python knows it. A typo would otherwise make
     # times be written by the system, and nobody would know why.
     zone = app_timezone.strip()
-    if not zone:
-        db.set_setting("app_timezone", "")
-    elif _zone_exists(zone):
+    if _zone_exists(zone):
         db.set_setting("app_timezone", zone)
         # The process environment is rewritten right away - writing out times is
         # straight at once. The split into days in SQL only after a restart, see lifespan().
-        os.environ["TZ"] = zone
-        if hasattr(time, "tzset"):
-            time.tzset()
+        use_time_zone(zone)
     else:
         _flash(request, "I do not know the time zone {zone}, so I kept the previous one.",
                "error", zone=zone)

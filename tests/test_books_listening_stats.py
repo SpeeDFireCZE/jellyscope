@@ -253,7 +253,7 @@ check(only_ebooks["books_formats"]["rows"][0]["format"] in ("CBZ", "EPUB", "MOBI
       "formats of the e-book library")
 activity = books_library.books_library_listening(EBOOKS, 30)
 check(activity["totals"] == {"listening": 0, "reading": 2100, "reader_count": 2, "work_count": 1}
-      and [r["label"] for r in activity["top_works"]] == ["Duna"] and len(activity["recent"]) == 3,
+      and [r["label"] for r in activity["top"]] == ["Duna"] and len(activity["recent"]) == 3,
       f"activity of the e-book library: reading 900 + 1200, nothing listened {activity['totals']}")
 audio_activity = books_library.books_library_listening(AUDIO, 30)
 check(audio_activity["totals"]["listening"] == 9600 and audio_activity["totals"]["reading"] == 0

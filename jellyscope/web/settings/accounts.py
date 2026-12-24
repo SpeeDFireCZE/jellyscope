@@ -3,28 +3,28 @@
 A part of the subpackage web/settings (see jellyscope/web/settings/__init__.py)."""
 from __future__ import annotations
 
+from collections.abc import Callable
+
 from fastapi import APIRouter, Depends, Form, Request
 from fastapi.responses import RedirectResponse
+from starlette.datastructures import FormData
 from typing import Any
 
 from ... import access, accounts, api, db
-from ..base import _clamp, _flash, _form_number, _hold_new_key, log, require_admin
+from ..base import _clamp, _flash, _form_number, _hold_new_key, log, require_admin, sent_form
 
 router = APIRouter()
 
 
-def _save_tree(form: Any, who: str) -> None:
-    """Saves the ticked tree of one group.
+def _tree_values(form: Any, who: str) -> dict[str, str]:
+    """The ticked tree of one group as its settings - saved in one transaction, so nobody meets half of the rights.
 
     It is read from the form directly, not through named parameters: areas
     keep coming and signing for each separately means one gets
     forgotten - and that one can then only be switched off, not on.
     """
-    db.set_setting(f"{who}_anonymise",
-                   "1" if form.get("anonymise") else "0")
-    for area in access.AREAS:
-        db.set_setting(access.area_key(who, area),
-                       "1" if form.get(f"sees_{area.key}") else "0")
+    return {f"{who}_anonymise": "1" if form.get("anonymise") else "0",
+            **{access.area_key(who, area): "1" if form.get(f"sees_{area.key}") else "0" for area in access.AREAS}}
 
 
 @router.post("/settings/accounts/keys")
@@ -36,10 +36,8 @@ def settings_keys(request: Request, reader_may_have_key: str = Form(""),
     The browser does not send an unticked box at all, hence empty = no.
     The exceptions of single accounts (the Permissions window) keep holding.
     """
-    for who, value in ((access.READER, reader_may_have_key),
-                       (access.VIEWER, viewer_may_have_key)):
-        db.set_setting(access.MAY_HAVE_KEY_SETTING.format(who=who), "1" if value else "0")
-    db.forget_settings()
+    db.set_settings({access.MAY_HAVE_KEY_SETTING.format(who=who): "1" if value else "0"
+                     for who, value in ((access.READER, reader_may_have_key), (access.VIEWER, viewer_may_have_key))})
     _flash(request, "Saved. Accounts with their own exception are not affected.", "success")
     return RedirectResponse("/settings?section=accounts#keys", status_code=303)
 
@@ -49,15 +47,13 @@ KEY_OPTIONS = {"group": None, "yes": "1", "no": "0"}
 
 
 @router.post("/settings/accounts/permissions")
-async def settings_account_permissions(request: Request,
-                                       account: dict[str, Any] = Depends(require_admin)):
+def settings_account_permissions(request: Request, form: FormData = Depends(sent_form), account: dict[str, Any] = Depends(require_admin)):
     """The own permissions of one account - or the way back to the group.
 
     The tick boxes are read from the form directly, for the same reason as
-    with the groups (see `_save_tree`). An administrator's account has no own
+    with the groups (see `_tree_values`). An administrator's account has no own
     permissions: the administrator sees everything and a tree would only confuse.
     """
-    form = await request.form()
     account_id = _form_number(form.get("account_id"))
     target = accounts.get(account_id)
     if target is None or target.get("is_admin"):
@@ -87,12 +83,9 @@ async def settings_account_permissions(request: Request,
 
 
 @router.post("/settings/readers")
-async def settings_readers(request: Request,
-                           account: dict[str, Any] = Depends(require_admin)):
+def settings_readers(request: Request, form: FormData = Depends(sent_form), account: dict[str, Any] = Depends(require_admin)):
     """What the local reader accounts see."""
-    form = await request.form()
-    _save_tree(form, access.READER)
-    db.forget_settings()
+    db.set_settings(_tree_values(form, access.READER))
     _flash(request, "Saved. This is what reader accounts see.",
            "success")
     return RedirectResponse("/settings?section=accounts#readers",
@@ -100,19 +93,14 @@ async def settings_readers(request: Request,
 
 
 @router.post("/settings/viewers")
-async def settings_viewers(request: Request,
-                           account: dict[str, Any] = Depends(require_admin)):
+def settings_viewers(request: Request, form: FormData = Depends(sent_form), account: dict[str, Any] = Depends(require_admin)):
     """Saves who from Jellyfin may come in and what they see.
 
     The tick boxes are read from the form directly, not through named
     parameters: areas keep coming and signing for each separately means
     one gets forgotten - and that one can then only be switched off, not on.
     """
-    form = await request.form()
-    db.set_setting(access.LOGIN_KEY,
-                   "1" if form.get("jellyfin_login") else "0")
-    _save_tree(form, access.VIEWER)
-    db.forget_settings()
+    db.set_settings({access.LOGIN_KEY: "1" if form.get("jellyfin_login") else "0", **_tree_values(form, access.VIEWER)})
 
     if not access.login_enabled():
         _flash(request, "Saved. Jellyfin accounts cannot come in; only local "
@@ -248,7 +236,7 @@ def _key_tree(areas: Any, history: bool, anonymisation: bool,
     return {
         "all": everything,
         "history": history,
-        "anonymizace": anonymisation,
+        "anonymise": anonymisation,
         "tree": tree,
         "areas": [area for area in access.AREAS if area.key in enabled],
     }
@@ -298,15 +286,13 @@ def _key_permissions_from_form(form: Any) -> tuple[str | None, str]:
 
 
 @router.post("/settings/api/token")
-async def api_token_new(request: Request,
-                        account: dict[str, Any] = Depends(require_admin)):
+def api_token_new(request: Request, form: FormData = Depends(sent_form), account: dict[str, Any] = Depends(require_admin)):
     """Makes a root key with the permissions from the form and shows it once.
 
     A root key belongs to no account - not even to the administrator who made it. It may
     only what the administrator sets here, and changing or deleting the administrator's
     account does not affect it. A key of one's own (with the account's rights) is made in My account.
     """
-    form = await request.form()
     permissions, error = _key_permissions_from_form(form)
     if error:
         _flash(request, error, "error")
@@ -340,15 +326,13 @@ def api_key_limit(request: Request, key_limit_enabled: str = Form(""), key_limit
 
 
 @router.post("/settings/api/token/permissions")
-async def api_token_permissions(request: Request,
-                                account: dict[str, Any] = Depends(require_admin)):
+def api_token_permissions(request: Request, form: FormData = Depends(sent_form), account: dict[str, Any] = Depends(require_admin)):
     """Changes the permissions of a root key. It holds from the next query with it.
 
     Only a root key: a user's key follows the rights of its account and cannot be
     changed this way (api.save_key_permissions refuses it). Who, what and how it was
     before goes to the app's log - the table of keys does not keep it.
     """
-    form = await request.form()
     permissions, error = _key_permissions_from_form(form)
     if error:
         _flash(request, error, "error")
@@ -367,50 +351,39 @@ async def api_token_permissions(request: Request,
     return RedirectResponse("/settings?section=api", status_code=303)
 
 
-@router.post("/settings/api/token/revoke")
-def api_token_revoke(request: Request, token_id: str = Form(""),
-                     account: dict[str, Any] = Depends(require_admin)):
-    """Revokes one token - somebody else's too. The others are not touched."""
+def _on_token(request: Request, token_id: str, action: Callable[[int], str], done: str) -> RedirectResponse:
+    """One action with one key - somebody else's too - and back to the keys. The others are not touched."""
     number = _form_number(token_id)
-    name = api.revoke_token(number) if number else ""
+    name = action(number) if number else ""
     if name:
-        _flash(request, 'Key "{user}" no longer works.', "success",
-               user=name)
+        _flash(request, done, "success", user=name)
     else:
         _flash(request, "There is no such key here.", "info")
     return RedirectResponse("/settings?section=api", status_code=303)
 
 
+@router.post("/settings/api/token/revoke")
+def api_token_revoke(request: Request, token_id: str = Form(""), account: dict[str, Any] = Depends(require_admin)):
+    """Revokes one token for good."""
+    return _on_token(request, token_id, api.revoke_token, 'Key "{user}" no longer works.')
+
+
 @router.post("/settings/api/token/disable")
-def api_token_disable(request: Request, token_id: str = Form(""),
-                      account: dict[str, Any] = Depends(require_admin)):
+def api_token_disable(request: Request, token_id: str = Form(""), account: dict[str, Any] = Depends(require_admin)):
     """Disables a key, but does not delete it.
 
     For the moment a key is suspected to have leaked: it stops working at once,
     but stays with its usage records, so one can find out who asked with it and
     from where - and when it was a false alarm, enable it again.
     """
-    number = _form_number(token_id)
-    name = api.disable_token(number) if number else ""
-    if name:
-        _flash(request, 'Key "{user}" is disabled. Until you enable it, the API returns nothing to it.',
-               "success", user=name)
-    else:
-        _flash(request, "There is no such key here.", "info")
-    return RedirectResponse("/settings?section=api", status_code=303)
+    return _on_token(request, token_id, api.disable_token,
+                     'Key "{user}" is disabled. Until you enable it, the API returns nothing to it.')
 
 
 @router.post("/settings/api/token/enable")
-def api_token_enable(request: Request, token_id: str = Form(""),
-                     account: dict[str, Any] = Depends(require_admin)):
+def api_token_enable(request: Request, token_id: str = Form(""), account: dict[str, Any] = Depends(require_admin)):
     """Lets a disabled key to the data again."""
-    number = _form_number(token_id)
-    name = api.enable_token(number) if number else ""
-    if name:
-        _flash(request, 'Key "{user}" works again.', "success", user=name)
-    else:
-        _flash(request, "There is no such key here.", "info")
-    return RedirectResponse("/settings?section=api", status_code=303)
+    return _on_token(request, token_id, api.enable_token, 'Key "{user}" works again.')
 
 
 @router.post("/settings/accounts/delete")

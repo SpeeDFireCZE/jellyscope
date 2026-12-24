@@ -17,6 +17,9 @@ VIDEO_LIBRARY_TYPES = (None, "movies", "tvshows", "homevideos", "mixed")
 # the Collections folder - every collection is an item inside it, made of items of real
 # libraries - and "playlists" the Playlists folder. The library sync does not store them.
 NOT_LIBRARY_TYPES = ("boxsets", "playlists")
+# A library left out of this many of Jellyfin's lists in a row is no longer in it (`missing_runs`, scanner/sync.py): a
+# starting Jellyfin gives an empty or incomplete list once.
+REMOVED_AFTER_RUNS = 2
 
 
 def is_video_library(collection_type: str | None) -> bool:

@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import concurrent.futures
 import json
+import os
 import re
 import shutil
 from pathlib import Path
@@ -53,14 +54,15 @@ def find_ffprobe(configured_path: str = "") -> str | None:
     few places ffmpeg is usually unpacked to on Windows.
     """
     if configured_path:
+        # os.path, not Path.is_file(): that one raises for a path that may not be entered, and this is asked by the page
+        # where the path is put right (the audit of 22 Dec 2026).
         candidate = Path(configured_path)
-        if candidate.is_file():
+        if os.path.isfile(candidate):
             return str(candidate)
         # The user may have given a folder instead of a file - we try to work it out.
-        if candidate.is_dir():
-            for name in ("ffprobe.exe", "ffprobe"):
-                if (candidate / name).is_file():
-                    return str(candidate / name)
+        for name in ("ffprobe.exe", "ffprobe"):
+            if os.path.isfile(candidate / name):
+                return str(candidate / name)
 
     found = shutil.which("ffprobe")
     if found:
@@ -221,10 +223,21 @@ async def _end(process: asyncio.subprocess.Process | None) -> None:
         pass
 
 
+def _tracks(data: dict[str, Any]) -> list[dict[str, Any]]:
+    """The streams of ffprobe's answer without pictures: a cover inside the file (cover.jpg in an MKV) is a "video" for ffprobe."""
+    return [s for s in data.get("streams") or [] if not (s.get("disposition") or {}).get("attached_pic")]
+
+
+def _container(formats: str, file_path: Path) -> str | None:
+    """One name of the family ffprobe answers with: an MP4 is "mov,mp4,m4a,3gp,3g2,mj2" - the file's own ending decides."""
+    names, own = formats.split(","), file_path.suffix.lstrip(".").lower()
+    return own if own in names else "mp4" if "mp4" in names else names[0] or None
+
+
 def _summarise(data: dict[str, Any], file_path: Path) -> dict[str, Any]:
     """Takes out of ffprobe's verbose answer only what interests us."""
     fmt = data.get("format") or {}
-    streams = data.get("streams") or []
+    streams = _tracks(data)
 
     video = next((s for s in streams if s.get("codec_type") == "video"), None)
     audio_streams = [s for s in streams if s.get("codec_type") == "audio"]
@@ -232,7 +245,7 @@ def _summarise(data: dict[str, Any], file_path: Path) -> dict[str, Any]:
     audio = audio_streams[0] if audio_streams else None
 
     result: dict[str, Any] = {
-        "container": (fmt.get("format_name") or "").split(",")[0] or None,
+        "container": _container(fmt.get("format_name") or "", file_path),
         "size_bytes": _to_int(fmt.get("size")),
         "bitrate": _to_int(fmt.get("bit_rate")),
         "video_codec": None,
@@ -281,7 +294,7 @@ def extract_streams(data: dict[str, Any]) -> list[dict[str, Any]]:
     would have to know about it.
     """
     result = []
-    for index, stream in enumerate(data.get("streams") or []):
+    for index, stream in enumerate(_tracks(data)):
         codec_type = (stream.get("codec_type") or "").lower()
         mapped = {"video": "Video", "audio": "Audio", "subtitle": "Subtitle"}.get(codec_type)
         if mapped is None:
@@ -364,15 +377,9 @@ def _detect_video_range(video: dict[str, Any]) -> str:
     if _is_dolby_vision(video):
         return "DOVI"
 
-    transfer = (video.get("color_transfer") or "").lower()
-    if transfer in {"smpte2084", "arib-std-b67"}:
-        return "HDR"
-
-    pix_fmt = (video.get("pix_fmt") or "").lower()
-    if "10le" in pix_fmt and transfer in {"bt2020-10", "bt2020_10"}:
-        return "HDR"
-
-    return "SDR"
+    # PQ and HLG. The transfer "bt2020-10" is the ordinary SDR curve in the colours of BT.2020 (some UHD broadcasts);
+    # Jellyfin takes it for SDR too.
+    return "HDR" if (video.get("color_transfer") or "").lower() in {"smpte2084", "arib-std-b67"} else "SDR"
 
 
 def _to_int(value: Any) -> int | None:

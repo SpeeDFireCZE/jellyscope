@@ -46,13 +46,10 @@ def host_of(url: str) -> str:
 
 
 def _url_error(url: str) -> str:
-    try:
-        parts = urlsplit(url)
-    except ValueError:
-        return URL_WRONG
-    if parts.scheme not in ("http", "https") or not host_of(url) or len(url) > MAX_URL:
-        return URL_WRONG
-    return ""
+    """The check of the apps' addresses (a real port, no space, a host httpx takes), only the scheme must be written:
+    an address with a path is not completed by a guess."""
+    wrong = not url.lower().startswith(("http://", "https://")) or len(url) > MAX_URL or services.address(url)[1]
+    return URL_WRONG if wrong else ""
 
 
 def _token_error(token: str, url: str) -> str:
@@ -72,23 +69,28 @@ def _row(record: dict[str, Any]) -> dict[str, Any]:
             "created_at": str(record.get("created_at") or "")}
 
 
+def _read() -> list[dict[str, Any]]:
+    return [_row(r) for r in db.query_all(f"SELECT {_COLUMNS} FROM webhooks ORDER BY id")]
+
+
 def _all() -> list[dict[str, Any]]:
-    """Every webhook whole (token included), from memory; read again after every change."""
+    """Every webhook whole (token included), from memory. It is read at the start (web/start.py) and by whoever changes
+    it: the questions come from the event loop too, which must not wait for the database."""
     global _cache
     with _cache_lock:
         if _cache is None:
-            _cache = [_row(r) for r in db.query_all(f"SELECT {_COLUMNS} FROM webhooks ORDER BY id")]
+            _cache = _read()
         return [dict(w, events=list(w["events"])) for w in _cache]
 
 
 def _write(sql: str, params: tuple[Any, ...]) -> None:
-    """One change of the table; the list in memory is read again at the next question."""
+    """One change of the table, the list in memory with it."""
     global _cache
-    with db.connect() as conn:
-        conn.execute(sql, params)
-        conn.commit()
     with _cache_lock:
+        with db.connect() as conn:
+            conn.execute(sql, params)
         _cache = None
+        _cache = _read()
 
 
 def list_webhooks() -> list[dict[str, Any]]:

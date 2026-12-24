@@ -36,8 +36,8 @@ RESOLUTION_ORDER = ["4K", "1080p", "720p", "576p", "SD", "unknown"]
 def tech_coverage() -> dict[str, Any]:
     """How many items have technical data and where it comes from.
 
-    `size_bytes` and `without_size` cover every content kind (video and music - "Velikost
-    celkem"); `kinds` = {kind: bytes} of the other kinds, `kind_shares` = [{"share", "size"}]
+    `size_bytes` and `without_size` cover every content kind (video, music and books - "Total
+    size"); `kinds` = {kind: bytes} of the other kinds, `kind_shares` = [{"share", "size"}]
     for the tile's "of it" note. The counts of items and technical data stay video only.
     """
     coverage = _video_coverage()
@@ -90,7 +90,7 @@ def codec_breakdown(library_id: str | None = None) -> list[dict[str, Any]]:
                COALESCE(SUM(size_bytes), 0)     AS size_bytes
         FROM items {where}
         GROUP BY UPPER(video_codec)
-        ORDER BY item_count DESC
+        ORDER BY item_count DESC, label
         """,
         tuple(params),
     )
@@ -152,7 +152,6 @@ def video_range_breakdown() -> list[dict[str, Any]]:
         FROM items
         WHERE is_missing = 0 AND tech_source IS NOT NULL
         GROUP BY range_group
-        ORDER BY item_count DESC
         """
     )
     # Several spellings can end under one label (an empty string and NULL are both "unknown"), so what belongs
@@ -162,4 +161,4 @@ def video_range_breakdown() -> list[dict[str, Any]]:
         label = formatting.video_range_human(row["range_group"])
         totals[label] = totals.get(label, 0) + int(row["item_count"] or 0)
     return [{"label": label, "item_count": count}
-            for label, count in sorted(totals.items(), key=lambda d: -d[1])]
+            for label, count in sorted(totals.items(), key=lambda d: (-d[1], d[0]))]

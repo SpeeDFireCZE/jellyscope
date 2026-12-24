@@ -54,9 +54,9 @@ def add_play(name: str, since: str, until: str, mbit: float, seconds: int,
             "INSERT INTO playback (session_key, user_id, user_name, item_id,"
             " item_name, item_type, started_at, last_seen_at, ended_at,"
             " watched_seconds, bitrate, remote_address, play_method, client,"
-            " device_name) VALUES (?, ?, ?, 'i1', 'Film', 'Movie',"
+            " device_name, is_active) VALUES (?, ?, ?, 'i1', 'Film', 'Movie',"
             " datetime('now', ?), datetime('now', ?), datetime('now', ?),"
-            " ?, ?, ?, ?, ?, 'Chrome')",
+            " ?, ?, ?, ?, ?, 'Chrome', 0)",
             # Every viewer their own id: the same id = the same (renamed) person.
             (f"s-{name}-{since}", f"u-{name.lower()}", name, since, until, until, seconds,
              int(mbit * 1e6), address, method, player),
@@ -87,7 +87,7 @@ check(abs(summary["transcode_share"] - 9.1) < 0.5,
 
 print()
 print("--- the concurrent flow ---")
-timeline = stats.bandwidth_timeline(2, points=200)
+timeline = stats.bandwidth_live(2)
 check(bool(timeline), "the curve is not empty")
 peak = max(b["mbit"] for b in timeline)
 # Here is the core: in the overlap both plays flow at once, so 20 Mbit/s.

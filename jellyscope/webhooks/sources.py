@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import functools
 import logging
-import threading
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any, TypeVar
@@ -18,16 +17,11 @@ from . import delivery
 
 log = logging.getLogger(__name__)
 
-LIBRARY_ITEMS = 50          # titles listed in one library.added; the count covers all
-FRESH_HOURS = 6             # the least window of news in a history or among requests (the first sync of a big one)
-FRESH_OVERLAP = timedelta(hours=1)      # the window reaches this far before the previous sync...
-FRESH_LONGEST = timedelta(days=8)       # ...but never further back (the longest sync interval is 7 days)
+NEWS_OVERLAP = timedelta(hours=1)       # news reaches this far before the previous sync (the clocks may differ)...
+NEWS_LONGEST = timedelta(days=8)        # ...but never further back than this (the longest sync interval is 7 days)
 MAX_PER_RUN = 20            # at most this many messages from one sync run of one app (all its pages together)
-RUN_WINDOW = timedelta(minutes=10)      # the pages of one run come within this time
 
 _Function = TypeVar("_Function", bound=Callable[..., Any])
-_budget: dict[str, tuple[datetime, int]] = {}
-_budget_lock = threading.Lock()
 
 
 def _guarded(function: _Function) -> _Function:
@@ -47,93 +41,62 @@ def _method(play_method: Any) -> str:
     return "transcode" if str(play_method or "").lower() == "transcode" else "direct"
 
 
+# What playback.started said about each running playback, so its playback.stopped says the same: the row keeps no
+# season and episode, and an episode not synced yet or a song is in no table that has them (the audit of 22 Dec 2026).
+# Lost with a restart - the end is then put together from the row.
+_running: dict[int, dict[str, Any]] = {}
+RUNNING_KEPT = 500
+
+
+def _about(session: dict[str, Any], item: dict[str, Any]) -> dict[str, Any]:
+    """Who plays what and where. Jellyfin gives a song its disc and track where an episode has its season and number;
+    a song's artist stands in `series`, as in library.added."""
+    kind = item.get("Type") or ""
+    artist = (item.get("AlbumArtist") or ", ".join(item.get("Artists") or ())) if kind == "Audio" else ""
+    numbered = kind == "Episode"
+    return {"user": session.get("UserName") or "",
+            "item": {"name": item.get("Name") or "", "type": kind, "series": item.get("SeriesName") or artist or "",
+                     "season": item.get("ParentIndexNumber") if numbered else None,
+                     "episode": item.get("IndexNumber") if numbered else None},
+            "client": session.get("Client") or "", "device": session.get("DeviceName") or ""}
+
+
 @_guarded
-def playback_started(session: dict[str, Any], item: dict[str, Any], resumed: bool = False) -> None:
+def playback_started(playback_id: int, session: dict[str, Any], item: dict[str, Any], resumed: bool = False) -> None:
     """A playback the collector has just written, or a closed one it opened again (`resumed`)."""
+    _running[playback_id] = about = {"playback_id": playback_id, **_about(session, item)}
+    while len(_running) > RUNNING_KEPT:
+        del _running[next(iter(_running))]
     delivery.emit("playback.started", {
-        "user": session.get("UserName") or "",
-        "item": {"name": item.get("Name") or "", "type": item.get("Type") or "", "series": item.get("SeriesName") or "",
-                 "season": item.get("ParentIndexNumber"), "episode": item.get("IndexNumber")},
-        "client": session.get("Client") or "", "device": session.get("DeviceName") or "",
-        "method": _method((session.get("PlayState") or {}).get("PlayMethod")), "resumed": resumed})
+        **about, "method": _method((session.get("PlayState") or {}).get("PlayMethod")), "resumed": resumed})
 
 
 @_guarded
 def playback_stopped(rows: list[dict[str, Any]]) -> None:
     """The playbacks the collector has just closed (their rows as they were, with the item's season and episode)."""
     for row in rows:
-        delivery.emit("playback.stopped", {
-            "user": row.get("user_name") or "",
+        about = _running.pop(row["id"], None) or {
+            "playback_id": row["id"], "user": row.get("user_name") or "",
             "item": {"name": row.get("item_name") or "", "type": row.get("item_type") or "",
                      "series": row.get("series_name") or "", "season": row.get("parent_index_number"),
                      "episode": row.get("index_number")},
-            "client": row.get("client") or "", "device": row.get("device_name") or "",
-            "method": _method(row.get("play_method")), "watched_seconds": int(row.get("watched_seconds") or 0)})
-
-
-def _added(listed: list[dict[str, Any]], count: int) -> None:
-    if count:
-        delivery.emit("library.added", {"count": count, "items": listed[:LIBRARY_ITEMS]})
-
-
-@_guarded
-def library_added(item_ids: list[str]) -> None:
-    """The movies and episodes a quick sync added: one message for the run."""
-    if not item_ids:
-        return
-    rows = db.query_all_in(
-        "SELECT i.name, i.type, i.series_name, i.production_year, l.name AS library FROM items i"
-        " LEFT JOIN libraries l ON l.id = i.library_id WHERE i.id IN ({}) ORDER BY i.date_created DESC, i.name",
-        item_ids[:LIBRARY_ITEMS])
-    _added([{"name": r["name"] or "", "type": r["type"] or "", "series": r["series_name"] or "",
-             "year": r["production_year"], "library": r["library"] or ""} for r in rows], len(item_ids))
-
-
-@_guarded
-def music_added(album_ids: list[str]) -> None:
-    """The albums a music sync added."""
-    if not album_ids:
-        return
-    rows = db.query_all_in(
-        "SELECT a.name, a.artist, a.year, l.name AS library FROM music_album a LEFT JOIN libraries l ON l.id = a.library_id"
-        " WHERE a.id IN ({}) ORDER BY a.name", album_ids[:LIBRARY_ITEMS])
-    _added([{"name": r["name"] or "", "type": "MusicAlbum", "series": r["artist"] or "", "year": r["year"],
-             "library": r["library"] or ""} for r in rows], len(album_ids))
-
-
-@_guarded
-def books_added(book_ids: list[str]) -> None:
-    """The books and audiobooks a books sync added."""
-    if not book_ids:
-        return
-    rows = db.query_all_in(
-        "SELECT b.name, b.kind, b.series, b.year, l.name AS library FROM book b LEFT JOIN libraries l ON l.id = b.library_id"
-        " WHERE b.id IN ({}) ORDER BY b.name", book_ids[:LIBRARY_ITEMS])
-    _added([{"name": r["name"] or "", "type": r["kind"] or "", "series": r["series"] or "", "year": r["year"],
-             "library": r["library"] or ""} for r in rows], len(book_ids))
+            "client": row.get("client") or "", "device": row.get("device_name") or ""}
+        delivery.emit("playback.stopped", {
+            **about, "method": _method(row.get("play_method")), "watched_seconds": int(row.get("watched_seconds") or 0)})
 
 
 @_guarded
 def task_failed(scan_id: int, message: str) -> None:
     """A task that ended with an error (its row in scan_log) - once per change: only when the previous run of the same
-    kind did not fail (a task failing every 15 minutes through a night of Jellyfin's outage is one message)."""
+    kind did not fail (a task failing every 15 minutes through a night of Jellyfin's outage is one message). A run a
+    restart interrupted says nothing about the task."""
+    from ..scanner.task_state import INTERRUPTED     # here: the scanner imports the webhooks
+
     task = str(db.query_value("SELECT kind FROM scan_log WHERE id = ?", (scan_id,), default="") or "")
     previous = db.query_value("SELECT status FROM scan_log WHERE kind = ? AND id < ? AND finished_at IS NOT NULL"
-                              " ORDER BY id DESC LIMIT 1", (task, scan_id), default="")
+                              " AND COALESCE(message, '') <> ? ORDER BY id DESC LIMIT 1", (task, scan_id, INTERRUPTED), default="")
     if previous != "error":
         delivery.emit("jellyscope.task.failed", {"task": task, "message": message})
-
-
-def items_by_library() -> dict[str, str]:
-    """Every item's library (id -> library id): the state before a full sync (full_sync_added)."""
-    return {str(r["id"]): str(r["library_id"] or "") for r in db.query_all("SELECT id, library_id FROM items")}
-
-
-@_guarded
-def full_sync_added(known: dict[str, str]) -> None:
-    """The titles a full sync added to a library that had titles before it (the first sync of a library is no news)."""
-    libraries = set(known.values())
-    library_added([item for item, library in items_by_library().items() if item not in known and library in libraries])
 
 
 @_guarded
@@ -165,14 +128,11 @@ def _moment(text: Any) -> datetime | None:
         return None
 
 
-def _fresh_since(state_key: str, now: datetime) -> datetime:
-    """Where news begins: since the app's previous sync (with an overlap), at least FRESH_HOURS back, at most
-    FRESH_LONGEST - a sync every 12 hours must not lose half of its records, a month of downtime is old news."""
-    window = timedelta(hours=FRESH_HOURS)
-    previous = _moment(services.read_state(state_key).get("at"))
-    if previous is not None:
-        window = max(window, min(now - previous + FRESH_OVERLAP, FRESH_LONGEST))
-    return now - window
+def _news_since(last_good_sync: str) -> datetime | None:
+    """Where news begins: at the app's previous sync that worked (with an overlap), at most NEWS_LONGEST back - a month
+    of downtime is old news. None before the first one: what a newly connected app lists is its past."""
+    previous = _moment(last_good_sync)
+    return max(previous - NEWS_OVERLAP, datetime.now(UTC) - NEWS_LONGEST) if previous else None
 
 
 def _fresh(when: Any, since: datetime) -> bool:
@@ -180,45 +140,57 @@ def _fresh(when: Any, since: datetime) -> bool:
     return moment is not None and moment >= since
 
 
-def _allowed(app: str, wanted: int, now: datetime) -> int:
-    """How many of `wanted` messages the app's current run may still send (MAX_PER_RUN over all its pages)."""
-    with _budget_lock:
-        start, used = _budget.get(app, (now, 0))
-        if now - start > RUN_WINDOW:
-            start, used = now, 0
-        allowed = max(0, min(wanted, MAX_PER_RUN - used))
-        _budget[app] = (start, used + allowed)
-        return allowed
+# The messages of the current sync run of each *Arr app (all its pages together); arr_sync() ends the run.
+_told: dict[str, int] = {}
+
+
+# The record of a download that failed, in the history of every *Arr app that downloads.
+ARR_FAILED = "downloadFailed"
 
 
 @_guarded
-def arr_history(app: str, rows: list[dict[str, Any]], imported: frozenset[str], failed: frozenset[str]) -> None:
-    """New records of an *Arr app's history: a fresh import or failure each a message, the newest first, at most
-    MAX_PER_RUN of them; the rest only in the log."""
-    now = datetime.now(UTC)
-    wanted, since = imported | failed, _fresh_since(f"arr_{app}_state", now)
-    chosen = sorted((r for r in rows if r.get("event_type") in wanted and _fresh(r.get("happened_at"), since)),
-                    key=lambda r: str(r.get("happened_at") or ""), reverse=True)
-    allowed = _allowed(app, len(chosen), now)
-    if len(chosen) > allowed:
-        log.info("webhooks: %s - %s more history records not sent", app, len(chosen) - allowed)
-    for record in chosen[:allowed]:
-        data = {"app": app, "title": record.get("title") or "", "quality": record.get("quality") or ""}
-        data.update({extra: record[extra] for extra in ("episode", "artist", "author") if record.get(extra)})
-        if record["event_type"] in imported:
-            delivery.emit("arr.download.imported", data | {"size_bytes": record.get("size_bytes")})
+def arr_history(app: str, rows: list[dict[str, Any]], imported: frozenset[str], files: frozenset[str]) -> None:
+    """New records of an *Arr app's history: one message for each download imported (its events `imported`) or failed since
+    the last sync that worked - a season pack has a record for every episode. The newest MAX_PER_RUN of a run, the oldest
+    of them first (the receiver's last word is the newest); the rest only in the log. `files` = the records of single
+    files, for an app whose import of the whole download carries no size."""
+    since = _news_since(db.get_setting(f"arr_{app}_last_sync", ""))
+    if since is None:
+        return
+    downloads: dict[tuple[Any, ...], list[dict[str, Any]]] = {}
+    for record in rows:
+        if record["event_type"] in imported | {ARR_FAILED} and _fresh(record["happened_at"], since):
+            key = (record["event_type"], record["download_id"] or record["arr_id"], record["title"])
+            downloads.setdefault(key, []).append(record)
+    newest = sorted(downloads.values(), key=lambda records: max(str(r["happened_at"]) for r in records), reverse=True)
+    room = max(0, MAX_PER_RUN - _told.get(app, 0))
+    _told[app] = _told.get(app, 0) + min(room, len(newest))
+    if len(newest) > room:
+        log.info("webhooks: %s - %s more history records not sent", app, len(newest) - room)
+    for records in reversed(newest[:room]):
+        first = records[0]
+        data = {"app": app, "title": first["title"] or "", "quality": first["quality"] or "",
+                "happened_at": delivery.iso(max(str(r["happened_at"]) for r in records))}
+        data.update({extra: first[extra] for extra in ("artist", "author") if first.get(extra)})
+        episodes = sorted({r["episode"] for r in records if r.get("episode")})
+        if episodes:
+            data["episode"] = episodes[0] if len(episodes) == 1 else f"{episodes[0]}-{episodes[-1]}"
+        if first["event_type"] in imported:
+            # Each file once: Sonarr writes one with two episodes twice, each time with the size of the whole.
+            size = sum({r.get("file_id") or -r["arr_id"]: r["size_bytes"] or 0 for r in records}.values()) or sum(
+                r["size_bytes"] or 0 for r in rows if r["event_type"] in files and r["download_id"]
+                and (r["download_id"], r["title"]) == (first["download_id"], first["title"]))
+            delivery.emit("arr.download.imported", data | {"size_bytes": size or None})
         else:
-            delivery.emit("arr.download.failed", data | {"reason": record.get("reason") or ""})
-
-
-# The states of a Seerr request (its `status`); a title in the library (media status 5) is "available".
-SEERR_STATES = {1: "pending", 2: "approved", 3: "declined", 4: "failed", 5: "completed"}
+            delivery.emit("arr.download.failed", data | {"reason": first["reason"] or ""})
 
 
 def seerr_state(status: Any, media_status: Any) -> str:
-    if media_status == 5:
-        return "available"
-    return SEERR_STATES.get(status, str(status or ""))
+    """The state of a request, as the Seerr page groups it (there "waiting", in a message "pending")."""
+    from ..stats import seerr_group     # here: the collector and the syncs load no statistics for it
+
+    group = seerr_group(status, media_status)
+    return "pending" if group == "waiting" else group
 
 
 def _request(row: dict[str, Any]) -> dict[str, Any]:
@@ -234,9 +206,8 @@ def seerr_changes(changes: list[tuple[int, str, str, str]]) -> None:
     rows = {r["id"]: r for r in db.query_all_in(
         "SELECT id, title, media_type, requester_name, created_at FROM seerr_request WHERE id IN ({})",
         [change[0] for change in changes])}
-    now = datetime.now(UTC)
-    since = _fresh_since("seerr_state", now)
-    new = [c for c in changes if c[1] == "new" and c[0] in rows and _fresh(rows[c[0]]["created_at"], since)]
+    since = _news_since(services.read_state("seerr_state")["ok_at"])
+    new = [c for c in changes if c[1] == "new" and c[0] in rows and since and _fresh(rows[c[0]]["created_at"], since)]
     moved = [c for c in changes if c[1] == "status" and c[0] in rows]
     chosen = (new + moved)[:MAX_PER_RUN]          # called once per sync run
     for request_id, kind, before, state in chosen:
@@ -250,7 +221,8 @@ def seerr_changes(changes: list[tuple[int, str, str, str]]) -> None:
 
 @_guarded
 def arr_sync(app: str, before: str, result: str, error: Exception | None) -> None:
-    """An *Arr app's sync went from working to failing, or back."""
+    """The end of an *Arr app's sync run; a message when it went from working to failing, or back."""
+    _told.pop(app, None)
     if result == "error" and before != "error":
         delivery.emit("arr.sync.failed", {"app": app, "error": str(error) if error else ""})
     elif result == "ok" and before == "error":

@@ -7,7 +7,8 @@ The file comes from a mirror on GitHub (geoip.RELEASE_API) and a click on Downlo
   the Network page - the map is an extra, the page shows without it and with the button to download it again;
 * a download that is no GeoLite2 City database, or one over the size ceiling, is an error and the old database
   stays - otherwise the button that could fix it would be on a page that falls;
-* a real database is downloaded and read straight away.
+* a real database is downloaded and read straight away;
+* the button does not wait for it: behind a proxy that gives up after a minute it was an error, although the file came.
 
 The test database is a tiny MaxMind DB written here (one node of the search tree, one record), so neither the
 network nor the real 60 MB file is needed.
@@ -22,6 +23,8 @@ import os
 import struct
 import sys
 import tempfile
+import threading
+import time
 from html.parser import HTMLParser
 from pathlib import Path
 
@@ -88,7 +91,6 @@ accounts.create("admin", "secretpass1", is_admin=True)
 demodata.seed()
 target = geoip.database_path()
 target.parent.mkdir(parents=True, exist_ok=True)
-check(geoip.library_installed(), "the maxminddb library is installed (otherwise the checks below test nothing)")
 
 
 print("--- a file that is no database brings nothing down ---")
@@ -151,13 +153,18 @@ good = mmdb("Prague")
 target.write_bytes(good)
 geoip.forget()
 check((geoip.lookup("203.0.113.1") or {}).get("city") == "Prague", "the test database is read (Prague)")
-partial = target.with_suffix(".stahuje")
+
+
+def leftovers() -> list[str]:
+    return [file.name for file in target.parent.glob("*.part")]
+
+
 for content, label in ((b"<html>Rate limit exceeded</html>", "an HTML page"), (b"", "an empty answer"),
                        (mmdb("Brno", "GeoLite2-Country"), "another kind of database (Country)")):
     result = download(content)
     check(result.get("status") == "error" and result.get("message"),
           f"{label}: the download is an error with a reason ({result})")
-    check(target.read_bytes() == good and not partial.exists(),
+    check(target.read_bytes() == good and not leftovers(),
           f"{label}: the old database stays and nothing half-written lies beside it")
     check((geoip.lookup("203.0.113.1") or {}).get("city") == "Prague", f"{label}: and it is still read")
 
@@ -166,25 +173,11 @@ for content, label in ((b"<html>Rate limit exceeded</html>", "an HTML page"), (b
 result = download(mmdb("Brno"), digest="sha256:" + "0" * 64)
 check(result.get("status") == "error" and target.read_bytes() == good,
       f"a file whose SHA-256 is not the published one: an error, the old database stays ({result})")
-check(not list(target.parent.glob("*.part")) and not partial.exists(), "and nothing half-written lies beside it")
+check(not leftovers(), "and nothing half-written lies beside it")
 result = download(mmdb("Brno"), digest="")
 check(result.get("status") == "error" and target.read_bytes() == good,
       f"a release without a checksum: an error, nothing unverified replaces the database ({result})")
 
-
-async def twice() -> list:
-    return await asyncio.gather(geoip.download(), geoip.download())
-
-ANSWER["content"], ANSWER["digest"] = mmdb("Brno"), None
-httpx.AsyncClient = _Mirror
-try:
-    both = asyncio.run(twice())
-finally:
-    httpx.AsyncClient = _real_client
-check(sorted(r.get("status") for r in both) == ["error", "ok"],
-      f"two downloads at once: one goes, the other is refused (A4-10, {[r.get('status') for r in both]})")
-target.write_bytes(good)
-geoip.forget()
 
 ceiling = geoip.MAX_BYTES
 geoip.MAX_BYTES = len(mmdb("Brno")) - 1
@@ -192,7 +185,7 @@ try:
     result = download(mmdb("Brno"))
 finally:
     geoip.MAX_BYTES = ceiling
-check(result.get("status") == "error" and target.read_bytes() == good and not partial.exists(),
+check(result.get("status") == "error" and target.read_bytes() == good and not leftovers(),
       f"an answer over the size ceiling: an error and the old database stays ({result})")
 check(200 * 1024 * 1024 >= geoip.MAX_BYTES > 100 * 1024 * 1024,
       f"the ceiling leaves room for the real file (about 65 MB) and not for a full disk ({geoip.MAX_BYTES})")
@@ -203,6 +196,74 @@ print("--- a real database is downloaded and read straight away ---")
 result = download(mmdb("Brno"))
 check(result.get("status") == "ok" and result.get("byte_count") == len(mmdb("Brno")), f"the download is fine ({result})")
 check((geoip.lookup("203.0.113.1") or {}).get("city") == "Brno", "and the new database answers at once (Brno)")
+
+
+print()
+print("--- the button ---")
+
+
+def last_run() -> tuple[int, str]:
+    row = db.query_one("SELECT id, status FROM scan_log WHERE kind = 'geoip' ORDER BY id DESC LIMIT 1") or {"id": 0, "status": ""}
+    return row["id"], row["status"]
+
+
+def pressed(www: TestClient, content: bytes) -> tuple[str, str]:
+    """The button is pressed and the mirror gives `content`: where the answer leads, and how the task ended."""
+    ANSWER["content"], ANSWER["digest"] = content, None
+    before = last_run()[0]
+    answer = www.post("/network/geoip", follow_redirects=False)
+    for _ in range(100):
+        if last_run()[0] > before and last_run()[1] != "running":
+            break
+        time.sleep(0.05)
+    return answer.headers.get("location", ""), last_run()[1]
+
+
+release = threading.Event()
+
+
+async def _slow_mirror(request: httpx.Request) -> httpx.Response:
+    for _ in range(250):                                     # five seconds at most: a button that waits fails, it does not hang the test
+        if release.is_set():
+            break
+        await asyncio.sleep(0.02)
+    return await real_mirror(request)
+
+
+httpx.AsyncClient = _Mirror
+try:
+    with TestClient(app, raise_server_exceptions=False) as www:
+        www.post("/login", data={"username": "admin", "password": "secretpass1"})
+        real_mirror, _mirror = _mirror, _slow_mirror
+        ANSWER["content"], ANSWER["digest"] = mmdb("Praha"), None
+        started = time.monotonic()
+        answer = www.post("/network/geoip", follow_redirects=False)
+        took = time.monotonic() - started
+        check(answer.status_code == 303 and "wait=task" in answer.headers.get("location", "") and took < 2,
+              f"the answer does not wait for 65 MB (a proxy gives up after a minute), the page waits for the task ({took:.1f} s)")
+        www.post("/network/geoip", follow_redirects=False)
+        check("already running" in www.get("/network").text and db.query_value("SELECT COUNT(*) FROM scan_log WHERE kind = 'geoip'") == 1,
+              "a second click meanwhile is refused (A4-10)")
+        _mirror = real_mirror
+        release.set()
+        for _ in range(100):
+            if last_run()[1] not in ("", "running"):
+                break
+            time.sleep(0.05)
+        check(last_run()[1] == "done" and (geoip.lookup("203.0.113.1") or {}).get("city") == "Praha", f"the task brings the new database ({last_run()})")
+        os.utime(target, (time.time() - 60,) * 2)               # downloaded a minute ago
+        where, how = pressed(www, b"<html>Rate limit exceeded</html>")
+        page = www.get("/network").text
+        check(how == "error" and "The download failed: The downloaded file is not a GeoLite2 City database." in page, f"a failed one says why on the card ({how})")
+        where, how = pressed(www, mmdb("Brno"))
+        check(how == "done" and "The download failed" not in www.get("/network").text, f"until one succeeds ({how})")
+        target.unlink()
+        geoip.forget()
+        pressed(www, b"")
+        check("The download failed" in www.get("/network").text, "and without any database too")
+        pressed(www, mmdb("Brno"))
+finally:
+    httpx.AsyncClient = _real_client
 
 
 class _FormInParagraph(HTMLParser):

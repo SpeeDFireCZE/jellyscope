@@ -225,5 +225,26 @@ for release, timer in zip(releases, timers):
     timer.cancel()
 
 print()
+print("--- a picture inside the file is no video track, and an MP4 is an MP4 (the audit of 22 Dec 2026) ---")
+# What ffprobe 7.1 says about an MKV with cover.jpg attached (the picture is a stream of the type video, only marked) and
+# about an MP4 (one name for the whole family).
+COVER = {"index": 1, "codec_type": "video", "codec_name": "mjpeg", "width": 60, "height": 90, "disposition": {"attached_pic": 1}}
+VIDEO = {"index": 0, "codec_type": "video", "codec_name": "hevc", "width": 1920, "height": 1080, "disposition": {"attached_pic": 0}}
+AUDIO = {"index": 2, "codec_type": "audio", "codec_name": "ac3", "channels": 6, "tags": {"language": "cze"}}
+for order in ([VIDEO, COVER, AUDIO], [COVER, VIDEO, AUDIO]):
+    answer = {"format": {"format_name": "matroska,webm", "size": "5"}, "streams": order}
+    summary, tracks = probe._summarise(answer, Path("/m/film.mkv")), probe.extract_streams(answer)
+    check(summary["video_codec"] == "hevc" and summary["height"] == 1080, f"the film's codec is the film's ({summary['video_codec']})")
+    check([(t["type"], t["codec"], t["stream_index"]) for t in tracks] == [("Video", "hevc", 0), ("Audio", "ac3", 2)],
+          f"its tracks are the video and the sound, under the numbers they have in the file ({[(t['type'], t['codec'], t['stream_index']) for t in tracks]})")
+for transfer, expected in (("bt2020-10", "SDR"), ("smpte2084", "HDR"), ("arib-std-b67", "HDR"), ("bt709", "SDR"), (None, "SDR")):
+    video_range = probe._summarise({"streams": [{**VIDEO, "pix_fmt": "yuv420p10le", "color_primaries": "bt2020", "color_transfer": transfer}]}, Path("/m/film.mkv"))["video_range"]
+    check(video_range == expected, f"ten bits in the colours of BT.2020 with the transfer {transfer} are {video_range}")
+for ending, names, expected in ((".mp4", "mov,mp4,m4a,3gp,3g2,mj2", "mp4"), (".m4v", "mov,mp4,m4a,3gp,3g2,mj2", "mp4"), (".mov", "mov,mp4,m4a,3gp,3g2,mj2", "mov"),
+                                (".mkv", "matroska,webm", "matroska"), (".webm", "matroska,webm", "webm"), (".avi", "avi", "avi"), (".ts", "", None)):
+    container = probe._summarise({"format": {"format_name": names}, "streams": []}, Path(f"/m/film{ending}"))["container"]
+    check(container == expected, f"a file {ending} is {container}")
+
+print()
 print(f"DONE - failures: {failures}")
 sys.exit(1 if failures else 0)

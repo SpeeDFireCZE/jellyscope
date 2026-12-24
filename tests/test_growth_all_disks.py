@@ -7,7 +7,7 @@ it names the disk that fills first. The test watches:
 
 A) the sum of the disks (physical and virtual, a disk with unknown free space left out), B's forecast, the tile
    "Fills first", one free-space number (scanner.free_space_now: API, the daily snapshot) = the sum;
-B) the notifications still watch the disk that fills first (space_forecast) and name it;
+B) the notifications watch every disk by itself and name it;
 C) the API and the Library page: free_bytes and days_until_full, the tile under "All" and not under a disk's chip;
 D) no disk filling = no tile; a confirmed pair of devices is one disk in the sum;
 E) a single disk = "All" is that disk (its measured forecast, no tile); Jellyfin without the disks broken down
@@ -118,16 +118,15 @@ check(db.query_value("SELECT free_space FROM library_snapshot WHERE day = ?", (d
 
 
 print()
-print("--- B) the notifications watch the disk that fills first ---")
-s = stats.space_forecast(90)
-check(s["days_left"] == 50 and s["disk_name"] == "Filmy" and s["free_space"] == TB,
-      f"space_forecast: the disk that fills first ({s.get('days_left')}, {s.get('disk_name')})")
+print("--- B) the notifications watch the disks by themselves ---")
+s = notifications.space_state()[0]
+check(s["days"] == 50 and s["disk"] == "Filmy" and s["free_bytes"] == TB, f"space_state: the disk that fills first comes first ({s})")
 db.set_setting("notify_space_days", "60")
 db.forget_settings()
-state = notifications.space_state()
-running_out, text = notifications.space_running_out(state)
-check(running_out and "Filmy" in text and state["values"]["days"] == "50",
-      f"the alert names the disk and its days ({text!r})")
+low = notifications.disks_running_out()
+values = notifications._space_values(low[0]) if low else {}
+check([disk["disk"] for disk in low] == ["Filmy"] and "Filmy" in values["detail"] and values["days"] == "50",
+      f"the alert names the disk and its days ({values})")
 
 
 print()

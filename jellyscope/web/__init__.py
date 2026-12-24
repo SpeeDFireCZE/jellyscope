@@ -19,6 +19,7 @@ the application (app.include_router):
 * `__init__` - the application: app, middleware, error handling, attaching the routes
 * `start` - start and shutdown (lifespan)
 * `body_limit`, `busy_pool` - the ceiling of a request's body, before anything reads it; a full pool of connections = 503
+* `key_line` - a line for every key of the API: a tool that asks forty questions at once does not take every thread
 * `base` - what every page needs (templates, context, flash messages, the sign-in guard)
 * `settings` - Settings
 * `periods` - the choice of the period and of the kind of content
@@ -29,7 +30,8 @@ the application (app.include_router):
 * `legacy` - old page addresses: redirects to the new ones (jellyscope/legacy_urls.py)
 * `music`, `books` - the Music and Books sections (/music/…, /books/…): overview, artist, comparison…
 * `album`, `book` - the album and the book pages of the Library (/album/<id>, /book/<id>)
-* `library` - the library, titles, the archive, images
+* `library` - the library, titles, images
+* `library_archive` - what is done with the archive: assigning, merging into another library, deleting
 * `library_kinds`, `music_library`, `books_library` - libraries that are not video: what the Library shows for
   each kind, a music and a books library (/library/<id>)
 * `disks` - the forms of the Disks card
@@ -37,7 +39,7 @@ the application (app.include_router):
 * `history` - the play history
 * `network` - the network
 * `arr`, `seerr` - the *Arr page with a tab for every connected app (/arr/…) and the Seerr page (/seerr)
-* `status` - a small JSON interface (/health, /api/now-playing)
+* `status` - a small JSON interface (/health)
 """
 
 from __future__ import annotations
@@ -56,6 +58,7 @@ from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from jinja2 import pass_context
 from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.middleware.gzip import DEFAULT_EXCLUDED_CONTENT_TYPES, GZipMiddleware
 from starlette.middleware.sessions import SessionMiddleware
 
 from .. import (access, api, api_endpoints, api_query, cards, charts,
@@ -94,7 +97,7 @@ from .periods import ALLOWED_DAYS, DAY_LABELS
 from .start import lifespan
 
 # The submodules with routes - app.include_router at the end of the file attaches them.
-from . import (album, arr, body_limit, books, busy_pool, dashboards, disks, history, legacy, library, login, music, my_account, network, seerr, settings,
+from . import (album, arr, body_limit, books, busy_pool, dashboards, disks, history, key_line, legacy, library, library_archive, login, music, my_account, network, seerr, settings,
                status, users, video)
 from ..arr.registry import connected as _arr_connected
 from ..music import has_music as _has_music
@@ -102,9 +105,7 @@ from ..seerr import is_connected as _seerr_connected
 
 # The door: the names from the submodules that are read from the outside too (web.X, tests).
 # The package's code takes them straight from the submodule, not from here.
-from .library import ARCHIVE_DELETE_LIMIT, item_image  # noqa: F401 - read from the outside too
-from .my_account import my_image  # noqa: F401 - read from the outside too
-from .periods import _kind  # noqa: F401 - read from the outside too
+from .library import ARCHIVE_DELETE_LIMIT  # noqa: F401 - read from the outside too
 
 
 STATIC_DIR = PACKAGE_DIR / "static"
@@ -115,6 +116,12 @@ STATIC_DIR = PACKAGE_DIR / "static"
 # administrator's actions. The read API has a guide of its own (Settings -> API); the browsers of the
 # description (/docs, /redoc) are off for the same reason. tests/test_security.py guards it.
 app = FastAPI(title="Jellyscope", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+
+# Pages, partials, styles and scripts go compressed: a page's HTML (its charts are SVG) shrinks about ten times, and an
+# open page downloads its cards again and again. The first of the middlewares, so the innermost: it gets an answer whole
+# and leaves a short one alone. A downloaded backup needs its length, and a log is sent line by line: they stay as they are.
+app.add_middleware(GZipMiddleware, minimum_size=1000, compresslevel=5,
+                   exclude_content_types=(*DEFAULT_EXCLUDED_CONTENT_TYPES, "application/octet-stream", "text/plain"))
 
 
 def _referer_path(referer: str | None) -> str:
@@ -136,8 +143,7 @@ def _referer_path(referer: str | None) -> str:
     return target
 
 
-@app.middleware("http")
-async def demo_mode_middleware(request: Request, call_next):
+def _demo_answer(request: Request) -> RedirectResponse:
     """In the demo nothing changes - a message shows instead of the action.
 
     The demo runs on a public address and the credentials are right in the sign-in
@@ -152,32 +158,30 @@ async def demo_mode_middleware(request: Request, call_next):
     The buttons stay visible on purpose - the demo is to show what the app can do.
     They only answer with a message instead of working.
     """
-    if _demo_blocks(request):
-        _flash(request, "This is a demo, so nothing here "
-                        "changes. On your own install the button works.", "info")
-        # Back exactly where the person came from - not to the Overview. Whoever
-        # explores Settings is to stay in Settings after a click; throwing them out
-        # to the start page is a punishment for curiosity.
-        #
-        # The browser always sends `referer` with a form sent from a page - only
-        # it is a header from the visitor, that is data from the outside.
-        # Redirecting to a whole address by it would turn the demo into an open
-        # redirector.
-        #
-        # So only the **path** is taken. The host is not compared at all: a check
-        # "starts with our address" was here once and let
-        # `https://jellyscope.cz.utocnik.cz/` through, because it really does start
-        # with our address. A relative path cannot leave, wherever the referer
-        # comes from, and it does not break behind a proxy where the scheme and
-        # the port differ.
-        target = _referer_path(request.headers.get("referer"))
-        return RedirectResponse(target, status_code=303)
-    return await call_next(request)
+    _flash(request, "This is a demo, so nothing here "
+                    "changes. On your own install the button works.", "info")
+    # Back exactly where the person came from - not to the Overview. Whoever
+    # explores Settings is to stay in Settings after a click; throwing them out
+    # to the start page is a punishment for curiosity.
+    #
+    # The browser always sends `referer` with a form sent from a page - only
+    # it is a header from the visitor, that is data from the outside.
+    # Redirecting to a whole address by it would turn the demo into an open
+    # redirector.
+    #
+    # So only the **path** is taken. The host is not compared at all: a check
+    # "starts with our address" was here once and let
+    # `https://jellyscope.cz.utocnik.cz/` through, because it really does start
+    # with our address. A relative path cannot leave, wherever the referer
+    # comes from, and it does not break behind a proxy where the scheme and
+    # the port differ.
+    target = _referer_path(request.headers.get("referer"))
+    return RedirectResponse(target, status_code=303)
 
 
 # What a viewer from Jellyfin may send (POST). Otherwise they only read. An API
 # key of their own they make only with permission - the route itself guards that.
-VIEWER_MAY_POST = frozenset({"/logout", "/account/language", "/account/password", "/account/sign-out-others",
+VIEWER_MAY_POST = frozenset({"/login", "/login/quick", "/logout", "/account/language", "/account/password", "/account/sign-out-others",
                              "/account/key", "/account/key/revoke",
                              # Without motion in the seasonal decoration - only for themselves.
                              "/account/event-motion",
@@ -185,8 +189,7 @@ VIEWER_MAY_POST = frozenset({"/logout", "/account/language", "/account/password"
                              "/account/dashboard"})
 
 
-@app.middleware("http")
-async def viewer_scope_middleware(request: Request, call_next):
+def _may_pass(request: Request, account: dict[str, Any] | None) -> bool:
     """Whoever is not the administrator sees only what the administrator ticked.
 
     It is guarded **in one place**, not in every route: were one forgotten, it
@@ -203,63 +206,53 @@ async def viewer_scope_middleware(request: Request, call_next):
       creates it), so "my history" makes no sense for it. Only the ticked areas
       hold for it.
     """
-    account = current_account(request)
-    who = access.role(account)
-    if who in ("", access.ADMIN):
-        return await call_next(request)
-
-    viewer = own_viewer(account)
+    if access.role(account) in ("", access.ADMIN):
+        return True
     path = request.url.path
-
-    # `/` is always open: it only redirects to the account's default page, or the first page
-    # it may open (navigation.default_page_url, web/legacy.py) - never to "you may not".
-    if viewer:
-        # A viewer changes nothing, only reads - except signing out and their own
-        # account (My account). A list, not the prefix /account/: every further
-        # writing route has to be added here knowingly, otherwise it would be open
-        # to viewers by itself. The routes take the account from the session and
-        # the password of a Jellyfin account is refused by the route itself
-        # (accounts.change_own_password).
-        if request.method != "GET" and path not in VIEWER_MAY_POST:
-            return _forbidden(request)
-
-    # The same rule draws the links in the templates (may_open), so a link leads
-    # only where one can really enter.
-    if not access.may_open(account, path):
-        return _forbidden(request)
-
-    return await call_next(request)
+    # A viewer changes nothing, only reads - except signing out and their own
+    # account (My account). A list, not the prefix /account/: every further
+    # writing route has to be added here knowingly, otherwise it would be open
+    # to viewers by itself. The routes take the account from the session and
+    # the password of a Jellyfin account is refused by the route itself
+    # (accounts.change_own_password).
+    if own_viewer(account) and request.method != "GET" and path not in VIEWER_MAY_POST:
+        return False
+    # The same rule draws the links in the templates (may_open), so a link leads only where one can really enter.
+    # `/` is always open: it only redirects to a page the account may open (navigation.default_page_url).
+    return access.may_open(account, path)
 
 
-def _forbidden(request: Request):
+def _forbidden(request: Request, account: dict[str, Any] | None):
     """The answer to "this is not yours". A page, not a bare 403."""
-    account = current_account(request)
     return templates.TemplateResponse(
         request, "forbidden.html", _context(request, account), status_code=403)
 
 
 @app.middleware("http")
-async def account_language_middleware(request: Request, call_next):
-    """The language the signed-in account chose on the My account page.
+async def account_middleware(request: Request, call_next):
+    """What the signed-in account means for a request: its language, its rights, and the lock of the demo.
 
-    The order of the middleware decides here: every further one wraps the previous
-    ones. This one needs the session, so it has to be inside SessionMiddleware (that
-    is added right under it), and outside `viewer_scope_middleware` and
-    `demo_mode_middleware` - their pages too ("you have no access here", the demo's
-    message) are to be in the account's language. Without an account (sign-in, an
-    API key) the server's language stays.
+    The language first (My account): the pages of the other two ("you have no access here", the demo's message) are to
+    be in it as well. Without an account (sign-in, an API key) the server's language stays. It needs the session, so it
+    is inside SessionMiddleware (added right under it). The app's own files are the same for everybody and ask nothing.
     """
-    account = current_account(request)
+    if request.url.path.startswith("/static/"):
+        return await call_next(request)
+    # In a thread: the look-up may wait for a connection, and on the event loop the whole app would wait with it.
+    account = await asyncio.to_thread(current_account, request) if request.session.get("account_id") else None
     token = i18n.set_account_language((account or {}).get("ui_language"))
     try:
+        if not _may_pass(request, account):
+            return await asyncio.to_thread(_forbidden, request, account)
+        if _demo_blocks(request):
+            return _demo_answer(request)
         return await call_next(request)
     finally:
         i18n.reset_account_language(token)
 
 
-# The ceiling of a request's body (body_limit.py) and the session's old keys (TODO.md item 0): right inside SessionMiddleware.
+# The ceiling of a request's body (body_limit.py): right inside SessionMiddleware.
 app.add_middleware(body_limit.BodyLimit)
-app.add_middleware(legacy.LegacySession)
 app.add_middleware(
     SessionMiddleware,
     secret_key=config.secret_key,
@@ -327,7 +320,8 @@ _last_write_error = 0.0
 
 async def _record_usage(scope, result: int) -> None:
     global _last_write_error
-    key, state = (scope.get("state") or {}).get("api_key_in_log"), scope.get("state") or {}
+    state = scope.get("state") or {}
+    key = state.get("api_key_in_log")
     if not key or state.get(busy_pool.STATE_KEY):     # a full pool's answer: the write would wait 10 s again
         return
     path = scope["path"]
@@ -344,17 +338,12 @@ async def _record_usage(scope, result: int) -> None:
 
 
 app.add_middleware(ApiUsageLog)
+app.add_middleware(key_line.KeyLine)       # outside the log: whoever waits for their turn holds nothing
 
 
-# What the demo mode may change: signing in and out, nothing more.
-#
-# The demo runs on a public address and anybody can sign in - the credentials
-# are in the sign-in window. Anything saved holds for all further visitors, so
-# even harmless things like the interface language are locked: whoever switches
-# to Czech switches it for the next visitor too.
-#
-# The buttons stay visible on purpose: the demo is to show what the app can do.
-# A message shows instead of the action.
+# What the demo mode may change (_demo_answer): signing in and out, nothing more. Anything
+# saved holds for all further visitors, so even harmless things like the interface language
+# are locked: whoever switches to Czech switches it for the next visitor too.
 DEMO_ALLOWED = frozenset({
     "/login",
     "/logout",
@@ -378,11 +367,12 @@ legacy.wire_up(app)
 @app.middleware("http")
 async def security_headers(request: Request, call_next):
     response = await call_next(request)
-    # The OpenStreetMap basemap changes two headers (CSP and Referrer-Policy). When the settings cannot be read (the
-    # database is down right now), the strict variant holds - a header must not bring the response down, nor /health
-    # or styles; a full pool's answer (busy_pool.py) reads none at all, it would wait another 10 s.
+    # The OpenStreetMap basemap changes two headers of a page (CSP and Referrer-Policy). When the settings cannot be read
+    # (the database is down right now), the strict variant holds - a header must not bring the response down; a full
+    # pool's answer (busy_pool.py) reads none at all, it would wait another 10 s.
     try:
-        osm = not busy_pool.is_busy_answer(response) and _map_basemap() == "osm"
+        osm = (response.headers.get("content-type", "").startswith("text/html") and not busy_pool.is_busy_answer(response)
+               and _map_basemap() == "osm")
     except Exception:  # noqa: BLE001 - any error = strict headers
         osm = False
     # "Do not guess the content type." Without it the browser ignores the declared
@@ -534,18 +524,12 @@ async def handle_http_error(request: Request, exc: StarletteHTTPException):
     # The API is asked by programs (Grafana, Homepage), not people: an error page
     # in HTML would tell them nothing. There every error is JSON with a reason.
     api_request = request.url.path.startswith("/api/")
-    if exc.status_code == 403 and not api_request:
-        return templates.TemplateResponse(
-            request, "error.html",
-            {"code": 403, "message": exc.detail}, status_code=403,
-        )
-    if exc.status_code == 404 and not api_request:
-        return templates.TemplateResponse(
-            request, "error.html",
-            # Starlette's own "Not Found" (an address without a route) gets the app's sentence.
-            {"code": 404, "message": exc.detail if exc.detail and exc.detail != "Not Found" else "Page not found."},
-            status_code=404,
-        )
+    if exc.status_code in (403, 404, 405, 503) and not api_request:
+        # Starlette's own "Not Found" (an address without a route) gets the app's sentence, and so does its "Method Not
+        # Allowed": the address of a button, typed in or opened anew (/logout), is no page.
+        message = exc.detail if exc.detail not in ("", None, "Not Found", "Method Not Allowed") else "Page not found."
+        return templates.TemplateResponse(request, "error.html", {"code": exc.status_code, "message": message},
+                                          status_code=exc.status_code)
     # The exception's headers belong in the response. With a 401 from the API they
     # hold `WWW-Authenticate: Bearer`, the only sentence that tells the caller
     # what to prove itself with - without it it is just "you may not".
@@ -584,7 +568,7 @@ async def handle_api_error(request: Request, exc: api_query.ApiError):
 # The routes live in submodules by areas; the submodules take from `base`,
 # not from this file, so nothing goes in a circle. The order does not matter - no
 # two routes have the same address with the same method (tests/test_web_package.py).
-for _submodule in (login, my_account, legacy, video, dashboards, library, music, books, album, disks, users, history, network, arr,
+for _submodule in (login, my_account, legacy, video, dashboards, library, library_archive, music, books, album, disks, users, history, network, arr,
                    seerr, status, settings):
     app.include_router(_submodule.router)
 

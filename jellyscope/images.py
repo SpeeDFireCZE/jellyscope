@@ -9,13 +9,13 @@ store, read or delete an image goes through it.
 
 There are two kinds of images in the store:
 
-* **An image of a Jellyfin item** (a movie, an episode, a series, a library):
+* **An image of a Jellyfin item** (a movie, an episode, a series, an album, a book):
   `<item id>-<kind>-<width>[-<tag>].img`. The tag (ImageTags from Jellyfin)
   is part of the name, so nothing needs invalidating: another image has
   another tag, so another address and another file. The names are the same
   as before the module existed - the cache from earlier stays valid.
 * **A provisional poster of a title not in Jellyfin yet** (requests from
-  Seerr): `title-<kind>-<tmdb id>.img` (`titul-…` before 1.9.0, still read). A title only ever has one; as soon
+  Seerr): `title-<kind>-<tmdb id>.img`. A title only ever has one; as soon
   as it is added to Jellyfin, the poster from Jellyfin applies and the
   provisional one is deleted (see jellyscope/seerr/).
 
@@ -25,6 +25,7 @@ step out of the folder with.
 """
 from __future__ import annotations
 
+import asyncio
 import os
 import re
 import tempfile
@@ -55,10 +56,10 @@ SUFFIX = ".img"
 TITLE_KINDS = ("movie", "tv", "album", "book")
 # `[0-9]`, not `\d`: that takes digits outside ASCII too ("٣"). The same rule as jellyfin.digits_only.
 TITLE_PREFIX = "title-"
-# Provisional posters stored before 1.9.0 (titul-<kind>-<tmdb id>.img): read, replaced and deleted like the new ones.
-OLD_TITLE_PREFIX = "titul-"
-_TITLE_FILE = re.compile(r"(?:title|titul)-(movie|tv|album|book)-([0-9]+)\.img")
+_TITLE_FILE = re.compile(r"title-(movie|tv|album|book)-([0-9]+)\.img")
 _SAFE = re.compile(r"[A-Za-z0-9_-]+")
+# An item's image (item_file), whose it is.
+_ITEM_FILE = re.compile(r"([A-Za-z0-9_-]+)-(?:Primary|Backdrop|Thumb|Logo)-[0-9]+(?:-[A-Za-z0-9]+)?\.img")
 
 
 def folder() -> Path:
@@ -116,11 +117,6 @@ def title_file(kind: str, tmdb_id: str) -> Path:
     if kind not in TITLE_KINDS or not digits_only(str(tmdb_id)) or len(str(tmdb_id)) > 18:
         raise ValueError(f"a provisional poster is only for movie/tv/album/book and a numeric id: {kind!r}, {tmdb_id!r}")
     return folder() / f"{TITLE_PREFIX}{kind}-{tmdb_id}{SUFFIX}"
-
-
-def _old_title_file(kind: str, tmdb_id: str) -> Path:
-    """The same poster under its name from before 1.9.0 (title_file checked the arguments)."""
-    return folder() / f"{OLD_TITLE_PREFIX}{kind}-{tmdb_id}{SUFFIX}"
 
 
 def _write(path: Path, content: bytes) -> None:
@@ -194,7 +190,7 @@ async def item_image(item_id: str, kind: str, width: int, tag: str = "") -> tupl
     stored = _from_disk(path)
     if stored is not None:
         return stored
-    tags = known_tags(item_id)
+    tags = await asyncio.to_thread(known_tags, item_id)
     if tags is None:
         return None
     if tag and tag not in tags:
@@ -213,9 +209,14 @@ async def item_image(item_id: str, kind: str, width: int, tag: str = "") -> tupl
         return None
     if result is None:
         return None
-    _write(path, result[0])
-    _keep_under_limit(len(result[0]))
+    # In a thread: measuring the folder reads the size of tens of thousands of files.
+    await asyncio.to_thread(_store, path, result[0])
     return result
+
+
+def _store(path: Path, content: bytes) -> None:
+    _write(path, content)
+    _keep_under_limit(len(content))
 
 
 def _keep_under_limit(written: int) -> None:
@@ -242,7 +243,7 @@ def _keep_under_limit(written: int) -> None:
         except OSError:  # noqa: PERF203 - deleted meanwhile (the scanner tidies too)
             continue
         total += info.st_size
-        if not entry.name.startswith((TITLE_PREFIX, OLD_TITLE_PREFIX)):
+        if not entry.name.startswith(TITLE_PREFIX):
             candidates.append((info.st_mtime, entry.name, info.st_size))
     for _mtime, name, size in sorted(candidates):
         if total <= CACHE_LIMIT:
@@ -260,20 +261,24 @@ def forget_items(ids: list[str]) -> int:
     It is not just cleaning: as long as a file lies here under an address
     without a tag, the old image is sent and a person has no way to get to
     the new one. Called by the scanner when an item's image changed in
-    Jellyfin. The name starts with the id and a hyphen, so the item `abc`
-    deletes neither the images of the item `abcd` nor the provisional posters.
+    Jellyfin. The whole id is compared, so the item `abc` deletes neither the
+    images of the item `abcd` nor the provisional posters. The folder is gone
+    through once for all the ids - when every poster of a library changed, once
+    per id took the sync half an hour (the audit of 22 Dec 2026).
     """
-    where = folder()
+    wanted = {item_id for item_id in ids if _SAFE.fullmatch(item_id or "")}
+    if not wanted:
+        return 0
     deleted = 0
-    for item_id in ids:
-        if not _SAFE.fullmatch(item_id or ""):
+    for entry in os.scandir(folder()):
+        name = _ITEM_FILE.fullmatch(entry.name)
+        if name is None or name.group(1) not in wanted:
             continue
-        for path in where.glob(f"{item_id}-*{SUFFIX}"):
-            try:
-                path.unlink()
-                deleted += 1
-            except OSError:  # noqa: PERF203 - one locked file must not stop the rest
-                continue
+        try:
+            os.unlink(entry.path)
+            deleted += 1
+        except OSError:  # noqa: PERF203 - one locked file must not stop the rest
+            continue
     return deleted
 
 
@@ -287,8 +292,6 @@ def load_title(kind: str, tmdb_id: str) -> tuple[bytes, str] | None:
         path = title_file(kind, tmdb_id)
     except ValueError:
         return None
-    if not path.exists():
-        path = _old_title_file(kind, tmdb_id)
     if not path.exists():
         return None
     content = path.read_bytes()
@@ -310,36 +313,22 @@ def save_title(kind: str, tmdb_id: str, content: bytes) -> bool:
     except ValueError:
         return False
     _write(path, content)
-    _old_title_file(kind, tmdb_id).unlink(missing_ok=True)      # one poster per title
     return True
 
 
 def forget_title(kind: str, tmdb_id: str) -> bool:
     """Deletes a title's provisional poster. True = there was one."""
     try:
-        paths = (title_file(kind, tmdb_id), _old_title_file(kind, tmdb_id))
-    except ValueError:
+        title_file(kind, tmdb_id).unlink()
+    except (ValueError, OSError):
         return False
-    deleted = False
-    for path in paths:
-        try:
-            path.unlink()
-            deleted = True
-        except OSError:
-            continue
-    return deleted
+    return True
 
 
 def titles_on_disk() -> list[tuple[str, str]]:
     """The titles that have a provisional poster: [(kind, tmdb id)], sorted."""
-    found = (_TITLE_FILE.fullmatch(path.name) for prefix in (TITLE_PREFIX, OLD_TITLE_PREFIX)
-             for path in folder().glob(f"{prefix}*{SUFFIX}"))
+    found = (_TITLE_FILE.fullmatch(path.name) for path in folder().glob(f"{TITLE_PREFIX}*{SUFFIX}"))
     return sorted({(n.group(1), n.group(2)) for n in found if n})
-
-
-def forget_titles() -> int:
-    """Deletes all provisional posters (leaves the images from Jellyfin). Returns the count."""
-    return sum(forget_title(kind, tmdb_id) for kind, tmdb_id in titles_on_disk())
 
 
 def forget_kind(kind: str) -> int:

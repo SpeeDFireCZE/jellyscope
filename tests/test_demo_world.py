@@ -77,7 +77,7 @@ def stored_ids() -> dict[str, list[str]]:
 
 
 db.init_db()
-demodata.prepare(quiet=True)
+demodata.prepare()
 
 if "--ids" in sys.argv:                 # the second, independent seed (another process, another database)
     print(IDS_MARK + json.dumps(stored_ids()))

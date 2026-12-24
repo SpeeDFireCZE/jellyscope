@@ -10,6 +10,13 @@ On top, Jellyscope works out what Seerr does not store:
 * **deletion in Seerr**: a request missing from a complete walk gets `deleted_at` - last year's
   statistics do not lose it. If it comes back, the mark goes. An error in the middle marks nothing
   (we do not know what is missing);
+* **another request under the same number**: a Seerr installed anew, or restored from an older backup, counts its
+  requests from a smaller number again. A stored row with the number but another title is a request of its own - it
+  moves to a number below zero and stays as deleted in Seerr, the new one is new (_set_aside). Without it the new
+  request would get the old one's name, poster and times for good;
+* **the seasons asked for**: the state of a series speaks for the whole of it. A request for a further season of a
+  series that is partly there is approved with the title "partly available" - so Seerr is asked for that one request,
+  whose answer has the seasons (settle_seasons);
 * **the title's name**: the request does not carry it. First from the Jellyscope library by TMDB id,
   the rest from Seerr (at most 5 requests at once), each only once;
 * **the poster path** (`poster`) of titles that are not in the library - from the same Seerr answer
@@ -29,7 +36,7 @@ from .. import db, i18n, images, stats
 from ..arr import radarr, sonarr
 from ..jellyfin import DEFAULT_TIMEOUT, id_without_dashes, id_forms
 from ..services import SYNC_ALREADY_RUNNING as ALREADY_RUNNING
-from ..services import utc_time, integer, read_state, write_state
+from ..services import integer, numbers_below_zero, read_state, utc_time, write_state
 from . import posters
 from .client import NAME, SeerrClient, SeerrError, _tmdb_id
 
@@ -40,6 +47,9 @@ MAX_PAGES = 10_000              # a safeguard against an endless loop (a million
 CONCURRENT = 5                  # how many requests for single names and requests go to Seerr at once
 DEFAULT_ADDED_AT_WINDOW = 60    # mediaAddedAt within a minute of the title's creation = Seerr's default value
 AVAILABLE_STATES = (4, 5)       # the title's state: partly available, available
+APPROVED = 2                    # the request's state: approved, not completed yet
+# The title's state as it is stored for the seasons a request asks for (settle_seasons): not there yet / there, at least partly.
+NOT_THERE, THERE = 3, 5
 
 # The column `poster` is left out on purpose: the upsert would overwrite a looked-up poster path with
 # an empty one on every sync. Only the look-up of titles writes it (_save_titles).
@@ -51,12 +61,6 @@ UPSERT = (f"INSERT INTO seerr_request ({', '.join(COLUMNS)}) VALUES ({', '.join(
 
 # Is a sync (or a deletion) running? A set with at most one item: it changes without `global` and tests set it from outside.
 _RUNNING: set[str] = set()
-
-
-# A Jellyfin id in the shape it can be compared in (lower case, without dashes). The one function for
-# the whole app is in jellyfin.py; here only under the name the package's door offers it by
-# (`seerr.normalize_id`).
-normalize_id = id_without_dashes
 
 
 def _available_since(media: dict[str, Any], title_state: int | None, is_4k: bool = False) -> str | None:
@@ -99,7 +103,7 @@ def request_row(record: dict[str, Any]) -> dict[str, Any]:
         "tvdb_id": _tmdb_id(media.get("tvdbId")),
         # The title's id in Jellyfin - a more reliable pairing with the library than TMDB (episodes
         # have no TMDB id in Jellyscope). Only a title Seerr found in the library has it.
-        "jellyfin_id": normalize_id(media.get("jellyfinMediaId4k" if is_4k else "jellyfinMediaId")),
+        "jellyfin_id": id_without_dashes(media.get("jellyfinMediaId4k" if is_4k else "jellyfinMediaId")),
         "seasons": len(record.get("seasons") or []) if media_type == "tv" else None,
         "is_4k": int(is_4k),
         "auto_request": int(bool(record.get("isAutoRequest"))),
@@ -107,12 +111,77 @@ def request_row(record: dict[str, Any]) -> dict[str, Any]:
         "media_status": int(title_state) if title_state is not None else None,
         "requester_seerr_id": requested_by.get("id"),
         "requester_name": str(requested_by.get("displayName") or ""),
-        "requester_jellyfin_id": normalize_id(requested_by.get("jellyfinUserId")),
+        "requester_jellyfin_id": id_without_dashes(requested_by.get("jellyfinUserId")),
         "handled_by_name": str(handled_by.get("displayName") or ""),
         "created_at": utc_time(record.get("createdAt")),
         "updated_at": utc_time(record.get("updatedAt")),
         "available_at": _available_since(media, title_state, is_4k),
     }
+
+
+def unsettled(row: dict[str, Any]) -> bool:
+    """Is the row's state the state of a whole series, when the request asks for some of its seasons only?
+
+    Seerr leaves a series "partly available" (or "available") as it is when a request for a further season is approved
+    (its MediaRequestSubscriber.updateParentStatus); "completed" it calls the request once the seasons are there."""
+    return row["media_type"] == "tv" and row["status"] == APPROVED and row["media_status"] in AVAILABLE_STATES
+
+
+async def settle_seasons(client: SeerrClient, rows: list[dict[str, Any]]) -> None:
+    """The state of what the unsettled requests ask for, written into the rows (THERE / NOT_THERE - not one of the seasons
+    asked for is in the library, not even partly). Asked one by one, only that answer has the title's seasons. One that
+    fails, or an older Seerr that sends no seasons, leaves the state as it came."""
+    lock = asyncio.Semaphore(CONCURRENT)
+
+    async def one(row: dict[str, Any]) -> None:
+        async with lock:
+            try:
+                record = await client.request(row["id"]) or {}
+            except SeerrError:
+                return
+        media = record.get("media")
+        seasons = media.get("seasons") if isinstance(media, dict) else None
+        asked = {s.get("seasonNumber") for s in record.get("seasons") or [] if isinstance(s, dict)}
+        states = {s.get("status4k" if row["is_4k"] else "status") for s in seasons or []
+                  if isinstance(s, dict) and s.get("seasonNumber") in asked}
+        if seasons and asked:
+            row["media_status"] = THERE if states & set(AVAILABLE_STATES) else NOT_THERE
+
+    await asyncio.gather(*(one(row) for row in rows))
+
+
+def settled(stored: dict[str, Any] | None, row: dict[str, Any]) -> int | None:
+    """What Seerr said the last time about the seasons the row's request asks for (THERE / NOT_THERE); None = nothing, or
+    the request was in another state then."""
+    if not stored or stored["status"] != row["status"] or another_title(stored, row):
+        return None
+    return stored["media_status"] if stored["media_status"] in (NOT_THERE, THERE) else None
+
+
+def _to_settle(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The unsettled rows Seerr has to be asked about at this sync. Seasons found in the library before stay THERE: a request
+    is asked about until its seasons come, not every hour for ever - a Seerr from before "completed" (and one updated from
+    it) has every request it ever handled as "approved"."""
+    rows = [r for r in rows if unsettled(r)]
+    stored = {r["id"]: dict(r) for r in db.query_all_in(
+        "SELECT id, media_type, tmdb_id, status, media_status FROM seerr_request WHERE id IN ({})", [r["id"] for r in rows])}
+    for row in rows:
+        row["media_status"] = settled(stored.get(row["id"]), row) or row["media_status"]      # it holds when Seerr does not answer now
+    return [r for r in rows if settled(stored.get(r["id"]), r) != THERE]
+
+
+def another_title(stored: dict[str, Any], row: dict[str, Any]) -> bool:
+    """Do two requests of one number ask for different titles? Then they are two requests (the module's introduction).
+    By the title, not by the time: a move of Seerr's database can shift the times of all."""
+    return bool(stored["tmdb_id"] and row["tmdb_id"]) and (stored["media_type"], stored["tmdb_id"]) != (row["media_type"], row["tmdb_id"])
+
+
+def _set_aside(conn: Any, numbers: list[int], now: str) -> None:
+    """The stored requests whose numbers belong to other ones now: they move below zero, in their order, as deleted in Seerr."""
+    conn.executemany("UPDATE seerr_request SET id = ?, deleted_at = COALESCE(deleted_at, ?) WHERE id = ?",
+                     [(number, now, old) for number, old in numbers_below_zero(conn, "seerr_request", "id", numbers)])
+    log.warning("%s: %s requests have numbers of older ones (installed anew, or restored from a backup?); the older ones stay as deleted",
+                NAME, len(numbers))
 
 
 def _write_page(rows: list[dict[str, Any]], now: str, changes: list[tuple[int, str, str, str]] | None = None) -> int:
@@ -126,14 +195,18 @@ def _write_page(rows: list[dict[str, Any]], now: str, changes: list[tuple[int, s
 
     ids = [r["id"] for r in rows]
     stored = {r["id"]: dict(r) for r in db.query_all_in(
-        "SELECT id, title, seen_pending, approved_at, declined_at, status, media_status FROM seerr_request"
+        "SELECT id, media_type, tmdb_id, title, seen_pending, approved_at, declined_at, status, media_status FROM seerr_request"
         " WHERE id IN ({})", ids)}
+    others = [r["id"] for r in rows if r["id"] in stored and another_title(stored[r["id"]], r)]
+    for number in others:
+        del stored[number]
     values = []
     for r in rows:
         old = stored.get(r["id"]) or {}
         state = seerr_state(r["status"], r["media_status"])
         before = seerr_state(old["status"], old["media_status"]) if old else ""
-        if changes is not None and state != before:
+        # From "available" back to "approved" goes no request in Seerr: we only learned that the seasons are not there.
+        if changes is not None and state != before and (before, state) != ("available", "approved"):
             changes.append((r["id"], "status" if old else "new", before, state))
         saw_pending = bool(old.get("seen_pending"))
         r |= {"title": old.get("title") or "", "seen_pending": int(saw_pending or r["status"] == 1),
@@ -148,8 +221,9 @@ def _write_page(rows: list[dict[str, Any]], now: str, changes: list[tuple[int, s
             r["declined_at"] = r["updated_at"]
         values.append(tuple(r[s] for s in COLUMNS))
     with db.connect() as conn:
+        if others:
+            _set_aside(conn, others, now)
         conn.executemany(UPSERT, values)
-        conn.commit()
     return len(ids) - len(stored)
 
 
@@ -194,7 +268,6 @@ def _mark_deleted(ids: list[int], now: str) -> None:
     if ids:
         with db.connect() as conn:
             conn.executemany("UPDATE seerr_request SET deleted_at = ? WHERE id = ?", [(now, i) for i in ids])
-            conn.commit()
 
 
 async def _check_missing(client: SeerrClient, seen: set[int], now: str) -> int:
@@ -271,7 +344,6 @@ def _library_names() -> None:
     if names:
         with db.connect() as conn:
             conn.executemany("UPDATE seerr_request SET title = ? WHERE id = ?", names)
-            conn.commit()
 
 
 # How often the titles Seerr had no poster for (`poster = '-'`) are tried again.
@@ -330,7 +402,6 @@ def _save_titles(found: list[tuple[str, str, dict[str, str]]]) -> None:
                          [(title["poster"], media_type, tmdb_id) for media_type, tmdb_id, title in found if title["poster"]])
         conn.executemany("UPDATE seerr_request SET poster = '-' WHERE media_type = ? AND tmdb_id = ? AND poster = ''",
                          [(media_type, tmdb_id) for media_type, tmdb_id, title in found if not title["poster"]])
-        conn.commit()
 
 
 async def _titles_from_seerr(client: SeerrClient) -> None:
@@ -388,6 +459,7 @@ async def _walk(client: SeerrClient, now: str, changes: list[tuple[int, str, str
         records = answer.get("results")
         records = records if isinstance(records, list) else []
         rows = await asyncio.to_thread(_page_rows, records)
+        await settle_seasons(client, await asyncio.to_thread(_to_settle, rows))
         new += await asyncio.to_thread(_write_page, rows, now, changes)
         seen |= {r["id"] for r in rows}
         total = integer((answer.get("pageInfo") or {}).get("results"))
@@ -396,28 +468,33 @@ async def _walk(client: SeerrClient, now: str, changes: list[tuple[int, str, str
     return new, seen
 
 
+# What the syncs stored and nobody told yet, for the webhooks: (id, "new" / "status", the state before, the state now).
+# A sync that fails half-way leaves its changes to the next one - that one knows them already and would tell nothing.
+_untold: list[tuple[int, str, str, str]] = []
+
+
 async def _fetch(transport: httpx.AsyncBaseTransport | None) -> dict[str, int]:
     url, key = db.get_settings_together("seerr_url", "seerr_api_key")
     if not url or not key:
         raise SeerrError("{name} has no address or API key filled in.", name=NAME)
     now = db.utcnow()
-    changes: list[tuple[int, str, str, str]] = []
     async with SeerrClient(url, key, transport=transport) as client:
-        new, seen = await _walk(client, now, changes)
+        new, seen = await _walk(client, now, _untold)
         deleted = await _check_missing(client, seen, now)
         await asyncio.to_thread(_library_names)
         await _titles_from_seerr(client)
     # The webhooks once the titles are known (a request has none until the library or Seerr names it).
     from ..webhooks import sources as webhook_sources
 
-    await asyncio.to_thread(webhook_sources.seerr_changes, changes)
+    await asyncio.to_thread(webhook_sources.seerr_changes, _untold[:])
+    _untold.clear()
     # A title that has arrived in the library meanwhile has its poster from Jellyfin: the provisional
     # one (from Radarr, Sonarr or Seerr) is not needed any more.
     await asyncio.to_thread(posters.clean_up_posters)
     # And whether Seerr serves images ("Enable Image Caching") - for the line in Settings and the hint
     # at the cards. A failed request does not bring the sync down.
     await posters.check_images(transport)
-    _write_state("ok", new)
+    await asyncio.to_thread(_write_state, "ok", new)
     log.info("%s sync: %s new requests of %s, %s deleted", NAME, new, len(seen), deleted)
     return {"new_count": new, "total": len(seen), "deleted_count": deleted}
 
@@ -434,10 +511,10 @@ async def synchronize(transport: httpx.AsyncBaseTransport | None = None) -> dict
     try:
         return await _fetch(transport)
     except SeerrError as error:
-        _write_state("error", 0, error)
+        await asyncio.to_thread(_write_state, "error", 0, error)
         raise
     except Exception as error:
-        _write_state("error", 0, SeerrError("Sync failed: {reason}", reason=i18n.error_text(error)))
+        await asyncio.to_thread(_write_state, "error", 0, SeerrError("Sync failed: {reason}", reason=i18n.error_text(error)))
         raise
     finally:
         _RUNNING.discard("seerr")
@@ -455,7 +532,7 @@ def _forget_posters() -> int:
     """Delete the provisional posters of the requests. Returns the count.
 
     Only movies and series, and not those Radarr or Sonarr know: the same file is the poster of their card
-    "Stahuje se" and their sync deletes it once the title is in the library. The covers of Lidarr's albums and
+    "Downloading" and their sync deletes it once the title is in the library. The covers of Lidarr's albums and
     Readarr's books are never Seerr's; the images from Jellyfin stay too.
     """
     kept = {("movie", tmdb_id) for tmdb_id in radarr.own_posters()} | {("tv", tmdb_id) for tmdb_id in sonarr.own_posters()}
@@ -468,31 +545,20 @@ def _delete() -> int:
     count = request_count()
     with db.connect() as conn:
         conn.execute("DELETE FROM seerr_request")
-        conn.commit()
     db.set_setting("seerr_state", "")
     db.set_setting(POSTERS_MARK_KEY, "")
+    _untold.clear()
     _forget_posters()
     posters.forget_missing()
     log.info("deleted the stored requests of %s: %s", NAME, count)
     return count
 
 
-def delete_data() -> int:
-    """Delete the stored requests and the state. Returns the count. Refused during a sync.
-
-    The requests in Seerr stay; the next sync (with Seerr connected) fetches again those still there -
-    the ones deleted in Seerr do not come back.
-
-    For calls outside the asyncio loop (scripts, tests). The web calls `delete_downloaded_data`, which
-    takes the lock for the time of the deletion.
-    """
-    if sync_running():
-        raise SeerrError(SYNC_RUNNING, name=NAME)
-    return _delete()
-
-
 async def delete_downloaded_data() -> int:
-    """Delete the stored requests in a thread and hold the sync's lock for that time.
+    """Delete the stored requests in a thread and hold the sync's lock for that time. Returns the count. Refused during a sync.
+
+    The requests in Seerr stay; the next sync (with Seerr connected) fetches again those still there - the ones
+    deleted in Seerr do not come back.
 
     The check and the locking happen in the asyncio loop without an `await` between them. Without the
     lock a sync started during the deletion would write part of the requests into the table the

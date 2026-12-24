@@ -81,20 +81,19 @@ check(orphans == ["stare-id"], f"only the orphan record was found: {orphans}")
 print()
 print("--- pairing by tmdb ID ---")
 # This would normally come from Jellyfin; the answer's shape is the same.
-answer = [{"Id": "stare-id", "ProviderIds": {"Tmdb": "603"}}]
-items, rows = importers._link_by_tmdb(answer)
-check(items == 1, "one item paired")
-check(rows == 1, "one history record was rewritten")
+answer = [{"Id": "stare-id", "Name": "The Matrix", "Type": "Movie", "ProviderIds": {"Tmdb": "603"}}]
+result = importers.create_from_jellyfin(answer)
+check(result["linked"] == 1 and result["created_count"] == 0, f"one item paired, none created ({result})")
+check(result["row_count"] == 1, "one history record was rewritten")
 check(where_is("import:1") == "v-knihovne", "the history points at the title in the library")
 check(where_is("import:2") == "v-knihovne", "the record that was right from the start did not change")
 check(importers._orphan_item_ids() == [], "no orphan record is left")
 
 
 print()
-print("--- an unknown tmdb pairs nothing ---")
+print("--- an id Jellyfin does not know either pairs nothing ---")
 add_history("import:3", "cizi-id", "Neznámý film")
-items, _ = importers._link_by_tmdb([{"Id": "cizi-id", "ProviderIds": {"Tmdb": "9999"}}])
-check(items == 0, "a tmdb that is not in the library pairs nothing")
+check(importers.create_from_jellyfin([])["row_count"] == 0, "nothing is paired")
 check(where_is("import:3") == "cizi-id", "the record stayed where it was")
 
 
@@ -195,16 +194,17 @@ class JellyfinWithMemory:
 
     async def items_by_ids(self, ids: list[str]) -> list[dict[str, Any]]:
         JellyfinWithMemory.queries.append(sorted(ids))
-        return [
+        known = [
             {"Id": "stare-id", "Name": "7. epizoda", "Type": "Episode",
              "SeriesId": "ser-1", "SeriesName": "Kancelář",
-             "ParentIndexNumber": 2, "IndexNumber": 7,
-             "SeriesProviderIds": {"Tmdb": "2316"}},
+             "ParentIndexNumber": 2, "IndexNumber": 7},
             {"Id": "smazane-id", "Name": "Pilot", "Type": "Episode",
              "SeriesId": "ser-x", "SeriesName": "Odpadlík",
-             "ParentIndexNumber": 1, "IndexNumber": 1,
-             "SeriesProviderIds": {"Tmdb": "999"}},
+             "ParentIndexNumber": 1, "IndexNumber": 1},
+            {"Id": "ser-1", "Name": "Kancelář", "Type": "Series", "ProviderIds": {"Tmdb": "2316"}},
+            {"Id": "ser-x", "Name": "Odpadlík", "Type": "Series", "ProviderIds": {"Tmdb": "999"}},
         ]
+        return [item for item in known if item["Id"] in ids]
 
 
 substitute(importers, "JellyfinClient", JellyfinWithMemory)
@@ -230,8 +230,8 @@ check(created["parent_index_number"] == 1 and created["index_number"] == 1,
       "and with the season and episode numbers")
 check(importers.orphan_playback_count() == 0,
       f"no orphan is left ({importers.orphan_playback_count()})")
-check(JellyfinWithMemory.queries == [["smazane-id", "stare-id"]],
-      f"we ask about both ids in one request ({JellyfinWithMemory.queries})")
+check(JellyfinWithMemory.queries == [["smazane-id", "stare-id"], ["ser-1", "ser-x"]],
+      f"we ask about both ids in one request, about their series in another ({JellyfinWithMemory.queries})")
 
 linked = db.query_all("SELECT * FROM playback WHERE item_id = 'nove-id'")
 check(len(linked) == 3, f"all three rows moved to the library's item ({len(linked)})")
@@ -244,6 +244,12 @@ check(second["linked"] == 0 and second["created_count"] == 0,
 check(db.query_value("SELECT COUNT(*) FROM items WHERE id = 'smazane-id'") == 1,
       "and there is still only one item")
 
+
+with db.connect() as conn:
+    conn.execute("INSERT INTO items (id, name, type, library_id, is_missing, synced_at) VALUES ('synced', 'Synced meanwhile', 'Movie', 'its-library', 0, ?)", (now,))
+add_history("import:synced", "synced", "Synced meanwhile")
+importers.create_from_jellyfin([{"Id": "synced", "Name": "Synced meanwhile", "Type": "Movie", "Path": "/nowhere/x.mkv"}])
+check(db.query_value("SELECT library_id FROM items WHERE id = 'synced'") == "its-library", "an item a sync has stored meanwhile keeps its library")
 
 print()
 print("--- what could not be filed: a list with the reason ---")
@@ -311,7 +317,9 @@ check(importers.candidates_for_orphan("__") == [] and importers.candidates_for_o
       and importers.candidates_for_orphan("Sh_rlock") == [],
       "% and _ are searched as they are typed, not as wildcards")
 
+rewritten = db.get_setting(db.PLAYS_REWRITTEN_KEY, "")
 result = importers.assign_manually("osirele-0", "ser-2-e7")
+check(db.get_setting(db.PLAYS_REWRITTEN_KEY, "") != rewritten, "open pages and the counts in Settings learn that plays belong elsewhere")
 check(result["status"] == "ok" and result["rows"] == 25,
       f"all 25 records are assigned ({result})")
 check(db.query_value("SELECT COUNT(*) FROM playback WHERE item_id = 'ser-2-e7'") == 25,

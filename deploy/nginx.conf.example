@@ -1,13 +1,13 @@
 # ---------------------------------------------------------------------------
 # Jellyscope behind nginx
 #
+# The certificate first - nginx refuses a configuration that names a file
+# which is not there yet:
+#           sudo certbot certonly --nginx -d jellyscope.example.com
 # Save as:  /etc/nginx/sites-available/jellyscope
 # Enable:   sudo ln -s /etc/nginx/sites-available/jellyscope \
 #                      /etc/nginx/sites-enabled/
 #           sudo nginx -t && sudo systemctl reload nginx
-#
-# Get a certificate with certbot:
-#   sudo certbot --nginx -d jellyscope.example.com
 # ---------------------------------------------------------------------------
 
 server {
@@ -20,8 +20,9 @@ server {
 }
 
 server {
-    listen 443 ssl;
-    http2 on;
+    # nginx 1.25.1 and newer has a line of its own for it, `http2 on;`, and
+    # warns about this one. The older ones (Debian 12, Ubuntu 24.04) know only this.
+    listen 443 ssl http2;
     server_name jellyscope.example.com;
 
     ssl_certificate     /etc/letsencrypt/live/jellyscope.example.com/fullchain.pem;

@@ -141,7 +141,7 @@ def _utc(text: str) -> datetime:
 ERRORS = ("not responding", "could not", "not answering", "Traceback")
 
 db.init_db()
-demodata.prepare(quiet=True)
+demodata.prepare()
 catalog = demo_world.movies()
 seed_warnings = list(WARNINGS)
 # Radarr has a title once: a second copy in the library (the demo's duplicates) was put there by hand.
@@ -197,7 +197,7 @@ check({row["name"] for row in sources["clients"]} == set(demo_world.DOWNLOAD_CLI
 check(len(sources["qualities"]) >= 4 and len(sources["groups"]) >= 4, f"several qualities and release groups ({sources['qualities']})")
 stored_titles = {row["title"] for row in db.query_all("SELECT DISTINCT title FROM radarr_event")}
 check(stored_titles == titles, f"the history names the demo's movies, each title once ({sorted(stored_titles ^ titles)})")
-library = stats.radarr_library()
+library = stats.radarr_library(range(1000))
 linked = {entry["number"] for entry in managed if not entry["missing"]}
 check(sorted(library) == sorted(linked)
       and all(library[entry["number"]]["detail_url"] == f"/item/{entry['jellyfin_id']}" for entry in managed if entry["number"] in library),
@@ -309,7 +309,7 @@ base = datetime.now(UTC).replace(microsecond=0)
 
 def downloading_at(at: datetime) -> str:
     demo_world.now = lambda: at
-    radarr.progress._memory = None      # the card reads the queue again
+    radarr.progress.QUEUE.memory = None      # the card reads the queue again
     return card("arr_radarr_downloading")[1]
 
 
@@ -353,7 +353,7 @@ check(isinstance(recent, list) and bool(recent) and all(moment(r["date"]) >= sin
 
 demo_world.now = lambda: base
 whole_queue = answer("GET", "queue", page=1, pageSize=200, includeUnknownMovieItems="true", includeMovie="true") or {}
-blocks = radarr.progress.blocks(whole_queue.get("records") or [])
+blocks = radarr.progress.QUEUE.blocks(whole_queue.get("records") or [])
 states = [block["state"] for block in blocks]
 check(2 <= len(blocks) <= 4 and whole_queue.get("totalRecords") == len(whole_queue.get("records") or []),
       f"the queue: 2-4 downloads ({len(blocks)}, {whole_queue.get('totalRecords')} records)")

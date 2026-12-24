@@ -27,17 +27,16 @@ of one computation, the account) is in cards_base.py.
 """
 from __future__ import annotations
 
-import sys
 from dataclasses import replace
 from typing import Any
-from collections.abc import Iterable, Mapping
+from collections.abc import Mapping, Sequence
 
 from . import (access, cards_bazarr, cards_books, cards_lidarr, cards_music, cards_prowlarr, cards_radarr, cards_readarr, cards_seerr, cards_sonarr,
                content_kinds, db, detailed_map, formatting, geoip, i18n, insights, langstats, scanner, schema_names, stats)
 from .i18n import translate as _t
 # The registry's base (the card class, the memo of one computation, the choices, the account) is
 # in cards_base.py, so that the modules with the apps' cards can use it too.
-from .cards_base import LIBRARY, PLAYS, Card, _account, _choices, _memo, _once, choice, current_account, current_is_admin
+from .cards_base import LIBRARY, PLAYS, Card, _account, _choices, _memo, _once, choice, current_account, current_is_admin, fetch_live
 
 
 def _colours() -> dict[str, Any]:
@@ -59,18 +58,10 @@ def _language_share(period: Any) -> dict[str, Any]:
 def geoip_state() -> dict[str, Any]:
     """What the map needs and whether it has it - for the Network page and the dashboard card.
 
-    The maxminddb library (part of the installation), the GeoLite2 database (downloaded on a
-    click), its size and age. And the path to the python the app runs with:
-    the guide to installing it then shows a command that can be copied, not
-    a general "pip install" that would miss in a virtual environment.
+    The GeoLite2 database (downloaded on a click), its size and age, and why its last download failed.
     """
-    return {
-        "library": geoip.library_installed(),
-        "database": geoip.is_available(),
-        "byte_count": geoip.database_size(),
-        "age": geoip.database_age(),
-        "python": sys.executable,
-    }
+    return {"database": geoip.is_available(), "byte_count": geoip.database_size(), "age": geoip.database_age(),
+            "error": geoip.last_error()}
 
 
 def growth_data(period: Any, disk: str | None = None) -> dict[str, Any]:
@@ -94,6 +85,7 @@ def growth_data(period: Any, disk: str | None = None) -> dict[str, Any]:
     The last worked-out day carries its value in the measured series too, so
     the two lines join up and there is no hole between them.
     """
+    period = stats.library_period(period)
     options = stats.disks_to_choose()
     if len(options) < 2:
         options = []
@@ -120,21 +112,17 @@ def growth_data(period: Any, disk: str | None = None) -> dict[str, Any]:
     # tile 12,8 - one and the same number, only in another unit, which reads
     # as "the chart shows more". Now both speak the same.
     largest = max((int(r.get("size_bytes") or 0) for r in rows), default=0)
-    if largest >= 1024 ** 4:
-        divisor, unit, places = 1024 ** 4, "TB", 2
-    else:
-        divisor, unit, places = 1024 ** 3, "GB", 2
+    divisor, unit = (1024 ** 4, "TB") if largest >= 1024 ** 4 else (1024 ** 3, "GB")
 
     first_measured = next((i for i, r in enumerate(rows)
                            if not r.get("backfilled")), None)
     for index, row in enumerate(rows):
-        value = round(int(row.get("size_bytes") or 0) / divisor, places)
+        value = round(int(row.get("size_bytes") or 0) / divisor, 2)
         row["gb"] = value
         worked_out = bool(row.get("backfilled"))
         row["gb_backfilled"] = value if worked_out else None
         row["gb_measured"] = None if worked_out else value
-        row["gb_outside"] = (round(int(outside[row["day"]]) / divisor, places)
-                          if row.get("day") in outside else None)
+        row["gb_outside"] = round(int(outside[row["day"]]) / divisor, 2) if row.get("day") in outside else None
         # How much of the day is other content (music) - a line in the bubble, not a curve.
         row["tip_lines"] = [_t(content_kinds.BY_KEY[key].share).format(size=formatting.bytes_human(size))
                             for key, size in (row.get("kinds") or {}).items()
@@ -182,7 +170,7 @@ def period_summary(period: Any) -> dict[str, Any]:
     if not comparable:
         since = stats.first_record()
         note = (_t("no data for the previous period; the history starts {date}")
-                .format(date=formatting.czech_date(since[:10])) if since
+                .format(date=formatting.date_human(since)) if since
                 else _t("nothing to compare with yet"))
 
     return {
@@ -194,6 +182,11 @@ def period_summary(period: Any) -> dict[str, Any]:
         },
         "comparison_note": note,
     }
+
+
+def _viewers(period: Any) -> list[dict[str, Any]]:
+    """The viewers' table; with names hidden from the account its order does not follow the names (stats.user_table)."""
+    return stats.user_table(period, by_name=not access.hides_names(current_account()))
 
 
 def _map_data(period: Any) -> dict[str, Any]:
@@ -341,11 +334,11 @@ ALL_CARDS: tuple[Card, ...] = (
          area="library"),
     Card("disks", "Disks",
          "Which disk each library is on, how much space is left and in how many days it runs out.",
-         "_card_disks.html", lambda o: {"disks": stats.disks_overview(o, stats.library_growth, stats.disk_growth)},
+         "_card_disks.html", lambda o: {"disks": stats.disks_overview(stats.library_period(o))},
          area="library"),
     Card("library_growth", "Library growth",
          "The size of the library day by day, and where it is heading.",
-         "_card_growth.html", lambda o: growth_data(o),
+         "_card_growth.html", growth_data,
          area="library"),
     Card("codecs", "Codecs",
          "What the library is encoded with. It ignores the period because it is the state of the library.",
@@ -440,11 +433,11 @@ ALL_CARDS: tuple[Card, ...] = (
     Card("users_chart", "Watch time by user",
          "How many hours each person watched over the period, as a chart.",
          "_card_users_chart.html",
-         lambda o: {"rows": _once(stats.user_table, o)}, area="users"),
+         lambda o: {"rows": _once(_viewers, o)}, area="users"),
     Card("users_table", "Users",
          "Every user: hours, plays, titles, transcodes, last seen.",
          "_card_users_table.html",
-         lambda o: {"rows": _once(stats.user_table, o)}, area="users"),
+         lambda o: {"rows": _once(_viewers, o)}, area="users"),
 
     # Library and Network.
     Card("libraries", "Libraries",
@@ -458,8 +451,7 @@ ALL_CARDS: tuple[Card, ...] = (
          area="network"),
     Card("map", "Map",
          "Where people watch from public addresses: on a map and by country.",
-         "_card_map.html",
-         lambda o: _map_data(o),
+         "_card_map.html", _map_data,
          area="network_origin"),
     # The apps' cards live in modules of their own, each app in its own.
     # The registry only puts them after its own (in the order of the *Arr page's
@@ -494,17 +486,16 @@ if not set(OVERVIEW) <= set(BY_KEY):
     raise RuntimeError(f"OVERVIEW may hold only cards of the registry: {sorted(set(OVERVIEW) - set(BY_KEY))}")
 
 
-def check_card(key: str, keys: Iterable[str] | None = None) -> str:
+def check_card(key: str, keys: Sequence[str]) -> str:
     """For the macro show_card(): a foreign key is an error, not a silently missing card.
 
-    Only the keys the page's route computes data for are valid: `keys` the page
-    passed to the template (`page_card_keys` - the *Arr and Seerr pages), otherwise
-    `OVERVIEW`. A card that is in the registry but the page does not compute it (a
-    typo, a forgotten line) would be drawn for nobody, and nobody would notice.
+    Only the keys the page's route computes data for are valid - `page_card_keys`
+    of the template (web.dashboards._registry_page). A card that is in the registry
+    but the page does not compute it (a typo, a forgotten line) would be drawn for
+    nobody, and nobody would notice.
     """
-    valid = OVERVIEW if keys is None else tuple(keys)
-    if key not in valid:
-        raise KeyError(f"card {key!r} is not among the cards the page computes ({len(valid)} cards)")
+    if key not in keys:
+        raise KeyError(f"card {key!r} is not among the cards the page computes ({len(keys)} cards)")
     return ""
 
 
@@ -553,9 +544,14 @@ def allowed(layout: list[Card], account: dict[str, Any] | None) -> list[Card]:
     """Only the cards the account may see and that are available - in the same order.
 
     These are drawn, offered and computed. A disconnected app's card is not
-    among them, but it does not vanish from the saved layout (see web.dashboards).
+    among them, but it does not vanish from the saved layout (see web.dashboards). An app or a library has many cards
+    and one condition: it is asked once (the offer of a dashboard asked the database forty times for music and books).
     """
-    return [card for card in layout if may_see(card, account) and is_available(card)]
+    available: dict[Any, bool] = {}
+    for card in layout:
+        if card.available not in available:
+            available[card.available] = is_available(card)
+    return [card for card in layout if may_see(card, account) and available[card.available]]
 
 
 def groups(offered: list[Card]) -> list[tuple[tuple[str, ...], list[Card]]]:
@@ -679,10 +675,12 @@ def load_layout(account_id: int | None = None) -> list[Card]:
         f"SELECT card_key, width FROM dashboard_layout"
         f" WHERE {where} ORDER BY position", tuple(params))
 
+    # Two saves at the same moment both store their cards on PostgreSQL (neither sees the other's rows to delete), so
+    # every card is taken once - otherwise the page showed each of them twice until the next save.
     layout: list[Card] = []
     for row in rows:
         card = BY_KEY.get(row["card_key"])
-        if card is None:
+        if card is None or any(taken.key == card.key for taken in layout):
             continue
         # The saved width beats the registry's; an unknown one is ignored,
         # so that the page does not break over a value from another version.
@@ -695,9 +693,9 @@ def load_layout(account_id: int | None = None) -> list[Card]:
 UNKNOWN = "unknown"      # the statistics' group of a play or a file the source says nothing about (SQL COALESCE)
 
 
-def _unknown_named(rows: list[dict[str, Any]], key: str = "label") -> list[dict[str, Any]]:
+def _unknown_named(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """The group "unknown" in the reader's language - a card shows it, the statistics and the API keep the value."""
-    return [{**row, key: _t(UNKNOWN)} if row.get(key) == UNKNOWN else row for row in rows]
+    return [{**row, "label": _t(UNKNOWN)} if row.get("label") == UNKNOWN else row for row in rows]
 
 
 def _variants_named(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -757,7 +755,6 @@ def save_layout(items: Any, account_id: int | None = None) -> list[str]:
             " VALUES (?, ?, ?, ?)",
             [(account_id, key, position, width or None)
              for position, (key, width) in enumerate(saved)])
-        conn.commit()
     return [key for key, _ in saved]
 
 
@@ -782,6 +779,7 @@ def data_for(layout: list[Card], period: Any,
         context: dict[str, Any] = {}
         # The Disks card and Library growth in one dashboard share the disks' curves (stats.disk_growth_memo).
         with stats.disk_growth_memo():
+            fetch_live(card.live_state() for card in layout if card.live_state is not None)
             for card in layout:
                 context.update(card.data(period))
         return context

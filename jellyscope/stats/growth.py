@@ -7,14 +7,13 @@ import copy
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
-from datetime import date, datetime, timedelta
+from datetime import date, timedelta
 from typing import Any
 
-from .. import content_kinds, db, formatting
+from .. import content_kinds, db
 from .content_history import Changes, all_changes, complete_library_rows, kind_changes, series_from_changes
-from .disks import (DISK_KINDS, _segment, complete_disks, disk_changes, disk_pace, disk_snapshots, files_forecast,
-                    runs_out_first)
-from .periods import _from_day_before, _local_day, _as_period
+from .disks import _segment, complete_disks, disk_changes, disk_pace, disk_snapshots, files_forecast
+from .periods import OLDEST_HISTORY, _as_period, _from_day_before, local_days, whole_history_period
 from .tech import RESOLUTION_CASE, RANGE_CASE
 
 
@@ -230,6 +229,17 @@ def snapshots(days: Any = 90) -> list[dict[str, Any]]:
     return backfilled + measured
 
 
+def library_period(period: Any) -> Any:
+    """The period of the library's growth and its disks: "the whole history" starts with the oldest title, not with the
+    first play - on a new installation "all" was the last two days, less than "a year". A nonsense date (before
+    OLDEST_HISTORY) does not count, the same as with plays."""
+    if not _as_period(period).whole_history:
+        return period
+    firsts = [db.query_value(f"SELECT MIN({added}) FROM {table} WHERE {added} >= ?", (OLDEST_HISTORY,), default="")
+              for table, added in (("items", "date_created"), *((kind.table, kind.added) for kind in content_kinds.KINDS))]
+    return whole_history_period(first=min((str(first) for first in firsts if first), default=""))
+
+
 def _first_snapshot(boundary: str) -> dict[str, Any] | None:
     """The first snapshot at all, completed like the period's rows - the anchor of a period that ends before it."""
     if not boundary:
@@ -242,12 +252,9 @@ def _first_snapshot(boundary: str) -> dict[str, Any] | None:
 
 
 def _period_days(days: Any) -> tuple[str, str]:
-    """The period's first and last day (the app's zone) as an ISO date - for the snapshots and the backfill."""
-    period = _as_period(days)
-    first_day = _local_day(period.since_local, period.since).isoformat()
-    last_day = _local_day(period.until_local, period.until, end=True).isoformat() \
-        if not period.relative else datetime.now(formatting.zone()).date().isoformat()
-    return first_day, last_day
+    """The period's first and last day as an ISO date - for the snapshots and the backfill."""
+    first, last = local_days(days)
+    return first.isoformat(), last.isoformat()
 
 
 def _anchor(backfilled: list[dict[str, Any]], whole: list[dict[str, Any]],
@@ -271,118 +278,14 @@ def _anchor(backfilled: list[dict[str, Any]], whole: list[dict[str, Any]],
             row[name] = max(0, int(row.get(name) or 0) + shift)
 
 
-def _free_space_now(from_snapshot: Any) -> int | None:
-    """How much space is left NOW, not how much there was at the last sync.
-
-    The snapshot carries the free space from the moment it was written - and that tends to be at night. When the
-    storage's capacity is entered by hand in the settings meanwhile, the estimate "the space runs out in X days"
-    must be recomputed right away; waiting for the next sync would mean the entered value seemed to do nothing.
-
-    `scanner` only here: it pulls in stats itself, so at the top it would make a cycle.
-    """
-    try:
-        from .. import scanner
-
-        now_free = scanner.free_space_now()
-    except Exception:                     # noqa: BLE001
-        # Finding out the space touches the disk and the settings - when it fails, the last known value from the
-        # snapshot holds.
-        return from_snapshot
-    return now_free if now_free is not None else from_snapshot
-
-
-def library_growth(days: Any = 90, forecast: bool = True) -> dict[str, Any]:
-    """Where the library is heading: how much it grew in the period and what follows from it.
-
-    The estimate has two forms, because we know the free space only where the app sees the files:
-
-    * if we know it, it answers "how long until it runs out";
-    * otherwise it says how big the library will be in a year.
-
-    Promising the first where only the second holds would be worse than staying silent. `forecast` False = only
-    the growth (the comparison of periods shows no forecast; a disk's forecast can walk the disk's files). The growth
-    counts from the end of the day before the period (see _from_day_before) - the chart draws the period's own days.
-    """
+def library_increase(days: Any) -> dict[str, Any]:
+    """How much the library grew in the period (_growth_base) and by how many items, counted from the end of the day before
+    it (see _from_day_before) - the chart draws the period's own days. What follows from it: forecast.library_growth."""
     rows = snapshots(_from_day_before(days))
     result = _growth_base(rows)
-    if not result["enough_data"]:
-        return result
-    first_row, last_row = rows[0], rows[-1]
-    daily = result["daily"]
-    result["item_count"] = int(last_row["item_count"]) - int(first_row["item_count"])
-    if not forecast:
-        return result
-    result["free_space"] = _free_space_now(last_row.get("free_space"))
-
-    # A shrinking or standing library needs no estimate - and dividing by zero even less. But a disk can fill up
-    # anyway (downloads, data outside Jellyfin), so the disks' forecast is asked here too.
-    if daily <= 0:
-        return _all_disks(result, days)
-
-    result["per_year"] = int(last_row["size_bytes"] + daily * 365)
-    # The same value as a bit above, not again from the snapshot: otherwise a capacity entered by hand would show in
-    # the row "free space", but the estimate "the space runs out in" would keep counting with what was there at
-    # night.
-    free = result["free_space"]
-    if free:
-        result["days_left"] = int(free / daily)
-    return _all_disks(result, days)
-
-
-def _all_disks(result: dict[str, Any], days: Any) -> dict[str, Any]:
-    """"All" when Jellyscope knows the library's disks (the user, 23. 11. 2026, variant B).
-
-    The free space is the sum of the disks (scanner.free_space_now) and "the space runs out in" the sum / the
-    library's growth - the whole storage. Beside it `fills_first` names the disk whose space runs out first
-    ({"name", "days_left", "free"}, with at least two disks and one of them filling): a full disk takes no file,
-    however much space is left elsewhere. A single disk is the whole storage: its own forecast holds (the measured
-    drop of free space catches downloads too), as before. Without the disks' snapshots nothing changes.
-    """
-    result["fills_first"] = None
-    first_out = runs_out_first(days, disk_growth)
-    if first_out is None:
-        return result
-    if first_out["disk_count"] == 1:
-        return _by_disk(result, first_out)
-    _without_unknown_disks(result, days)
-    if first_out["days_left"] is not None:
-        result["fills_first"] = {"name": first_out["name"], "days_left": first_out["days_left"],
-                                 "free": first_out["free"]}
-    return result
-
-
-def _without_unknown_disks(result: dict[str, Any], days: Any) -> None:
-    """"All"'s forecast without the files on disks whose free space is unknown (in place).
-
-    The sum of free space leaves such a disk out (Jellyfin cannot measure it, old numbers, a cloud without a
-    capacity), so the growth of its files must not shorten the forecast either: the known free space takes only
-    the growth of the files on the known disks. A disk without a curve (too little data) takes nothing away.
-    """
-    unknown = [str(row["disk"]) for row in db.query_all(
-        "SELECT disk, kind, free FROM library_disk_snapshot WHERE day = (SELECT MAX(day) FROM library_disk_snapshot)")
-        if row["kind"] in DISK_KINDS and row["free"] is None]
-    if not unknown or result.get("days_left") is None:
-        return
-    growths = [disk_growth(days, key) for key in unknown]
-    daily = result["daily"] - sum(growth["daily"] for growth in growths if growth.get("enough_data"))
-    result["days_left"] = int(result["free_space"] / daily) if result.get("free_space") and daily > 0 else None
-
-
-def space_forecast(days: Any = 90) -> dict[str, Any]:
-    """The library's forecast as the space alert watches it: the disk whose space runs out first.
-
-    library_growth() with "All" for the whole storage, and over it the forecast, the free space and (with more
-    disks) the name of the disk that fills first - a full disk is the trouble even with space elsewhere. Without
-    the disks' snapshots the library's own estimate holds. `first_out` carries runs_out_first() itself, so that
-    the alert need not ask again (a disk without a pace walks its files).
-    """
-    with disk_growth_memo():
-        result = library_growth(days)
-        if not result.get("enough_data"):
-            return result
-        first_out = runs_out_first(days, disk_growth)
-    result = _by_disk(result, first_out)
-    result["first_out"] = first_out
+    if result["enough_data"]:
+        result["item_count"] = int(rows[-1]["item_count"]) - int(rows[0]["item_count"])
+        result["free_space"] = rows[-1].get("free_space")
     return result
 
 
@@ -514,7 +417,7 @@ def _disk_growth_series(days: Any, key: str) -> list[dict[str, Any]]:
 
 
 def disk_growth(days: Any, key: str) -> dict[str, Any]:
-    """The Library growth tiles for one disk - like library_growth(), only for a disk.
+    """The Library growth tiles for one disk - like forecast.library_growth(), only for a disk.
 
     The increase and "daily" from the disk's curve, from the end of the day before the period (see _from_day_before).
     "The space runs out in" and the free space the same as the Disks card and the notifications: the pace over the
@@ -540,22 +443,4 @@ def disk_growth(days: Any, key: str) -> dict[str, Any]:
             result["days_left"] = files_forecast(result["free_space"], result)
     if result["free_space"] is None and result["daily"] > 0:
         result["per_year"] = int(result["size"] + result["daily"] * 365)
-    return result
-
-
-def _by_disk(result: dict[str, Any], first_out: dict[str, Any] | None) -> dict[str, Any]:
-    """The forecast of the disk that runs out first (`first_out` = runs_out_first()) over the library's.
-
-    For disks Jellyfin measures it counts with the drop of the real free space - i.e. with what someone else writes
-    to the disk too. Without the disks' snapshots (an old Jellyfin) the estimate from the library's growth stays.
-    When the disks are measured but none is filling, there is no forecast - as on the Disks card. With more disks
-    the name of the one in question is added too.
-    """
-    if first_out is None:
-        return result
-    result["days_left"] = first_out["days_left"]
-    if first_out["free"] is not None:
-        result["free_space"] = first_out["free"]
-    if first_out["key"] and first_out["disk_count"] > 1:
-        result["disk_name"] = first_out["name"]
     return result

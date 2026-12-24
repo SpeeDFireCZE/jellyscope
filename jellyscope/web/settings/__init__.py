@@ -14,7 +14,7 @@ is in `base.py`.
 A subpackage by areas (jellyscope/web/settings/). Every file with routes
 has its own router; this file joins them into one `router` the web
 attaches (web/__init__.py), and exposes the names code and tests outside read
-(`web_settings._update_page`, `web_settings.MAX_UPLOAD_MB`…) - a name only the subpackage
+(`web_settings._waiting_page`, `web_settings.MAX_UPLOAD_MB`…) - a name only the subpackage
 uses stays in its file (both ways guarded by tests/test_settings_package.py, check a):
 
 * `common` - the shared helpers of Settings: the database draft, the upload limit, time zones, odds and ends.
@@ -48,7 +48,7 @@ from .common import (
 )
 from .updates import (
     _schedule_restart,
-    _update_page,
+    _waiting_page,
 )
 from . import (accounts, arr, connection, history, interface, notifications, page, seerr, tasks, updates,
                webhooks)
@@ -77,6 +77,6 @@ __all__ = [
     "_generation_mismatch",
     "_load_backup",
     "_schedule_restart",
-    "_update_page",
+    "_waiting_page",
     "router",
 ]

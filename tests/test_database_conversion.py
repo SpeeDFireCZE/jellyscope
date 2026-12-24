@@ -175,13 +175,27 @@ with db.connect(source) as conn:
 
 target = db.database_config()
 print("target:", target.kind)
+# The columns of a table are asked once on each side. The question came again for every single column - and every row
+# was turned into a dict for every cell: a library of 40 000 titles took two minutes instead of 23 s (22 Dec 2026).
+asked: dict[str, int] = {}
+real_columns = db.Connection.table_columns
+
+
+def counted_columns(self, table: str):  # noqa: ANN001, ANN201
+    asked[table] = asked.get(table, 0) + 1
+    return real_columns(self, table)
+
+
+db.Connection.table_columns = counted_columns
 result = dbmigrate.copy_all(source, target)
+db.Connection.table_columns = real_columns
 check(result.get("status") == "ok", f"the conversion runs ({result.get('message', '')[:120]})")
+check(asked.get("playback", 0) <= 8, f"the columns of a table are not asked again for every column ({asked.get('playback')}x)")
 
 
 def row_count(config, table: str) -> int:
     with db.connect(config) as conn:
-        if not db.columns_of(conn, table):
+        if not conn.table_columns(table):
             return -1
         return int(dict(conn.execute(f"SELECT COUNT(*) AS n FROM {table}").fetchone())["n"])
 

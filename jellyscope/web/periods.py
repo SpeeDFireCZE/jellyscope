@@ -9,7 +9,7 @@ from typing import Any
 
 from fastapi import Request
 
-from .. import stats
+from .. import formatting, stats
 from .base import _last_day
 
 
@@ -57,17 +57,9 @@ def _days(request: Request, value: int | None,
             request.session[DAYS_SESSION_KEY] = _period_to_session(period)
             return period
 
-    if since or until:
-        # A date is written the Czech way (1.8.2026), YYYY-MM-DD is taken too - the same
-        # parser as in the history filter, so that it behaves the same everywhere.
-        period = stats.period_between(_date_from_text(since), _date_from_text(until))
-        if period is not None:
-            request.session[DAYS_SESSION_KEY] = _period_to_session(period)
-            return period
-
-    if value in ALLOWED_DAYS:
-        request.session[DAYS_SESSION_KEY] = int(value)
-        return int(value)
+    chosen = _asked_period(request, DAYS_SESSION_KEY, value, since, until)
+    if chosen is not None:
+        return chosen
     if value == WHOLE_HISTORY:
         # The choice is remembered, not the bounds: tomorrow it is to include tomorrow too.
         request.session[DAYS_SESSION_KEY] = WHOLE_HISTORY
@@ -76,14 +68,29 @@ def _days(request: Request, value: int | None,
     remembered = request.session.get(DAYS_SESSION_KEY)
     if remembered == WHOLE_HISTORY and not isinstance(remembered, bool):
         return stats.whole_history_period()
-    if isinstance(remembered, dict):
-        period = stats.period_between(remembered.get("since"), remembered.get("until"))
-        if period is not None:
-            return period
-    if remembered in ALLOWED_DAYS:
-        return int(remembered)
+    return _remembered_period(request, DAYS_SESSION_KEY) or DEFAULT_DAYS
 
-    return DEFAULT_DAYS
+
+def _asked_period(request: Request, key: str, value: int | None, since: str | None, until: str | None) -> Any:
+    """The period the address carries (days of the switch, or two dates), remembered under `key`. None = it carries none."""
+    if since or until:
+        # The same parser as in the history filter, so that it behaves the same everywhere.
+        period = stats.period_between(_date_from_text(since), _date_from_text(until))
+        if period is not None:
+            request.session[key] = _period_to_session(period)
+            return period
+    if value in ALLOWED_DAYS:
+        request.session[key] = int(value)
+        return int(value)
+    return None
+
+
+def _remembered_period(request: Request, key: str) -> Any:
+    """The period _asked_period remembered under `key`. None = none, or one that is no longer valid."""
+    remembered = request.session.get(key)
+    if isinstance(remembered, dict):
+        return stats.period_between(remembered.get("since"), remembered.get("until"))
+    return int(remembered) if remembered in ALLOWED_DAYS else None
 
 
 def _period_to_session(period: stats.Period) -> dict[str, str]:
@@ -169,10 +176,11 @@ def _kind(request: Request, value: str | None,
 
 
 def _date_from_text(text: str | None) -> str | None:
-    """A date written the Czech way (1.8.2026) into the shape for the database.
+    """A date a person wrote - 1.8.2026, or 1 Aug 2026 where dates follow the language - into the shape for the database.
 
     The shape YYYY-MM-DD is taken too - that is how a click-through from the
-    Overview's table comes and how somebody may save it in bookmarks.
+    Overview's table comes and how somebody may save it in bookmarks. Every
+    notation is understood whatever Settings -> Interface says about dates.
     """
     text = (text or "").strip()
     if not text:
@@ -184,11 +192,12 @@ def _date_from_text(text: str | None) -> str | None:
     if _VALID_DAY.match(text):
         return text
     match = re.match(r"^(\d{1,2})\s*[.\-/]\s*(\d{1,2})\s*[.\-/]\s*(\d{4})$", text)
-    if not match:
+    named = re.match(r"^(\d{1,2})[\s.]+([^\W\d_]{3,})\.?\s+(\d{4})$", text)
+    if not (match or named):
         return None
-    day, month, year = (int(c) for c in match.groups())
+    day, month, year = (match or named).groups()
     try:
-        return date(year, month, day).isoformat()
+        return date(int(year), int(month) if match else formatting.month_number(month) or 0, int(day)).isoformat()
     except ValueError:
         # The thirtieth of February. Rather nothing than a date that silently shows emptiness.
         return None

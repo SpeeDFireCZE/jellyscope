@@ -25,7 +25,6 @@ from .disks import (
     SAME_KEY,
     VIRTUAL_KEY,
     _int,
-    _json,
     disk_paths,
     is_inside,
     physical_disks,
@@ -51,9 +50,9 @@ def _kept(stored: Any, capacity: int, keep_within: int) -> int:
 def set_capacity(disk: str, source: str, capacity: int, keep_within: int = 0) -> str:
     """The source of a physical disk's capacity. Returns an error to show, or "".
 
-    "manual" stores the capacity (in bytes), "jellyfin" goes back to what Jellyfin reports; another word (a tab
-    left open across the update to 1.9.0 sends the old one) changes nothing. A manual capacity within
-    `keep_within` bytes of the stored one keeps the stored one (see _kept).
+    "manual" stores the capacity (in bytes), "jellyfin" goes back to what Jellyfin reports; another word (a page of
+    another version) changes nothing. A manual capacity within `keep_within` bytes of the stored one keeps the
+    stored one (see _kept).
     """
     found = next((d for d in physical_disks() if d["key"] == disk), None)
     if found is None:
@@ -63,7 +62,7 @@ def set_capacity(disk: str, source: str, capacity: int, keep_within: int = 0) ->
     if source == "manual" and capacity <= 0:
         return "Enter a capacity greater than zero."
     with LOCK:
-        capacities = _json(DISK_CAPACITY_KEY, {})
+        capacities = db.get_json(DISK_CAPACITY_KEY, {})
         stored = next((setting.get("capacity") for device in [disk, *found["device"]]
                        if isinstance(setting := capacities.get(device), dict) and setting.get("source") == "manual"),
                       0)
@@ -89,7 +88,7 @@ def set_disk_name(disk: str, name: str) -> str:
         return "No such disk here."
     name = str(name or "").strip()[:60]
     with LOCK:
-        names = _json(DISK_NAMES_KEY, {})
+        names = db.get_json(DISK_NAMES_KEY, {})
         for device in [disk, *found["device"]]:
             names.pop(device, None)
         if name:
@@ -138,7 +137,7 @@ def add_virtual(name: str, paths: str | Sequence[str], capacity: int) -> tuple[s
         error, values, name, path_list = _check_virtual(name, paths, capacity)
         if error:
             return error, values
-        disks = _json(VIRTUAL_KEY, [])
+        disks = db.get_json(VIRTUAL_KEY, [])
         disks.append({"id": secrets.token_hex(4), "name": name, "paths": path_list, "capacity": int(capacity)})
         _save(VIRTUAL_KEY, disks)
     return "", {}
@@ -154,7 +153,7 @@ def edit_virtual(disk_id: str, name: str, paths: str | Sequence[str],
     within `keep_within` bytes of the stored one keeps the stored one (see _kept).
     """
     with LOCK:
-        disks = _json(VIRTUAL_KEY, [])
+        disks = db.get_json(VIRTUAL_KEY, [])
         edited = next((disk for disk in disks
                        if isinstance(disk, dict) and str(disk.get("id")) == str(disk_id)), None)
         if edited is None:
@@ -173,7 +172,7 @@ def edit_virtual(disk_id: str, name: str, paths: str | Sequence[str],
 def delete_virtual(disk_id: str) -> bool:
     """Delete a virtual disk. Its old snapshots stay in the history."""
     with LOCK:
-        disks = _json(VIRTUAL_KEY, [])
+        disks = db.get_json(VIRTUAL_KEY, [])
         left = [disk for disk in disks if not (isinstance(disk, dict) and str(disk.get("id")) == str(disk_id))]
         if len(left) == len(disks):
             return False
@@ -191,7 +190,7 @@ def decide_same(a: str, b: str, same: bool) -> bool:
         return False
     key = SAME_KEY if same else DIFFERENT_KEY
     with LOCK:
-        _save(key, [*_json(key, []), sorted([a, b])])
+        _save(key, [*db.get_json(key, []), sorted([a, b])])
     return True
 
 
@@ -207,8 +206,8 @@ def undo_decision(disk: str) -> bool:
         return False
     its = {disk, *found["device"]}
     with LOCK:
-        same = _json(SAME_KEY, [])
-        different = _json(DIFFERENT_KEY, [])
+        same = db.get_json(SAME_KEY, [])
+        different = db.get_json(DIFFERENT_KEY, [])
         same_left = [s for s in same if not (isinstance(s, list) and its & {str(x) for x in s})]
         different_left = [r for r in different if not (isinstance(r, list) and its & {str(x) for x in r})]
         if len(same_left) == len(same) and len(different_left) == len(different):

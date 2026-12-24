@@ -66,7 +66,7 @@ TODAY_AREAS = {'/api/v1': None,
 TODAY_INDEX = {'/api/v1/summary': 'watching over a period (?days=30)',
  '/api/v1/now-playing': 'what is playing right now',
  '/api/v1/library': 'size of the library, growth and free space',
- '/api/v1/libraries': 'every library: items, size, codecs',
+ '/api/v1/libraries': 'every video library: items, size, hours of content',
  '/api/v1/top-items': 'most watched titles (?days=30&limit=10&kind=both|movies|series)',
  '/api/v1/least-played': 'least played files, never played first; within the same play count biggest first, '
                          'or by date added with order=oldest|newest '
@@ -81,7 +81,7 @@ TODAY_INDEX = {'/api/v1/summary': 'watching over a period (?days=30)',
                      'conversion speed in fps (?days=30&limit=15)',
  # Where to only with ...where they watch from (27. 11. 2026, the Network split).
  '/api/v1/bandwidth': 'how much data went out (?days=30); where to - home, internet, countries - only with ...where they watch from',
- '/api/v1/item/{id}': 'one title: file, versions and who watched it'}
+ '/api/v1/item/{id}': 'one title: file, versions, how much it was watched and by how many viewers'}
 
 
 db.init_db()

@@ -27,6 +27,7 @@ Run:
 from __future__ import annotations
 
 import os
+import re
 import sys
 import tempfile
 from pathlib import Path
@@ -173,6 +174,15 @@ db.init_db()                      # the template asks for the server language
 page = web.templates.env.from_string('{{ _n("{n} unknown things", 3) }}|{{ _n("{n} x {name}", 1, name="y") }}').render()
 check(page == "3 unknown things|1 x y", f"_n in a template ({page!r})")
 check(formatting.plural("{n} unknown things", 4) == "4 unknown things", "formatting.plural in Python")
+
+print()
+print("--- no count beside a word that has a form of its own ---")
+# "{{ count }} {{ _("files on GitHub") }}" is "1 files on GitHub". Words with one form for every count may stand so.
+ONE_FORM = {"of", "of total library size", "in watched time", "vs previous period", "vs previous period#alt", "of them transcoding", "paused", "with no known rate", "total",
+            "in the series", "found", "of content", "and new translations", "at", "items measured", "seconds#alt"}
+beside = [f"{path.name}: {match[1]}" for path in sorted((PROJECT / "jellyscope" / "templates").rglob("*.html"))
+          for match in re.finditer(r"\{\{(?!\s*_n?\()[^{}]*\}\}(?:</\w+>)?\s*\{\{\s*_\(\"([a-z][^\"]*)\"\)", path.read_text(encoding="utf-8")) if match[1] not in ONE_FORM]
+check(not beside, f"a count is a part of the sentence, so the sentence has its form ({beside})")
 
 print()
 print(f"DONE - failures: {failures}")

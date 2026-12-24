@@ -123,7 +123,7 @@ check("Could not connect to Jellyfin: refused" in page("eng_reader", "/"), "and 
 db.set_setting(collector.LAST_POLL_KEY, "2026-01-01 00:00:00")
 state = notifications.collector_state()
 check(state["reason"] == "Nepodařilo se spojit s Jellyfinem: refused", f"a notification has it in the server's language ({state['reason']!r})")
-collector.clear_error()
+db.set_settings({collector.ERROR_KEY: "", collector.ERROR_VALUES_KEY: ""})
 check(db.get_setting(collector.ERROR_KEY) == "" and db.get_setting(collector.ERROR_VALUES_KEY) == "", "a good poll clears both")
 
 with db.connect() as conn:
@@ -196,37 +196,17 @@ check(i18n.stored_text(row["message"], row["message_values"], "cs").endswith("Ne
 
 print()
 print("--- the detailed map's error ---")
+import httpx  # noqa: E402
+
 from jellyscope import detailed_map  # noqa: E402
 
-
-class _Response:
-    def raise_for_status(self) -> None:
-        pass
-
-    async def aiter_bytes(self, size: int):
-        for _ in range(3):
-            yield b"x" * 10
-
-
-class _Stream:
-    async def __aenter__(self):
-        return _Response()
-
-    async def __aexit__(self, *args) -> None:
-        pass
-
-
-class _Client:
-    def stream(self, method: str, url: str) -> _Stream:
-        return _Stream()
-
-
-saved_max = detailed_map.MAX_BYTES
-detailed_map.MAX_BYTES = 15
+saved_max, detailed_map.MAX_BYTES = detailed_map.MAX_BYTES, 15
+real_client = httpx.AsyncClient
+httpx.AsyncClient = lambda **_: real_client(transport=httpx.MockTransport(lambda request: httpx.Response(200, content=b"x" * 30)))
 try:
-    result = asyncio.run(detailed_map.download_and_process(client=_Client()))
+    result = asyncio.run(detailed_map.download_and_process())
 finally:
-    detailed_map.MAX_BYTES = saved_max
+    httpx.AsyncClient, detailed_map.MAX_BYTES = real_client, saved_max
 check(result["status"] == "error" and isinstance(result.get("error"), i18n.TranslatableError),
       f"a file over the ceiling is an error with a key ({result})")
 scan_id = scanner.start_task_log("map")

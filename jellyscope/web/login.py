@@ -7,17 +7,17 @@ import asyncio
 import secrets
 import time
 from contextvars import ContextVar
-from typing import Any
+from typing import Any, NamedTuple
 
 from fastapi import APIRouter, Form, Request, Response
 from fastapi.responses import HTMLResponse, RedirectResponse
 from itsdangerous import BadSignature, URLSafeTimedSerializer
 
-from .. import access, accounts, db, i18n, navigation
+from .. import access, accounts, collector, db, i18n, navigation
 from ..jellyfin import JellyfinClient, JellyfinError, QUICK_TIMEOUT
 from . import demo_sign_in
 from .base import (HeldSecretsFull, _flash, config, current_account, end_session, forget_secret, hold_secret,
-                   log, peek_secret, start_session, templates)
+                   log, peek_secret, sign_in_page, start_session, templates)
 
 router = APIRouter()
 
@@ -67,7 +67,7 @@ def setup_submit(
     ui_language: str = Form(i18n.DEFAULT_LANGUAGE),
 ):
     # Were somebody to send the form a second time, accounts exist already - nobody
-    # smuggles a second "first administrator" through here.
+    # smuggles a second "first administrator" through here, nor at the same moment (accounts.create).
     if accounts.any_exists():
         return RedirectResponse("/login", status_code=303)
 
@@ -76,7 +76,9 @@ def setup_submit(
         ui_language = i18n.DEFAULT_LANGUAGE
 
     try:
-        account_id = accounts.create(username, password, password_again, is_admin=True)
+        account_id = accounts.create(username, password, password_again, is_admin=True, first=True)
+    except accounts.AlreadySetUp:
+        return RedirectResponse("/login", status_code=303)
     except accounts.AccountError as exc:
         # The language is saved even on an error. Whoever switched to English and
         # got the password wrong is to get an English message - not a Czech page again.
@@ -107,17 +109,18 @@ def login_form(request: Request):
         return RedirectResponse("/setup", status_code=303)
     if current_account(request) is not None:
         return RedirectResponse("/", status_code=303)
-    return templates.TemplateResponse(
-        request, "login.html",
-        {"error": None, "jellyfin_login": access.login_enabled()})
+    return sign_in_page(request)
 
 
-async def _refused_without_asking(password: str) -> None:
-    """A refusal at the Jellyfin door without asking Jellyfin takes as long as a local one: the hash is computed for
-    nothing, as accounts.authenticate does for an unknown name. Otherwise the time of the answer would tell which
-    names have a local account (one button since 27. 11. 2026: such a name goes here, the others to the hash)."""
-    await asyncio.to_thread(accounts.hash_password, password or "")
-    return None
+# A refusal takes at least this long, whatever happened behind it. A wrong password of a local account costs the hash,
+# any other name only Jellyfin's answer, a blocked name nothing: the time of the answer told which names have a local
+# account (the audit of 22 Dec 2026, A2-15).
+REFUSED_AFTER = 1.0
+
+
+def _refusal_takes() -> float:
+    """REFUSED_AFTER, more (up to five seconds) on a machine where the hash itself takes that long. 0 = off (tests)."""
+    return max(REFUSED_AFTER, min(5.0, 1.25 * accounts.hash_seconds())) if REFUSED_AFTER else 0.0
 
 
 # Tries at the Jellyfin door still waiting for Jellyfin, by name (casefold) - for its lockout edge. The event loop
@@ -136,25 +139,19 @@ async def _sign_in_through_jellyfin(name: str, password: str, trusted: bool = Fa
     Jellyfin is off or its address changed, one has to get in all the same.
     Hence it is tried only after them.
 
-    A connection error is **not told apart from a wrong password**. The answer "the
-    server does not respond" would tell a stranger there is a Jellyfin here,
-    and above all would turn the sign-in page into a tool for probing whether
-    somebody else's network is reachable. It goes to the log.
+    JellyfinError when Jellyfin did not answer: nobody checked the password, so it is no wrong one (login_submit).
 
     An empty password is refused before Jellyfin is asked. Jellyfin lets a user without a
     password in with an empty one, and the question comes from this server's address, so
     Jellyfin's limits on remote access do not hold here: a profile without a password would
     open Jellyscope to anybody who knows its name. Such a user signs in with a code.
     """
-    if not access.login_enabled() or not password:
-        return await _refused_without_asking(password)
-
     url, api_key = db.jellyfin_connection()
-    if not url or not api_key:
-        return await _refused_without_asking(password)
+    if not access.login_enabled() or not password or not url or not api_key:
+        return None
     if not trusted and accounts.name_blocked("jellyfin", name):
         log.warning("sign-in through Jellyfin refused here: too many wrong passwords for one name")
-        return await _refused_without_asking(password)
+        return None
 
     # Never the wrong password that would make Jellyfin lock the account (its own limit and the failures so far, the
     # owner's decision of 14 Dec 2026): not even a right one is sent then - Quick Connect still is. Tries for the
@@ -170,54 +167,54 @@ async def _sign_in_through_jellyfin(name: str, password: str, trusted: bool = Fa
             if state != "edge":
                 # A real Jellyfin user's name is never pushed out of the brake's store - known from Jellyfin, or from
                 # the synchronised users when Jellyfin gives no list (the review of the brakes).
-                known = state == "open" or (state == "unknown" and accounts.synced_jellyfin_user(name))
+                known = state == "open" or (state == "unknown" and await asyncio.to_thread(accounts.synced_jellyfin_user, name))
                 took = trusted or accounts.take_name_try("jellyfin", name, known=known)
                 if took:
                     details = await jf.verify_login(name, password)
                     _password_checked.set(True)
-    except JellyfinError as error:
+    except JellyfinError:
         if took and not trusted:
             accounts.give_back_name_try("jellyfin", name)
-        log.warning("could not verify the Jellyfin sign-in: %s", error)
-        return None
+        raise
     finally:
         _in_flight[flight] -= 1
         if not _in_flight[flight]:
             del _in_flight[flight]
-    # Both refusals take as long as a checked password: the speed would tell that the name exists in Jellyfin.
     if state == "edge":
         accounts.note_jellyfin_limit(name)
         log.warning("sign-in through Jellyfin refused here: one more wrong password would lock the account %s",
                     name.strip()[:accounts.NAME_SHOWN])
-        return await _refused_without_asking(password)
+        return None
     if not took:
         log.warning("sign-in through Jellyfin refused here: too many wrong passwords for one name")
-        return await _refused_without_asking(password)
+        return None
 
     if details is None:
+        accounts.tell_name_block("jellyfin", name)
         return None
     accounts.forget_name_tries("jellyfin", name)
     if details["is_disabled"]:
         log.warning("account %s is disabled in Jellyfin, not letting it in",
                     details["name"])
         return None
-    return accounts.from_jellyfin(details)
+    return await asyncio.to_thread(accounts.from_jellyfin, details)
 
 
 async def _sign_in_locally(name: str, password: str, own_name: str, trusted: bool = False) -> dict[str, Any] | None:
     """A local account's password. The name has a brake of its own (accounts.take_name_try, blocks of at most 15
     minutes) against guessing from many addresses - not for a browser that signed in to it before (`trusted`). The
     demo's public account in the demo never comes here (demo_sign_in). The brake is keyed by the account's own
-    name (`own_name`, _identity): the database finds "ADMİN" as admin too. A blocked name takes as long as a checked
-    one."""
+    name (`own_name`, _identity): the database finds "ADMİN" as admin too."""
     if not trusted and not accounts.take_name_try("local", own_name):
         log.warning("sign-in refused here: too many wrong passwords for one local account")
-        return await _refused_without_asking(password)
+        return None
     # In a thread: the hash takes a quarter of a second and would hold up every other request.
     account = await asyncio.to_thread(accounts.authenticate, name, password)
     _password_checked.set(True)
     if account is not None:
         accounts.forget_name_tries("local", own_name)
+    else:
+        accounts.tell_name_block("local", own_name)
     return account
 
 
@@ -300,7 +297,54 @@ def _brake_name(door: str, username: str) -> str:
     """The name the brake counts an attempt under: with the door the server picked (login_submit). An account from
     Jellyfin and a name Jellyfin does not know go to the other door than a local one - a success at one door must
     not forget the guesses at the other."""
-    return f"{'jellyfin' if door == 'jellyfin' else 'local'}:{username}"
+    return f"{door}:{username}"
+
+
+class _Attempt(NamedTuple):
+    """One sign-in before its password is checked (_begin)."""
+    address: str
+    remaining: int = 0          # the address is blocked: seconds left, -1 for good; nothing else was looked at then
+    clean: bool = True
+    door: str = ""
+    identity: str = ""
+    trusted: bool = False
+    block: dict[str, Any] | None = None        # the block this attempt has just started
+
+
+def _begin(request: Request, username: str, password: str) -> _Attempt:
+    """The brake, the door and the count - everything before the password is checked. In a thread: the look-ups may
+    wait for the database, and on the event loop everybody would wait with them.
+
+    One attempt at a time (accounts.attempts_lock) from looking for a block to counting this attempt, so requests sent
+    at once cannot all pass while the first ones wait for the answer. A success forgets the attempt again.
+    """
+    address = _client_address(request)
+    with accounts.attempts_lock:
+        remaining = accounts.block_remaining(address)
+        if remaining:
+            return _Attempt(address, remaining)
+        # One Sign in button (27. 11. 2026): the server picks the door by the name. A local account with a
+        # password is checked here only - its password never leaves for Jellyfin and a wrong one is a refusal;
+        # any other name goes to Jellyfin (when signing in through it is on). A form from before sends a
+        # `method` of its own; it is not read.
+        # A NUL character is no name and no password - PostgreSQL refuses it in a query, which was a 500.
+        clean = "\x00" not in username and "\x00" not in password
+        door = "local" if clean and accounts.has_local_password(username) else "jellyfin"
+        identity = _identity(door, username) if clean else ""
+        # A browser that signed in to this name before (the device cookie): the name's brake does not hold it back.
+        trusted = clean and _device_trusts(request, door, identity)
+        block = accounts.begin_attempt(address, _brake_name(door, username))
+    return _Attempt(address, 0, clean, door, identity, trusted, block)
+
+
+def _refusal_text() -> str:
+    """What a refused sign-in says. It never says whether the name or the password was wrong: the list of accounts
+    could be found out that way. With Jellyfin down it says so whatever the name - told only to the names of
+    Jellyfin's door it would tell which names are local - or right passwords were typed again and again."""
+    text = i18n.translate("Wrong username or password.")
+    if access.login_enabled() and db.get_setting(collector.STATUS_KEY, "") == "error":
+        text += " " + i18n.translate("Jellyfin does not answer right now, so its accounts cannot sign in. Try again in a moment.")
+    return text
 
 
 @router.post("/login")
@@ -312,85 +356,57 @@ async def login_submit(
     # owner pushed out. Each name has a brake of its own beside it, against guessing
     # from many addresses - short for a local account (at most 15 minutes), see
     # accounts.take_name_try (the owner's decision of 14 Dec 2026). The demo's public account has none in the demo.
-    if demo_sign_in.is_public_demo(username):
+    if config.demo_mode and await asyncio.to_thread(demo_sign_in.is_public_demo, username):
         return await demo_sign_in.sign_in(request, username, password)
-    address = _client_address(request)
-    remaining = accounts.block_remaining(address)
-    if remaining:
-        return templates.TemplateResponse(
-            request, "login.html",
-            {"error": _block_message(remaining), "username": username,
-             "jellyfin_login": access.login_enabled()},
-            status_code=429,
-        )
+    began = time.monotonic()
+    attempt = await asyncio.to_thread(_begin, request, username, password)
+    if attempt.remaining:
+        return sign_in_page(request, _block_message(attempt.remaining), 429, username)
+    address, door, identity, block = attempt.address, attempt.door, attempt.identity, attempt.block
 
-    # One Sign in button (27. 11. 2026): the server picks the door by the name. A local account with a
-    # password is checked here only - its password never leaves for Jellyfin and a wrong one is a refusal;
-    # any other name goes to Jellyfin (when signing in through it is on). A form from before sends a
-    # `method` of its own; it is not read.
     _password_checked.set(False)
-    # A NUL character is no name and no password - PostgreSQL refuses it in a query, which was a 500.
-    clean = "\x00" not in username and "\x00" not in password
-    door = "local" if clean and accounts.has_local_password(username) else "jellyfin"
-    identity = _identity(door, username) if clean else ""
-    # A browser that signed in to this name before (the device cookie): the name's brake does not hold it back.
-    trusted = clean and _device_trusts(request, door, identity)
-
-    # Counted before the password is checked and with nothing awaited since the check above,
-    # so requests sent at once cannot all pass it while the first ones wait for the answer.
-    # A success forgets the attempt again.
-    block = accounts.begin_attempt(address, _brake_name(door, username))
-
-    if block or not clean:
-        account = None
-    elif door == "jellyfin":
-        account = await _sign_in_through_jellyfin(username, password, trusted)
-    else:
-        account = await _sign_in_locally(username, password, identity, trusted)
+    account, unanswered = None, False
+    if block is None and attempt.clean:
+        try:
+            account = await (_sign_in_through_jellyfin(username, password, attempt.trusted) if door == "jellyfin"
+                             else _sign_in_locally(username, password, identity, attempt.trusted))
+        except JellyfinError as error:
+            log.warning("could not verify the Jellyfin sign-in: %s", error)
+            unanswered = True
     if account is None:
-        if trusted and _password_checked.get():
+        if attempt.trusted and _password_checked.get():
             _device_failed(request, door, identity)
-        block = block or accounts.attempt_failed(address)
+        if unanswered:
+            # Nobody checked the password. Counted as a wrong one, an evening without Jellyfin ended with the household's
+            # address blocked for good - for the local administrator too (the audit of 22 Dec 2026, A2-04).
+            accounts.give_back_attempt(address, _brake_name(door, username))
+        else:
+            block = block or await asyncio.to_thread(accounts.attempt_failed, address)
+        await asyncio.sleep(max(0.0, began + _refusal_takes() - time.monotonic()))
         if block:
             log.warning("sign-in from %s blocked (level %s, %s)", address,
                         block["level"],
                         "permanent" if block["permanent"] else f"{block['seconds']} s")
-            return templates.TemplateResponse(
-                request, "login.html",
-                {"error": _block_message(-1 if block["permanent"]
-                                         else block["seconds"]),
-                 "username": username,
-                 "jellyfin_login": access.login_enabled()},
-                status_code=429,
-            )
+            return sign_in_page(request, _block_message(-1 if block["permanent"] else block["seconds"]), 429, username)
         # The door from a fixed pair, not the form's text, and no name: a password typed
         # into the name field must not end up in the log.
         log.warning("sign-in failed from %s (%s)", address, door)
-        # On purpose it is not said whether the name or the password was wrong. Were
-        # they told apart, the list of accounts could be found out this way.
-        return templates.TemplateResponse(
-            request, "login.html",
-            {"error": i18n.translate("Wrong username or password."),
-             "username": username,
-             "jellyfin_login": access.login_enabled()},
-            status_code=401,
-        )
+        return sign_in_page(request, _refusal_text(), 401, username)
 
     accounts.forget_failures(address, _brake_name(door, username))
 
-    start_session(request, account)
-    response = RedirectResponse(_landing_after_login(account), status_code=303)
+    await asyncio.to_thread(start_session, request, account)
+    # The same rule as `/`, the logo and signing in with a code: never "you may not".
+    response = RedirectResponse(await asyncio.to_thread(navigation.default_page_url, account), status_code=303)
     _trust_device(request, response, door, identity)
     return response
 
 
-def _landing_after_login(account: dict[str, Any]) -> str:
-    """Where signing in with a password lands: the default page (navigation.default_page_url).
-
-    The same rule as `/`, the logo and signing in with a code (which goes to /): the page the
-    administrator chose, or the first one this account can open - never "you may not".
-    """
-    return navigation.default_page_url(account)
+def _begin_code(address: str) -> tuple[int, dict[str, Any] | None]:
+    """The start of a code counted as an attempt: (seconds left of a block, the block it has just started). See _begin."""
+    with accounts.attempts_lock:
+        remaining = accounts.block_remaining(address)
+        return remaining, None if remaining else accounts.count_failure(address)
 
 
 @router.post("/login/quick")
@@ -415,23 +431,13 @@ async def login_quick(request: Request):
     # these starts, not the wrong passwords (see login_quick_status). Eight codes
     # a minute from one address is not a person who wants to sign in.
     address = _client_address(request)
-    remaining = accounts.block_remaining(address)
+    remaining, block = await asyncio.to_thread(_begin_code, address)
     if remaining:
-        return templates.TemplateResponse(
-            request, "login.html",
-            {"error": _block_message(remaining),
-             "jellyfin_login": access.login_enabled()},
-            status_code=429)
-    block = accounts.count_failure(address)
+        return sign_in_page(request, _block_message(remaining), 429)
     if block:
         log.warning("sign-in with a code from %s blocked (level %s)",
                     address, block["level"])
-        return templates.TemplateResponse(
-            request, "login.html",
-            {"error": _block_message(-1 if block["permanent"]
-                                     else block["seconds"]),
-             "jellyfin_login": access.login_enabled()},
-            status_code=429)
+        return sign_in_page(request, _block_message(-1 if block["permanent"] else block["seconds"]), 429)
 
     url, api_key = db.jellyfin_connection()
     if not url or not api_key:
@@ -447,6 +453,7 @@ async def login_quick(request: Request):
             started = await jf.quick_connect_start()
     except JellyfinError as error:
         log.warning("could not start quick connect: %s", error)
+        accounts.give_back_attempt(address)         # no code came of it
         return _login_error(request, "Jellyfin did not answer. Try again in a moment.")
 
     if not started:
@@ -506,8 +513,8 @@ async def login_quick_status(request: Request, response: Response):
     # The real person: the name's brake at the password door starts afresh, the browser is trusted for the name.
     name = str(details.get("name") or "")
     accounts.forget_name_tries("jellyfin", name)
-    account = accounts.from_jellyfin(details)
-    start_session(request, account)
+    account = await asyncio.to_thread(accounts.from_jellyfin, details)
+    await asyncio.to_thread(start_session, request, account)
     accounts.forget_failures(_client_address(request))     # the starts of codes, not wrong passwords
     _trust_device(request, response, "jellyfin", name)
     log.info("signed in through Quick Connect: %s", details.get("name"))
@@ -538,11 +545,7 @@ def _may_ask_jellyfin(handle: str) -> bool:
 
 def _login_error(request: Request, message: str):
     """The sign-in page with an explanation why it did not work."""
-    return templates.TemplateResponse(
-        request, "login.html",
-        {"error": i18n.translate(message),
-         "jellyfin_login": access.login_enabled()},
-        status_code=400)
+    return sign_in_page(request, i18n.translate(message), 400)
 
 
 @router.post("/logout")

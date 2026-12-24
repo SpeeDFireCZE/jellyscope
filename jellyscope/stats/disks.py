@@ -1,4 +1,4 @@
-"""The library's disks: the pace of filling and in how many days the space runs out.
+"""The library's disks: their snapshots and the pace of filling.
 
 Part of the statistics package (see jellyscope/stats/__init__.py).
 
@@ -12,22 +12,18 @@ The pace is taken by what can be measured about the disk:
 
 A disk standing still or freeing up has no forecast. Until a disk has two snapshots with the same settings (its
 first day, the day after its settings changed) the forecast comes from the growth of its files over the period
-(files_forecast) - the caller passes stats.disk_growth, because growth.py imports from here.
-
-An older Jellyfin (10.x) does not break the disks down: its one row "Library" has a forecast as before, from the
-Library growth (see disks_overview).
+(files_forecast). The disks put together with their forecasts are in forecast.py.
 """
 from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Callable
-from datetime import date, datetime
+from datetime import date
 from typing import Any
 
-from .. import content_kinds, db, formatting
+from .. import content_kinds, db
 from .content_history import Changes, all_changes, changes_by_disk, complete_disk_rows, kinds_of
-from .periods import _local_day, _as_period
+from .periods import local_days
 
 # The sources whose free space is measured, not computed.
 MEASURED = ("jellyfin", "disk")
@@ -42,15 +38,12 @@ FREED_BYTES = 1024 ** 3
 
 def disk_snapshots(days: Any = 90) -> dict[str, list[dict[str, Any]]]:
     """The disks' snapshots in the period, by disk and by day: {disk: [rows]}."""
-    period = _as_period(days)
-    first_day = _local_day(period.since_local, period.since).isoformat()
-    last_day = _local_day(period.until_local, period.until, end=True).isoformat() \
-        if not period.relative else datetime.now(formatting.zone()).date().isoformat()
+    first_day, last_day = local_days(days)
     result: dict[str, list[dict[str, Any]]] = {}
     for row in db.query_all(
             "SELECT day, disk, name, kind, source, total, free, library, outside, fingerprint, kinds"
             "  FROM library_disk_snapshot WHERE day >= ? AND day <= ? ORDER BY day",
-            (first_day, last_day)):
+            (first_day.isoformat(), last_day.isoformat())):
         result.setdefault(str(row["disk"]), []).append(dict(row))
     complete_disks(result)
     return result
@@ -201,15 +194,6 @@ def files_forecast(free: Any, growth: dict[str, Any] | None) -> int | None:
     return int(int(free) / daily)
 
 
-def _files_pace(days: Any, key: str, free: Any,
-                disk_growth: Callable[[Any, str], dict[str, Any]]) -> tuple[float | None, int | None]:
-    """(bytes per day, days left) from the disk's file growth - the fallback of _pace (see files_forecast)."""
-    growth = disk_growth(days, key)
-    if not growth.get("enough_data"):
-        return None, None
-    return growth["daily"], files_forecast(free, growth)
-
-
 def disks_to_choose() -> list[dict[str, str]]:
     """The disks to choose in the Library growth: [{"key", "name", "choice"}] with the names from the Disks card.
 
@@ -245,84 +229,3 @@ def _outside_series(series_list: dict[str, list[dict[str, Any]]]) -> list[dict[s
 def outside_series(days: Any = 90) -> list[dict[str, Any]]:
     """Jellyfin's data and the data outside it by day - for the Library growth chart, only from the snapshots."""
     return _outside_series(disk_snapshots(days))
-
-
-def disks_overview(days: Any = 90,
-                   growth: Callable[[Any], dict[str, Any]] | None = None,
-                   disk_growth: Callable[[Any, str], dict[str, Any]] | None = None) -> dict[str, Any]:
-    """The Disks card: today's state of the disks with the pace, the forecast and a series for the chart.
-
-    To `scanner.disk_state()` it adds `daily` and `days_left` for every disk, and also `earliest` (the disk whose
-    space runs out first, or None).
-
-    `growth` is stats.library_growth - the caller passes it, because growth.py takes the disks' forecast from here
-    and an import the other way would be a cycle. It is used only with a Jellyfin that does not break the disks
-    down: its one row "Library" shows the same forecast as the Library growth, not another. `disk_growth` is
-    stats.disk_growth, for the same reason: a disk whose snapshots give no pace yet gets the forecast from its
-    file growth (files_forecast), the same number as the Library growth chart for that disk.
-    """
-    # `scanner` only here: it pulls in stats itself, so at the top it would make a cycle.
-    from .. import scanner
-
-    state = scanner.disk_state()
-    series_by_disk = disk_snapshots(days)
-    for row in state["disks"]:
-        if row["kind"] not in DISK_KINDS:
-            growth_result = growth(days) if growth else {}
-            row["daily"] = growth_result.get("daily") if growth_result.get("enough_data") else None
-            row["days_left"] = growth_result.get("days_left")
-            continue
-        snapshots = series_by_disk.get(row["key"], [])
-        daily, days_left, freed_on = disk_pace(str(row["source"] or ""), row["free"],
-                                               _segment(snapshots, row["fingerprint"]))
-        # The fallback only for a disk measured in the period: a past period before its first snapshot has no free
-        # space of its own (the chart says nothing there), today's would be a number for another time.
-        if daily is None and disk_growth is not None and row["free"] is not None and snapshots:
-            daily, days_left = _files_pace(days, row["key"], row["free"], disk_growth)
-        row["daily"], row["days_left"], row["freed_on"] = daily, days_left, freed_on
-        # Why there is none - not for a past period before the disk's first snapshot (nothing measured there).
-        row["forecast_note"] = _forecast_note(daily, days_left, row["free"], freed_on) if snapshots else None
-    with_forecast = [row for row in state["disks"] if row["days_left"] is not None]
-    state["earliest"] = min(with_forecast, key=lambda row: row["days_left"]) if with_forecast else None
-    return state
-
-
-def runs_out_first(days: Any = 90,
-                   disk_growth: Callable[[Any, str], dict[str, Any]] | None = None) -> dict[str, Any] | None:
-    """The disk whose space runs out first - from the disks' snapshots.
-
-    For Library growth "All" (the tile "Fills first") and the space alert. The snapshot is written after the sync
-    and after a change of capacity, so it is fresh. Only the disks of the last snapshot count - a deleted virtual
-    disk plays no role any more.
-
-    Returns {key, name, free, daily, days_left, disk_count}, or None:
-
-    * None - the disks have nothing to say yet (no snapshots, Jellyfin 10.x without the disks broken down, or only
-      one day of measuring). Then the estimate from the library's growth holds as before.
-    * `days_left` None (and `key` None) - the disks are measured, but none is filling. The estimate from the
-      library's growth would contradict the Disks card here.
-
-    `disk_growth` (stats.disk_growth, passed by the caller - growth.py imports from here) gives a disk whose
-    snapshots have no pace yet the forecast from its file growth; it walks the disk's files, so only for such disks.
-    """
-    series_by_disk = disk_snapshots(days)
-    if not series_by_disk:
-        return None
-    last_day = max(series[-1]["day"] for series in series_by_disk.values())
-    current = {disk: series for disk, series in series_by_disk.items()
-               if series[-1]["day"] == last_day and series[-1]["kind"] in DISK_KINDS}
-    best, measured = None, False
-    for disk, series in current.items():
-        last_row = series[-1]
-        daily, days_left, _ = disk_pace(str(last_row["source"] or ""), last_row["free"], _segment(series))
-        if daily is None and disk_growth is not None and last_row["free"] is not None:
-            daily, days_left = _files_pace(days, disk, last_row["free"], disk_growth)
-        measured = measured or daily is not None
-        if days_left is not None and (best is None or days_left < best["days_left"]):
-            best = {"key": disk, "name": last_row["name"], "free": last_row["free"],
-                    "daily": daily, "days_left": days_left}
-    if best is None and measured:
-        best = {"key": None, "name": None, "free": None, "daily": None, "days_left": None}
-    if best:
-        best["disk_count"] = len(current)
-    return best

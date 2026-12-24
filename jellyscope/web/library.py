@@ -1,20 +1,20 @@
-"""The library, titles and items, refreshing from Jellyfin, the archive and images.
+"""The library, titles and items, refreshing from Jellyfin and images. What is done with the archive: web/library_archive.py.
 
 A part of the web package (see jellyscope/web/__init__.py)."""
 from __future__ import annotations
 
-import asyncio
 from typing import Any
 
-from fastapi import APIRouter, Depends, Form, HTTPException, Request
-from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
+from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
-from .. import access, cards, db, i18n, images, langstats, languages, scanner, stats, tasks
+from .. import access, cards, db, i18n, images, langstats, scanner, stats
 from ..i18n import translate as _t
 from ..stats.kinds import is_video_library
 from . import library_kinds
 from .base import _context, _flash, require_admin, require_login, templates
 from .dashboards import _registry_page
+from .disks import refused_form
 from .periods import _days, _growth_disk
 
 router = APIRouter()
@@ -53,6 +53,7 @@ def library_index(request: Request, days: int | None = None,
         request, account,
         days=days,
         content_sections=content_sections,
+        refused_form=refused_form(account) or {},
         **_registry_page(request, account, INDEX_CARDS + tuple(computed), days, computed),
     ))
 
@@ -77,7 +78,7 @@ def growth_partial(request: Request, days: int | None = None,
 def library_detail(
     request: Request,
     library_id: str,
-    tab: str = "overview",
+    tab: str = "",
     search: str | None = None,
     sort: str = "size",
     page: int = 1,
@@ -104,12 +105,17 @@ def library_detail(
     if not is_video_library(library_row["collection_type"]):
         raise HTTPException(status_code=404, detail="Library not found.")
 
+    # A library that is no longer in Jellyfin has only its archive: it opens there (library/_removed.html says why).
+    left = stats.left_in(library_id)
+    if left and not tab:
+        tab, archived = "media", 1
     if tab not in ("overview", "media", "activity"):
         tab = "overview"
 
     show_archived = bool(archived)
     context: dict[str, Any] = {
         "library": library_row,
+        "left": left,
         "tab": tab,
         "search": search or "",
         "sort": sort,
@@ -155,6 +161,8 @@ def library_detail(
             context["to_delete"] = archived_items
             context["delete_limit"] = ARCHIVE_DELETE_LIMIT
             context["to_assign"] = archived_items[:ARCHIVE_ASSIGN_LIMIT]
+            # And what can be merged into another library at once.
+            context["merge_targets"] = stats.merge_targets(library_id)
     else:
         # Activity takes the chosen period like the other pages (a custom
         # range too, also one remembered from elsewhere). It used to have 90 days
@@ -226,7 +234,8 @@ def item_detail(
         playback=stats.item_playback(item_id) if access.account_sees(account, "library_who") else [],
         summary=stats.item_playback_summary(item_id),
         siblings=stats.sibling_episodes(item_row),
-        lang=languages,
+        # An archived title that is live elsewhere: the window for assigning it has it chosen already.
+        same_title=stats.same_title_elsewhere(item_id) if item_row["is_missing"] and account.get("is_admin") else None,
     ))
 
 
@@ -277,209 +286,6 @@ async def item_refresh(
         message += " " + _t("(the file could not be measured, see the Log)")
     _flash(request, message, "success")
     return RedirectResponse(f"/item/{item_id}", status_code=303)
-
-
-@router.post("/item/{item_id}/delete")
-async def item_delete(
-    request: Request,
-    item_id: str,
-    account: dict[str, Any] = Depends(require_admin),
-):
-    """Irreversibly deletes an archived item with its history.
-
-    Only for the administrator and only by hand. Nothing is ever deleted
-    automatically - an item that vanishes from Jellyfin is only archived. When
-    Jellyfin drops out for a while, the history would otherwise be lost over a
-    temporary outage.
-
-    A backup before deleting, the same as with forgetting a viewer: whoever clicked
-    the wrong title has something to come back from. When the backup fails,
-    nothing is deleted.
-    """
-    # Only a title from the archive. A title that is in the library would lose
-    # its history and the next synchronisation would create it again empty.
-    item = stats.item(item_id)
-    if item is None or not item.get("is_missing"):
-        _flash(request, "The item does not exist." if item is None
-               else "Only a title from the archive can be deleted.", "error")
-        return RedirectResponse(f"/item/{item_id}", status_code=303)
-
-    backup = await tasks.backup_before_delete()
-    if backup.get("status") != "ok":
-        _flash(request, "Nothing was deleted because the backup failed first: {reason}",
-               "error", reason=backup.get("message") or "?")
-        return RedirectResponse(f"/item/{item_id}", status_code=303)
-
-    result = stats.delete_item(item_id)
-    if result.get("status") != "ok":
-        _flash(request, result.get("message", "Deleting failed."), "error")
-        return RedirectResponse(f"/item/{item_id}", status_code=303)
-
-    name = result["name"]
-    if result.get("series_name"):
-        name = f"{result['series_name']} - {name}"
-    _flash(
-        request,
-        "Deleted: {name} (and {n} records from the history).",
-        "success",
-        name=name, n=result["plays"],
-    )
-    return RedirectResponse("/library", status_code=303)
-
-
-@router.get("/archive/search")
-def archive_search(q: str = "", account: dict[str, Any] = Depends(require_admin)):
-    """Live titles for choosing the target of an assignment - JSON for the window in the browser.
-
-    Only for the administrator, the same as the assignment itself. Only what the
-    window shows is returned: the id, the label, the library and the file's name (not
-    the whole path - that tells more about the server's disk than the choice needs).
-    """
-    return JSONResponse(stats.find_existing(q))
-
-
-@router.post("/item/{item_id}/assign")
-async def item_assign(
-    request: Request,
-    item_id: str,
-    target: str = Form(""),
-    account: dict[str, Any] = Depends(require_admin),
-):
-    """The history of an archived item moves to the chosen title, the item vanishes."""
-    try:
-        _check_assignment(item_id, target)
-    except stats.AssignmentError as error:
-        _flash(request, str(error), "error")
-        return RedirectResponse(f"/item/{item_id}", status_code=303)
-
-    backup = await tasks.backup_before_delete()
-    if backup.get("status") != "ok":
-        _flash(request, "Nothing was moved because the backup failed first: {reason}",
-               "error", reason=backup.get("message") or "?")
-        return RedirectResponse(f"/item/{item_id}", status_code=303)
-
-    try:
-        result = await asyncio.to_thread(stats.assign_to_other, item_id, target)
-    except stats.AssignmentError as error:
-        _flash(request, str(error), "error")
-        return RedirectResponse(f"/item/{item_id}", status_code=303)
-    _flash(request, "Assigned: {old} → {new} ({n} playbacks). The archived item is deleted.",
-           "success", old=result["z"], new=result["to"], n=result["playbacks"])
-    return RedirectResponse(f"/item/{result['new_id']}", status_code=303)
-
-
-@router.post("/library/{library_id}/archive/assign")
-async def archive_assign(
-    request: Request,
-    library_id: str,
-    account: dict[str, Any] = Depends(require_admin),
-):
-    """Assigning in bulk from the archive window.
-
-    The form carries the fields `target_<id of the archived item>`. An empty field =
-    that item is left alone. One backup for the whole batch, not for every
-    row - and a check of all pairs before it, so that a typo in one does not
-    cause a needless backup.
-    """
-    form = await request.form()
-    pairs: list[tuple[str, str]] = []
-    for key, value in form.multi_items():
-        if not key.startswith("target_") or not str(value).strip():
-            continue
-        pairs.append((key[len("target_"):], str(value).strip()))
-    back = f"/library/{library_id}?tab=media&archived=1"
-    # It changes only after the summary is confirmed. The button "Ano, priradit" is
-    # the only one that sends this field - sending another way (Enter in the
-    # form, a page without the script) changes nothing.
-    if form.get("confirmed") != "1":
-        _flash(request, "Nothing changed. The assignment happens only after the summary is confirmed.",
-               "info")
-        return RedirectResponse(back, status_code=303)
-    if not pairs:
-        _flash(request, "Nothing assigned: no title had a target chosen.", "info")
-        return RedirectResponse(back, status_code=303)
-
-    errors: list[str] = []
-    valid: list[tuple[str, str]] = []
-    for old, new in pairs:
-        try:
-            _check_assignment(old, new)
-            valid.append((old, new))
-        except stats.AssignmentError as error:
-            errors.append(str(error))
-    if not valid:
-        _flash(request, "Nothing was assigned: {reason}", "error", reason=errors[0])
-        return RedirectResponse(back, status_code=303)
-
-    backup = await tasks.backup_before_delete()
-    if backup.get("status") != "ok":
-        _flash(request, "Nothing was moved because the backup failed first: {reason}",
-               "error", reason=backup.get("message") or "?")
-        return RedirectResponse(back, status_code=303)
-
-    titles = plays = 0
-    for old, new in valid:
-        try:
-            result = await asyncio.to_thread(stats.assign_to_other, old, new)
-        except stats.AssignmentError as error:
-            errors.append(str(error))
-            continue
-        titles += 1
-        plays += result["playbacks"]
-    _flash(request, "Titles assigned: {t}, playbacks moved: {n}. The archived items are deleted.",
-           "success" if not errors else "warning", t=titles, n=plays)
-    return RedirectResponse(back, status_code=303)
-
-
-@router.post("/library/{library_id}/archive/delete")
-async def archive_delete(
-    request: Request,
-    library_id: str,
-    account: dict[str, Any] = Depends(require_admin),
-):
-    """Deleting in bulk from the archive window - titles with their history.
-
-    The form carries the field `delete` with the id of every ticked item. Only
-    what really is in this library's archive is deleted (see
-    `stats.only_archived`). One backup for the whole batch, and only when there is
-    something to delete.
-    """
-    # Up to ARCHIVE_DELETE_LIMIT items can be ticked; Starlette otherwise
-    # lets at most 1000 fields through and the form would not pass with "Select all".
-    form = await request.form(max_fields=ARCHIVE_DELETE_LIMIT + 10)
-    back = f"/library/{library_id}?tab=media&archived=1"
-    # Deleting happens only after confirming. The button "Yes, delete" is the only
-    # one that sends this field.
-    if form.get("confirmed") != "1":
-        _flash(request, "Nothing was deleted. The deletion happens only after it is confirmed.", "info")
-        return RedirectResponse(back, status_code=303)
-    chosen = [str(h) for h in form.getlist("delete")]
-    if not stats.only_archived(chosen, library_id):
-        _flash(request, "Nothing was deleted: no archived item was selected.", "info")
-        return RedirectResponse(back, status_code=303)
-
-    backup = await tasks.backup_before_delete()
-    if backup.get("status") != "ok":
-        _flash(request, "Nothing was deleted because the backup failed first: {reason}",
-               "error", reason=backup.get("message") or "?")
-        return RedirectResponse(back, status_code=303)
-
-    result = await asyncio.to_thread(stats.delete_from_archive, chosen, library_id)
-    _flash(request, "Deleted from the archive. Titles: {t}, history records: {n}.", "success",
-           t=result["title_count"], n=result["playbacks"])
-    return RedirectResponse(back, status_code=303)
-
-
-def _check_assignment(old_id: str, new_id: str) -> None:
-    """The check of a pair before the backup - the same rules as the move itself."""
-    if not old_id or not new_id or old_id == new_id:
-        raise stats.AssignmentError("Choose a different title than the archived one.")
-    old = stats.item(old_id)
-    if old is None or not old.get("is_missing"):
-        raise stats.AssignmentError("Only an archived item can be assigned.")
-    new = stats.item(new_id)
-    if new is None or new.get("is_missing"):
-        raise stats.AssignmentError("The target has to be a title that is in the library.")
 
 
 @router.get("/image/{item_id}")

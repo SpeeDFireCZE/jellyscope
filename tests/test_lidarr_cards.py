@@ -213,7 +213,7 @@ check("/arr/lidarr/poster/31" in download and "/arr/lidarr/poster/22" in downloa
       "an album with no cover in the library or outside it has the provisional cover of Lidarr")
 check("modal-downloading-lidarr-22" in s and "2 stahování" in download, "an album with two downloads has a window with the breakdown")
 rec = {**next(r for r in json.loads((LIDARR_RESPONSES / "queue.json").read_text(encoding="utf-8"))["records"] if r.get("albumId") == 31)}
-shared = cards_lidarr.downloading({"available": True, "error": "", "more_count": 0, "incomplete": False, "live": True, "refresh": 5, "blocks": progress.blocks(
+shared = cards_lidarr.downloading({"available": True, "error": "", "more_count": 0, "incomplete": False, "live": True, "refresh": 5, "blocks": progress.QUEUE.blocks(
     [{**rec, "downloadId": "D", "albumId": a, "album": {"id": a, "title": f"Album {a}"}} for a in (71, 72)] + [{**rec, "downloadId": "E", "albumId": 73}])}, False)
 note = i18n.translate_plural("part of a download of {n} albums", 2, i18n.current_language())
 check([b["shared_text"] for b in shared["blocks"]] == [note, note, ""] and "2" in note,
@@ -315,9 +315,9 @@ long_ones = {j: r for j, r in card_rows.items() if r[0] >= 2}
 check(len(long_ones) >= 4 and all(extra == rows - 1 for rows, extra in long_ones.values()),
       f"the *Arr limit holds for all of Lidarr's tables ({card_rows})")
 template_texts = {t.name: t.read_text(encoding="utf-8") for t in TEMPLATES.glob("_card_lidarr_*.html")}
-with_rows = {name: text for name, text in template_texts.items() if "{{ row_class(" in text}
+with_rows = {name: text for name, text in template_texts.items() if re.search(r"\b(?:long_table|table_card)\(", text)}
 wrong_templates = sorted(name for name, text in with_rows.items()
-                         if 'row_class(loop.index, "arr")' not in text or ', "arr") }}' not in text)
+                         if 'where="arr"' not in text)
 check(not wrong_templates and len(with_rows) >= 4, f"Lidarr's table templates tell the macros whose limit holds ({len(with_rows)} templates, wrong {wrong_templates})")
 db.set_setting("ui_max_rows", "10")
 db.set_setting("ui_max_rows_arr", "10")

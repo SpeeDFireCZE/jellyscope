@@ -13,14 +13,12 @@ from .. import access, db, i18n
 from ..jellyfin import (JellyfinClient, JellyfinError, extract_streams, extract_tech_from_item, extract_versions,
                         id_without_dashes, video_range_of)
 from ..stats.kinds import NOT_LIBRARY_TYPES, is_video_library
-from ..webhooks import sources as webhook_sources
+from ..webhooks.new_titles import around_sync
 from .copies import recount_copies_after_sync
 from .disk_snapshots import write_daily_snapshots
 from .disks import remember_folders
-from .free_space import remember_space_from_jellyfin
+from .from_series import Series, _genres, fill_from_series, library_series
 from .item_types import is_wrapper
-from .merging import _old_to_merge
-from .series_genres import fill_series_genres, library_series_genres
 from .task_state import (
     _add_progress,
     _clear_progress,
@@ -31,7 +29,7 @@ from .task_state import (
     start_task_log,
     stop_requested,
 )
-from .writing import _library_names, _mark_missing, _unconfirmed_libraries, _write_batch, clean_up_phantoms, write_versions
+from .writing import _library_names, _unconfirmed_libraries, _write_batch, not_seen, settle_the_gone
 
 log = logging.getLogger("jellyscope.scanner")
 
@@ -45,9 +43,9 @@ async def sync_library() -> dict[str, Any]:
     if _scan_lock.locked():
         return {"status": "busy", "message": "Another task is already running."}
 
-    async with _scan_lock:
+    async with _scan_lock, around_sync("items"):
         _clear_stop()
-        scan_id = start_task_log("library")
+        scan_id = await asyncio.to_thread(start_task_log, "library")
         started_at = db.utcnow()
         counts = {"users": 0, "libraries": 0, "items": 0}
         stopped = False
@@ -79,7 +77,6 @@ async def sync_library() -> dict[str, Any]:
                     log.warning("the item count could not be determined: %s", exc)
                     total = 0
                 _start_progress("library", total)
-                known = await asyncio.to_thread(webhook_sources.items_by_library)      # webhooks: before the run
 
                 for library in libraries:
                     counts["items"] += await _sync_items_of_library(
@@ -96,11 +93,9 @@ async def sync_library() -> dict[str, Any]:
                 # would mark as "unseen" titles that are in Jellyfin as usual - they would disappear from the library
                 # and end in the archive. An unfinished sync rather changes nothing than lies.
                 if not stopped:
-                    await asyncio.to_thread(webhook_sources.full_sync_added, known)
-                    _mark_missing(started_at, spared)
-                    # Items of a kind that does not belong here (collections from Jellyfin 12 before the fix) go right
-                    # away - not only after a restart, when clean_up_phantoms() runs at start-up.
-                    await asyncio.to_thread(clean_up_phantoms)
+                    unseen = await asyncio.to_thread(not_seen, started_at, [library["id"] for library in libraries])
+                    still_there = {str(item["Id"]) for item in await client.items_by_ids(unseen) if item.get("Id")} if unseen else set()
+                    await asyncio.to_thread(settle_the_gone, started_at, spared, still_there)
 
                 # Which copy of a movie stands for the record (a movie twice in one library) - only after the gone items
                 # are marked, those are no copies. After a stop too: the recount only reads what is in the database.
@@ -110,11 +105,10 @@ async def sync_library() -> dict[str, Any]:
                 # written only afterwards and is synchronous. When it does not work out (an older Jellyfin lacks the
                 # endpoint), it goes on - it is extra information, not a condition of the work.
                 try:
-                    answer = _only_libraries(await client.storage())
-                    remember_space_from_jellyfin(answer)
                     # The library folders with the disk's id - the Disks card tells from them which library lies on
-                    # which disk.
-                    remember_folders(answer)
+                    # which disk, and how much is left there.
+                    storage = await client.storage()
+                    await asyncio.to_thread(lambda: remember_folders(_only_libraries(storage)))
                 except Exception as exc:      # noqa: BLE001
                     log.info("could not get the free space from Jellyfin: %s", exc)
 
@@ -138,18 +132,18 @@ async def sync_library() -> dict[str, Any]:
 
         except JellyfinError as exc:
             _clear_progress()
-            finish_task_log(scan_id, "error", message=exc)
+            await asyncio.to_thread(finish_task_log, scan_id, "error", message=exc)
             return {"status": "error", "message": i18n.error_text(exc)}
         except Exception as exc:  # noqa: BLE001
             log.exception("the library sync failed")
             _clear_progress()
-            finish_task_log(scan_id, "error", message=exc)
+            await asyncio.to_thread(finish_task_log, scan_id, "error", message=exc)
             return {"status": "error", "message": i18n.translate_with("Unexpected error: {error}", None, error=exc)}
 
         _clear_progress()
         if stopped:
-            finish_task_log(
-                scan_id, "stopped", total=counts["items"], ok=counts["items"],
+            await asyncio.to_thread(
+                finish_task_log, scan_id, "stopped", total=counts["items"], ok=counts["items"],
                 message=i18n.Message(
                     "Stopped at your request after {n} items (libraries: {libraries}, users: {users}). What was "
                     "downloaded is saved; the rest stayed unchanged.", n=counts["items"],
@@ -167,13 +161,16 @@ async def sync_library() -> dict[str, Any]:
         if spared:
             message = i18n.join_messages([message, i18n.Message(
                 "Jellyfin did not list these libraries this time, so their titles were kept: {names}",
-                names=", ".join(_library_names(spared)))], ". ")
-        finish_task_log(scan_id, "done", total=counts["items"], ok=counts["items"], message=message)
+                names=", ".join(await asyncio.to_thread(_library_names, spared)))], ". ")
+        await asyncio.to_thread(finish_task_log, scan_id, "done", total=counts["items"], ok=counts["items"], message=message)
         return {"status": "ok", **counts}
 
 
 async def _sync_users(client: JellyfinClient) -> int:
-    users = await client.users()
+    return await asyncio.to_thread(_store_users, await client.users())
+
+
+def _store_users(users: list[dict[str, Any]]) -> int:
     now = db.utcnow()
     # The administrator's rights of the users whose Policy says - for their accounts (see the end).
     rights: dict[str, bool] = {}
@@ -216,7 +213,8 @@ async def _sync_users(client: JellyfinClient) -> int:
     if removed:
         log.info("accounts without a user in Jellyfin removed: %s",
                  ", ".join(removed))
-    # An administrator's rights follow Jellyfin now, not only at the next sign-in (only users whose Policy says).
+    # Names and an administrator's rights follow Jellyfin now, not only at the next sign-in (rights: users whose Policy says).
+    accounts.follow_jellyfin_names({str(user.get("Id") or ""): str(user.get("Name") or "") for user in users})
     accounts.follow_jellyfin_rights(rights)
     return len(users)
 
@@ -258,11 +256,12 @@ async def _sync_libraries(client: JellyfinClient) -> list[dict[str, Any]]:
     libraries Jellyfin has not listed for over EMPTY_ANSWER_COUNTS_AFTER - that is a Jellyfin
     whose libraries were really all removed.
     """
-    folders = await client.virtual_folders()
-    now = db.utcnow()
-    result = []
-    seen: list[str] = []
+    return await asyncio.to_thread(_store_libraries, await client.virtual_folders())
 
+
+def _store_libraries(folders: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    now, result = db.utcnow(), []
+    seen: list[str] = []
     with db.connect() as conn:
         # Collections and playlists are no library (stats.kinds.NOT_LIBRARY_TYPES); 1.9.0 stored them.
         marks = ",".join("?" * len(NOT_LIBRARY_TYPES))
@@ -313,57 +312,25 @@ async def _sync_libraries(client: JellyfinClient) -> list[dict[str, Any]]:
 
 
 def tmdb_id_of(item: dict[str, Any]) -> str | None:
-    """Take the TMDB identifier out of an item.
+    """The item's TMDB id; for an episode the SERIES' one.
 
-    Jellyfin sends them in the dict ProviderIds, but it writes the keys differently by version and item type:
-    "Tmdb", "TmdbId", for a series sometimes "tmdb". So we compare in lower case, so that it does not matter.
-
-    For episodes we take the **series'** id (`SeriesProviderIds`) when it has none of its own - an episode itself
-    often has no id in TMDB and without it the merging would not catch on for series.
-
-    CAREFUL: for an episode this id does NOT IDENTIFY the episode but the whole series - all episodes of
-    Kancelar have the same one. Whoever wants to recognise one item by it must use `item_identity()`.
+    Jellyfin's TMDB provider gives an episode only its IMDB and TVDB ids, so `fill_from_series` puts the ids of its series
+    beside it (`SeriesProviderIds`, no field of Jellyfin). It does not tell the episode: whoever wants to recognise one by it
+    needs its season and number too (same_title.py). The keys are written differently by version and item type ("Tmdb",
+    "TmdbId", "tmdb"), so they are compared in lower case.
     """
-    for source in (item.get("ProviderIds"), item.get("SeriesProviderIds")):
-        if not isinstance(source, dict):
-            continue
-        for key, value in source.items():
-            if str(key).lower() in ("tmdb", "tmdbid") and value:
-                return str(value)
+    ids = item.get("SeriesProviderIds" if item.get("Type") == "Episode" else "ProviderIds")
+    for key, value in ids.items() if isinstance(ids, dict) else ():
+        if str(key).lower() in ("tmdb", "tmdbid") and value:
+            return str(value)
     return None
 
 
-def item_identity(item: dict[str, Any]) -> tuple[str, int, int] | None:
-    """What tells that two different files are the same show.
-
-    It serves the merging: you transcode a file, Jellyfin creates a new item with a new ItemId and the old one
-    disappears. We want to move the play history over.
-
-    For a movie tmdb_id is enough. **Not for an episode** - and it was an ugly bug: `tmdb_id_of()` returns the
-    SERIES' id for an episode, so all twenty episodes of Kancelar had the same one. The merging then took every
-    two episodes for the same file and on every scan merged the history of all episodes into one. In the
-    statistics it looked as if the viewer saw one episode twenty times - and the "watched titles" were twenty
-    times fewer than they should be.
-
-    So we identify an episode by a triple: series + season + episode number. When we do not know the episode
-    number, we return None and rather do not merge at all - a wrong merge can never be taken back.
-    """
-    tmdb = tmdb_id_of(item)
-    if not tmdb:
-        return None
-
-    if str(item.get("Type") or "") != "Episode":
-        # A movie: it has neither a season nor an episode number, we put -1 into the comparison.
-        return (tmdb, -1, -1)
-
-    season = item.get("ParentIndexNumber")
-    episode = item.get("IndexNumber")
-    if season is None or episode is None:
-        return None
-    try:
-        return (tmdb, int(season), int(episode))
-    except (TypeError, ValueError):
-        return None
+def title_row(item: dict[str, Any]) -> dict[str, Any]:
+    """An item of Jellyfin as same_title.py reads it."""
+    return {"id": item.get("Id"), "type": item.get("Type"), "name": item.get("Name"), "tmdb_id": tmdb_id_of(item), "series_id": item.get("SeriesId"),
+            "series_name": item.get("SeriesName"), "parent_index_number": item.get("ParentIndexNumber"), "index_number": item.get("IndexNumber"),
+            "production_year": item.get("ProductionYear"), "library_id": None, "path": item.get("Path"), "size_bytes": None}
 
 
 def _item_row(item: dict[str, Any], library_id: Any,
@@ -390,8 +357,7 @@ def _item_row(item: dict[str, Any], library_id: Any,
         item.get("Path"),
         tmdb_id_of(item),
         # We join genres with a vertical bar - a comma occurs in genre names.
-        "|".join(str(z).strip() for z in (item.get("Genres") or []) if str(z).strip())
-            or None,
+        "|".join(_genres(item)) or None,
         tech.get("container"),
         tech.get("video_codec"),
         tech.get("audio_codec"),
@@ -420,48 +386,33 @@ def _item_row(item: dict[str, Any], library_id: Any,
 
 
 def _already_known(ids: list[str]) -> set[str]:
-    """Which of these IDs are in the table items already.
-
-    We ask in batches: SQL has a cap on the count of parameters in one query (with SQLite it tends to be 999)
-    and the quick sync can come with thousands of items at once on its first run.
-    """
-    known: set[str] = set()
-    for start in range(0, len(ids), 400):
-        chunk = ids[start:start + 400]
-        if not chunk:
-            continue
-        marks = ",".join("?" for _ in chunk)
-        for row in db.query_all(
-                f"SELECT id FROM items WHERE id IN ({marks})", tuple(chunk)):
-            known.add(str(row["id"]))
-    return known
+    """Which of these IDs are in the table items already."""
+    return {str(row["id"]) for row in db.query_all_in("SELECT id FROM items WHERE id IN ({})", ids)}
 
 
-async def _live_among_old(client: JellyfinClient, tmdb_pairs: list[tuple[tuple[str, int, int], str]],
-                          being_written: set[str], seen_since: str | None = None) -> set[str]:
-    """Items the merging would take for "old" but which are still in Jellyfin - they must not be merged.
+async def _store(client: JellyfinClient, items: list[dict[str, Any]], library_id: Any, use_jellyfin_tech: bool,
+                 series: Series, now: str) -> None:
+    """Write items of one library: a batch of the full sync, the newcomers of the quick one, one title read again."""
+    await fill_from_series(client, items, series)
+    rows: list[tuple[Any, ...]] = []
+    streams: list[tuple[str, list[dict[str, Any]]]] = []
+    # Versions are collected always, with the source "ffprobe" too: they are files, not measured values - and only
+    # Jellyfin tells that a title lies on the disk twice.
+    versions: list[tuple[str, list[dict[str, Any]]]] = []
+    for item in items:
+        tech = extract_tech_from_item(item) if use_jellyfin_tech else {}
+        found = extract_streams(item) if use_jellyfin_tech else []
+        if found:
+            streams.append((str(item.get("Id")), found))
+        versions.append((str(item.get("Id") or ""), extract_versions(item)))
+        rows.append(_item_row(item, library_id, tech, now))
+    # In a thread: the sync of a big library would hold the event loop and the whole web would not answer meanwhile.
+    await asyncio.to_thread(_write_batch, rows, streams, versions, not use_jellyfin_tech)
 
-    The merging (`_merge_by_tmdb`) looks for a stored item of the same identity as a new item and takes it for
-    an old version of the same file. But a **second copy** has the same identity too: a movie twice in one
-    library, or the same movie in two libraries. The stamp `synced_at` does not tell - a copy whose turn has not
-    come yet in this run (a later batch, another library) has a stamp from last time just like an item that
-    really disappeared. Without asking, such a copy would be deleted or renamed and its plays credited to the
-    first one.
 
-    So Jellyfin is told about the candidates (`_old_to_merge`, reading only), and those it knows are not merged.
-    The request goes only when there is a candidate - i.e. after a file was replaced or for a title with several
-    copies.
-    """
-    candidates = await asyncio.to_thread(_old_to_merge, tmdb_pairs, being_written, seen_since)
-    if not candidates:
-        return set()
-    return {str(i["Id"]) for i in await client.items_by_ids(list(candidates)) if i.get("Id")}
-
-
-async def _save_new_items(items: list[dict[str, Any]], library_id: Any,
-                          use_jellyfin_tech: bool,
-                          client: JellyfinClient | None = None) -> list[str]:
-    """Store the items of one library. Used by the quick sync.
+async def _save_new_items(client: JellyfinClient, items: list[dict[str, Any]], library_id: Any,
+                          use_jellyfin_tech: bool) -> list[str]:
+    """Store the items of one library. Used by the quick sync and by the refresh of one title.
 
     `library_id` is passed from outside, because Jellyfin does not carry it in the answer. It used to be taken
     from the record stored already - but for a NEW title there is none, so it stayed empty. And on the next run
@@ -478,46 +429,9 @@ async def _save_new_items(items: list[dict[str, Any]], library_id: Any,
     items = [i for i in items if not is_wrapper(i)]
     if not items:
         return []
-    await fill_series_genres(client, items, {})
-
-    now = db.utcnow()
-    known = _already_known([str(i["Id"]) for i in items if i.get("Id")])
-    new_ids = [str(i["Id"]) for i in items
-               if i.get("Id") and str(i["Id"]) not in known]
-
-    rows: list[tuple[Any, ...]] = []
-    stream_rows: list[tuple[str, list[dict[str, Any]]]] = []
-    versions: list[tuple[str, list[dict[str, Any]]]] = []
-    tmdb_pairs: list[tuple[tuple[str, int, int], str]] = []
-
-    for item in items:
-        tech = extract_tech_from_item(item) if use_jellyfin_tech else {}
-        if use_jellyfin_tech:
-            streams = extract_streams(item)
-            if streams:
-                stream_rows.append((item.get("Id"), streams))
-        versions.append((str(item.get("Id") or ""), extract_versions(item)))
-
-        identity = item_identity(item)
-        if identity and item.get("Id"):
-            tmdb_pairs.append((identity, str(item["Id"])))
-
-        rows.append(_item_row(item, library_id, tech, now))
-        _add_progress(1)
-
-    # The quick sync sees only the newcomers, so it cannot tell by `synced_at` what is still in the library -
-    # everything else has the stamp of the last run. So when the merging points at some stored item, we ask
-    # Jellyfin directly whether it is still there. If it is, it is a second copy of the same episode and must not
-    # be merged.
-    protected: set[str] = set()
-    if client is not None:
-        protected = await _live_among_old(client, tmdb_pairs, {str(i["Id"]) for i in items if i.get("Id")})
-
-    await asyncio.to_thread(_write_batch, rows, stream_rows, tmdb_pairs,
-                            not use_jellyfin_tech, None, protected)
-    # Only after the items: the versions refer to them by a foreign key.
-    await asyncio.to_thread(write_versions, versions)
-    return new_ids
+    known = await asyncio.to_thread(_already_known, [str(i["Id"]) for i in items if i.get("Id")])
+    await _store(client, items, library_id, use_jellyfin_tech, {}, db.utcnow())
+    return [str(i["Id"]) for i in items if i.get("Id") and str(i["Id"]) not in known]
 
 
 async def _sync_items_of_library(
@@ -527,30 +441,9 @@ async def _sync_items_of_library(
 ) -> int:
     """Read and store all items of one library."""
     now = db.utcnow()
-    count = 0
-    batch: list[tuple[Any, ...]] = []
-    stream_batch: list[tuple[str, list[dict[str, Any]]]] = []
-    version_batch: list[tuple[str, list[dict[str, Any]]]] = []
-    # Pairs (tmdb_id, the new ItemId) for merging transcoded files.
-    seen_tmdb: list[tuple[tuple[str, int, int], str]] = []
-
-    async def flush_batch() -> None:
-        # The write goes into a thread. Without that the sync of a big library would hold the event loop and the
-        # whole web would not answer during the scan.
-        #
-        # Before that a question to Jellyfin about which "old" items it still knows: a second copy of the same movie
-        # in a later batch or in another library has a stamp from last time just like an item that disappeared
-        # (_live_among_old).
-        protected = await _live_among_old(client, list(seen_tmdb), {str(r[0]) for r in batch if r[0]}, now)
-        await asyncio.to_thread(
-            _write_batch, list(batch), list(stream_batch),
-            list(seen_tmdb), not use_jellyfin_tech, now, protected
-        )
-        await asyncio.to_thread(write_versions, list(version_batch))
-        _add_progress(len(batch))
-
-    skipped = 0
-    series_genres = await library_series_genres(client, library["id"])
+    series = await library_series(client, library["id"])
+    count = skipped = 0
+    batch: list[dict[str, Any]] = []
     async for item in client.iter_items(parent_id=library["id"]):
         # A guard on the item's kind. The server asks only for movies and episodes, but Jellyfin 12 can send a
         # collection instead of the movie in it (see CollapseBoxSetItems in jellyfin.py). What is neither a movie
@@ -559,39 +452,24 @@ async def _sync_items_of_library(
         if is_wrapper(item):
             skipped += 1
             continue
-        tech = extract_tech_from_item(item) if use_jellyfin_tech else {}
-        if use_jellyfin_tech:
-            streams = extract_streams(item)
-            if streams:
-                stream_batch.append((item.get("Id"), streams))
-        # Versions are collected always, with the source "ffprobe" too: they are files, not measured values - and
-        # only Jellyfin tells that a title lies on the disk twice.
-        version_batch.append((str(item.get("Id") or ""), extract_versions(item)))
-
-        identity = item_identity(item)
-        if identity and item.get("Id"):
-            seen_tmdb.append((identity, str(item["Id"])))
-
-        await fill_series_genres(client, [item], series_genres)
-        batch.append(_item_row(item, library["id"], tech, now))
+        batch.append(item)
         count += 1
 
         # We write in batches. One INSERT per item would mean tens of thousands of separate transactions with a big
         # library, and the scan would drag.
         if len(batch) >= 200:
-            await flush_batch()
-            batch.clear()
-            stream_batch.clear()
-            version_batch.clear()
-            seen_tmdb.clear()
+            await _store(client, batch, library["id"], use_jellyfin_tech, series, now)
+            _add_progress(len(batch))
+            batch = []
 
-        # We stop only here - the item at hand is done and written. With a big library this is the only place to end
-        # in time; a check between libraries would mean waiting even tens of minutes with one big library.
+        # With a big library this is the only place to end in time; a check between libraries would mean waiting even
+        # tens of minutes with one big library. What was read is written.
         if stop_requested():
             break
 
-    if batch or stream_batch or seen_tmdb:
-        await flush_batch()
+    if batch:
+        await _store(client, batch, library["id"], use_jellyfin_tech, series, now)
+        _add_progress(len(batch))
 
     if skipped:
         log.warning("library %s: Jellyfin sent %s items that are neither "

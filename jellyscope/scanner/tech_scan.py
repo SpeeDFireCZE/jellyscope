@@ -4,7 +4,6 @@ Part of the package scanner (see jellyscope/scanner/__init__.py)."""
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 from typing import Any
 
@@ -14,6 +13,8 @@ from .stream_languages import (
     candidates_for_language_from_name,
     fill_languages_from_jellyfin,
     fill_languages_from_name,
+    in_batches,
+    in_scope,
 )
 from .task_state import (
     _add_progress,
@@ -34,45 +35,20 @@ log = logging.getLogger("jellyscope.scanner")
 # 2. The technical analysis through ffprobe
 # ---------------------------------------------------------------------------
 
-def _path_mappings(settings: dict[str, Any]) -> list[Any]:
-    """The path mappings from the settings (a path in Jellyfin → a path here); broken = none."""
-    try:
-        mappings = json.loads(settings.get("path_mappings") or "[]")
-        if not isinstance(mappings, list):
-            mappings = []
-    except ValueError:
-        mappings = []
-    return mappings
-
-
-def _analysis_query(only_missing: bool, limit: int, item_ids: list[str] | None,
+def _analysis_query(only_missing: bool, item_ids: list[str] | None,
                     library_id: str | None) -> tuple[str, tuple[Any, ...]] | None:
     """The SQL and parameters of picking files for the analysis. Runs nothing.
 
     `None` = the list of items is empty, so there is nothing to pick.
     """
-    where = "WHERE is_missing = 0 AND path IS NOT NULL AND path != ''"
+    if item_ids is not None and not item_ids:
+        return None
+    where = "is_missing = 0 AND path IS NOT NULL AND path != ''"
     if only_missing:
         where += " AND (tech_source IS NULL OR tech_source != 'ffprobe')"
-
-    params: list[Any] = []
-    if library_id:
-        where += " AND library_id = ?"
-        params.append(library_id)
-
-    if item_ids is not None:
-        if not item_ids:
-            return None
-        # Placeholders, not a glued list - the ids come from Jellyfin's answer and values never go into SQL
-        # directly.
-        marks = ",".join("?" for _ in item_ids)
-        where += f" AND id IN ({marks})"
-        params.extend(item_ids)
-
-    sql = f"SELECT id, path FROM items {where} ORDER BY name"
-    if limit > 0:
-        sql += f" LIMIT {int(limit)}"
-    return sql, tuple(params)
+    # Placeholders, not a glued list - the ids come from Jellyfin's answer and values never go into SQL directly.
+    scope, values = in_scope(library_id, item_ids)
+    return f"SELECT id, path FROM items WHERE {where}{scope} ORDER BY name", values
 
 
 async def _analyse_files(
@@ -88,7 +64,6 @@ async def _analyse_files(
     _start_progress("tech", len(targets))
     semaphore = asyncio.Semaphore(concurrency)
     results = {"ok": 0, "failed": 0, "skipped": 0}
-    results_lock = asyncio.Lock()
     # Items whose file does not state a language for at least one stream. We then ask Jellyfin about those - see
     # fill_languages_from_jellyfin().
     without_language: set[str] = set()
@@ -99,8 +74,7 @@ async def _analyse_files(
             # few run at the same time. The waiting ones are quietly skipped after a stop, while those at hand run
             # to the end. So no file ends half analysed.
             if stop_requested():
-                async with results_lock:
-                    results["skipped"] += 1
+                results["skipped"] += 1
                 return
 
             # One file = one step. `_add_progress(1)` used to be called at three places inside this function (after
@@ -113,17 +87,15 @@ async def _analyse_files(
                     tech = await probe.probe_file(local_path, ffprobe_bin)
                 except probe.ProbeError as exc:
                     await asyncio.to_thread(_save_tech_error, row["id"], exc)
-                    async with results_lock:
-                        results["failed"] += 1
+                    results["failed"] += 1
                     return
 
                 # The write into a thread too - with a big library this block is in one loop a thousand times and every
                 # write would otherwise stop serving the web for a moment.
                 await asyncio.to_thread(_save_probe_result, row["id"], tech)
-                async with results_lock:
-                    results["ok"] += 1
-                    if _missing_language(tech.get("streams") or []):
-                        without_language.add(row["id"])
+                results["ok"] += 1
+                if _missing_language(tech.get("streams") or []):
+                    without_language.add(row["id"])
             finally:
                 _add_progress(1)
 
@@ -156,21 +128,12 @@ async def _additions_after_analysis(without_language: set[str], library_id: str 
     # files - i.e. for almost nothing, because a library is usually measured whole long ago. We ask only about
     # streams without a mark of origin, so we do not ask about the same ones a second time (see
     # _fill_item_languages).
-    condition = ("language = ? AND language_source IS NULL "
-                 "AND type IN ('Audio', 'Subtitle')")
-    back_params: list[Any] = [languages.UNKNOWN]
     # The same scope as with the analysis: refreshing one item must not start asking about the whole library.
-    if library_id:
-        condition += (" AND item_id IN (SELECT id FROM items WHERE library_id = ?)")
-        back_params.append(library_id)
-    if item_ids:
-        marks = ",".join("?" for _ in item_ids)
-        condition += f" AND item_id IN ({marks})"
-        back_params.extend(item_ids)
-
-    for row in db.query_all(
-            f"SELECT DISTINCT item_id FROM item_streams WHERE {condition}",
-            tuple(back_params)):
+    scope, values = in_scope(library_id, item_ids, "item_id")
+    # These look through every stream of the library: in threads, not on the web's event loop.
+    for row in await asyncio.to_thread(
+            db.query_all, "SELECT DISTINCT item_id FROM item_streams WHERE language = ? AND language_source IS NULL"
+            f" AND type IN ('Audio', 'Subtitle'){scope}", (languages.UNKNOWN, *values)):
         without_language.add(row["item_id"])
 
     filled = 0
@@ -182,17 +145,17 @@ async def _additions_after_analysis(without_language: set[str], library_id: str 
 
     # What not even Jellyfin knows we try to guess from the file name. Only now and only on what is left: the name
     # is a guess, whereas the file and the library are data.
-    left = set(candidates_for_language_from_name(library_id, item_ids))
+    left = await asyncio.to_thread(candidates_for_language_from_name, library_id, item_ids)
     from_name = 0
     if left and not stop_requested():
-        from_name = await asyncio.to_thread(fill_languages_from_name, sorted(left))
+        from_name = await asyncio.to_thread(fill_languages_from_name, left)
 
     # The dynamic range by Jellyfin. The library sync writes it already, but one connects technical data with THIS
-    # task - one started "Analyza souboru", saw nothing changed, and had no reason to suspect that another task
+    # task - one started "File analysis", saw nothing changed, and had no reason to suspect that another task
     # fills in the missing Dolby Vision.
     ranges = 0
     if not stop_requested():
-        missing = candidates_for_range_from_jellyfin(library_id, item_ids)
+        missing = await asyncio.to_thread(candidates_for_range_from_jellyfin, library_id, item_ids)
         if missing:
             try:
                 ranges = await fill_range_from_jellyfin(missing)
@@ -213,8 +176,7 @@ def _additions_text(filled: int, from_name: int, ranges: int) -> i18n.Message:
     return i18n.join_messages(parts, "")
 
 
-async def run_tech_scan(only_missing: bool = True, limit: int = 0,
-                        item_ids: list[str] | None = None,
+async def run_tech_scan(only_missing: bool = True, item_ids: list[str] | None = None,
                         library_id: str | None = None) -> dict[str, Any]:
     """Go through the items and fill in the technical data with ffprobe.
 
@@ -232,8 +194,7 @@ async def run_tech_scan(only_missing: bool = True, limit: int = 0,
 
     async with _scan_lock:
         _clear_stop()
-        settings = db.get_settings()
-        ffprobe_bin = probe.find_ffprobe(settings.get("ffprobe_path", ""))
+        ffprobe_bin = probe.find_ffprobe(db.get_setting("ffprobe_path", ""))
         if not ffprobe_bin:
             return {
                 "status": "error",
@@ -241,19 +202,19 @@ async def run_tech_scan(only_missing: bool = True, limit: int = 0,
                            "(ffprobe.exe on Windows) in Settings.",
             }
 
-        mappings = _path_mappings(settings)
+        mappings = db.get_json("path_mappings", [])       # a path in Jellyfin -> a path here
 
         concurrency = db.get_int_setting("ffprobe_concurrency", 1, 16, 3)
 
-        query = _analysis_query(only_missing, limit, item_ids, library_id)
+        query = _analysis_query(only_missing, item_ids, library_id)
         if query is None:
             return {"status": "ok", "total": 0, "ok": 0, "failed": 0}
 
-        targets = db.query_all(*query)
-        scan_id = start_task_log("tech")
+        targets = await asyncio.to_thread(db.query_all, *query)
+        scan_id = await asyncio.to_thread(start_task_log, "tech")
 
         if not targets:
-            finish_task_log(scan_id, "done", message="Nothing to analyse.")  # the key: the task log is read in the reader's language
+            await asyncio.to_thread(finish_task_log, scan_id, "done", message="Nothing to analyse.")  # the key: the task log is read in the reader's language
             return {"status": "ok", "total": 0, "ok": 0, "failed": 0}
 
         try:
@@ -262,13 +223,13 @@ async def run_tech_scan(only_missing: bool = True, limit: int = 0,
         except Exception as exc:  # noqa: BLE001 - the task log must not stay "running"
             log.exception("the file analysis failed")
             _clear_progress()
-            finish_task_log(scan_id, "error", message=exc)
+            await asyncio.to_thread(finish_task_log, scan_id, "error", message=exc)
             return {"status": "error", "message": i18n.translate_with("Unexpected error: {error}", None, error=exc)}
         addition = _additions_text(filled, from_name, ranges)
 
         if results["skipped"]:
-            finish_task_log(
-                scan_id, "stopped",
+            await asyncio.to_thread(
+                finish_task_log, scan_id, "stopped",
                 total=len(targets), ok=results["ok"], failed=results["failed"],
                 message=i18n.Message(
                     "Stopped at your request. {n} files are left - the next analysis goes on with them. ffprobe: "
@@ -276,8 +237,8 @@ async def run_tech_scan(only_missing: bool = True, limit: int = 0,
             )
             return {"status": "stopped", "total": len(targets), **results}
 
-        finish_task_log(
-            scan_id, "done",
+        await asyncio.to_thread(
+            finish_task_log, scan_id, "done",
             total=len(targets), ok=results["ok"], failed=results["failed"],
             message=i18n.join_messages([f"ffprobe: {ffprobe_bin}", addition], ""),
         )
@@ -303,17 +264,9 @@ def candidates_for_range_from_jellyfin(library_id: str | None = None,
     Only those with an empty value: otherwise every analysis would pull the whole library from Jellyfin again,
     although the value changes only when a file is transcoded - and the sync catches that.
     """
-    where_parts = ["is_missing = 0", "video_range_reported IS NULL"]
-    values: list[Any] = []
-    if library_id:
-        where_parts.append("library_id = ?")
-        values.append(library_id)
-    if item_ids:
-        marks = ",".join("?" for _ in item_ids)
-        where_parts.append(f"id IN ({marks})")
-        values.extend(item_ids)
+    scope, values = in_scope(library_id, item_ids)
     return [row["id"] for row in db.query_all(
-        f"SELECT id FROM items WHERE {' AND '.join(where_parts)}", tuple(values))]
+        f"SELECT id FROM items WHERE is_missing = 0 AND video_range_reported IS NULL{scope}", values)]
 
 
 async def fill_range_from_jellyfin(item_ids: list[str]) -> int:
@@ -327,11 +280,10 @@ async def fill_range_from_jellyfin(item_ids: list[str]) -> int:
     if not item_ids:
         return 0
 
+    changes: list[tuple[str | None, str]] = []
     async with JellyfinClient(*db.jellyfin_connection()) as client:
-        items = await client.items_by_ids(list(item_ids))
-
-    changes = [(video_range_of(item), item.get("Id"))
-               for item in items if item.get("Id")]
+        async for items in in_batches(client, item_ids):
+            changes += [(video_range_of(item), item["Id"]) for item in items if item.get("Id")]
     if not changes:
         return 0
 

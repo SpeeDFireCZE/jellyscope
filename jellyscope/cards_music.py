@@ -44,9 +44,13 @@ COVER_WIDTH = 300                     # like the "Recently added" posters - the 
 
 
 def card_key(name: str) -> str:
-    """The card's key in the registry: `music_<name>` - stored in the layouts of dashboards (before 1.9.0
-    `hudba_<Czech name>`, converted by schema_names)."""
+    """The card's key in the registry: `music_<name>` - stored in the layouts of dashboards."""
     return f"music_{name}"
+
+
+def page_keys(page: str) -> tuple[str, ...]:
+    """The cards of one page (PAGES) as their keys in the registry, in the page's order."""
+    return tuple(card_key(name) for name in PAGES[page])
 
 
 def music_period(period: Any) -> Any:
@@ -76,11 +80,6 @@ def _analysis(period: Any) -> dict[str, Any]:
     return _once(stats.music_analysis, period)
 
 
-def _hours(rows: list[dict[str, Any]], label_key: str) -> list[dict[str, Any]]:
-    """Rows for a bar chart in hours (charts.hbar_chart)."""
-    return [{"label": r[label_key], "hours": r["seconds"] / 3600} for r in rows]
-
-
 # ---------------------------------------------------------------------------
 # The data of the single cards - a dict the template reads as `d`
 # ---------------------------------------------------------------------------
@@ -105,9 +104,7 @@ def _d_listeners(period: Any) -> dict[str, Any]:
 
 
 def _d_albums(period: Any) -> dict[str, Any]:
-    return {"rows": [{**a, "cover": cover(a["id"], a["cover_tag"]), "link": album_link(a["id"]),
-                       "artist_link": artist_link(a["artist_id"])}
-                      for a in stats.music_albums(_analysis(period), ROWS)]}
+    return {"rows": _with_links(stats.music_albums(_analysis(period), ROWS))}
 
 
 def _d_most_played(period: Any) -> dict[str, Any]:
@@ -126,7 +123,7 @@ def _d_tracks(period: Any) -> dict[str, Any]:
 def _d_genres(period: Any) -> dict[str, Any]:
     genres = stats.music_genres(_analysis(period))
     # The chart shows the first twelve; the table in the window all of them (at most ROWS) with the plays.
-    return {"rows": _hours(genres, "genre"), "table": genres[:ROWS]}
+    return {"rows": [{"label": g["genre"], "hours": g["seconds"] / 3600} for g in genres], "table": genres[:ROWS]}
 
 
 def _library_tracks() -> list[dict[str, Any]]:

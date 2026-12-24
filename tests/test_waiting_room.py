@@ -72,7 +72,7 @@ check(signed_in.get("version") == web.__version__,
 
 print()
 print("--- the waiting page after an update ---")
-page = web_settings._update_page("testovaci-nonce")
+page = web_settings._waiting_page("testovaci-nonce", "Updating…", "The new version is downloaded.")
 check(f"var startedAt = {int(web.STARTED_AT)};" in page,
       "the process's start is written in the page")
 check(f'var version = "{web.__version__}";' in page, "and the version too")

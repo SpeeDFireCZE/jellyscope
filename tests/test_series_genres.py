@@ -1,4 +1,4 @@
-"""An episode without genres of its own takes its series' genres (jellyscope/scanner/series_genres.py).
+"""An episode without genres of its own takes its series' genres (jellyscope/scanner/from_series.py).
 
 Jellyfin keeps a series' genres on the series - an item the library does not store (a wrapper) - and most of its
 episodes have none. Without this the genres of series were nearly empty everywhere (the viewer's genres, the genre
@@ -98,6 +98,9 @@ class FakeJellyfin:
         ordered = sorted(LIBRARY, key=lambda item: item["DateCreated"], reverse=True)
         return {"Items": [dict(item) for item in ordered[start:start + limit]], "TotalRecordCount": len(ordered)}
 
+    async def saved_since(self, *_: Any) -> list[str]:
+        return []
+
     async def items_by_ids(self, ids: list[str]) -> list[dict]:
         calls.append(("items_by_ids", sorted(ids)))
         return [dict(SERIES[i]) for i in ids if i in SERIES] + [dict(i) for i in LIBRARY if i["Id"] in ids]
@@ -105,6 +108,7 @@ class FakeJellyfin:
     async def storage(self) -> dict:
         return {}
 
+    _pages = JellyfinClient._pages
     recent_items = JellyfinClient.recent_items
 
 

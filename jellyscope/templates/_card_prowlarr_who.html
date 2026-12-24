@@ -3,31 +3,11 @@
    From the database (cards_prowlarr.py, `d.rows`: the app's name, searches, RSS,
    grabbed releases). Prowlarr knows an app by how it introduces
    itself; "Prowlarr" is a manual search in Prowlarr itself. #}
-{% from "_macros.html" import row_class, whole_table_button with context %}
-<div class="card">
-    <div class="card-head">
-        <h2>{{ prefix }}{{ _(card.name) }}</h2>
-        <p class="card-note">{{ _("“Prowlarr” is a manual search in Prowlarr itself") }}</p>
-    </div>
-    {% if d.rows %}
-    <div class="table-wrap"><table class="table-dense">
-        <thead><tr>
-            <th>{{ _("App") }}</th>
-            <th class="num">{{ _("Searches") }}</th>
-            <th class="num">{{ _("RSS") }}</th>
-            <th class="num">{{ _("Grabbed") }}</th>
-        </tr></thead>
-        <tbody>
-        {% for r in d.rows %}
-            <tr class="{{ row_class(loop.index, "arr") }}">
-                <td class="strong break-anywhere">{{ r.name }}</td>
-                <td class="num">{{ r.searches | number }}</td>
-                <td class="num">{{ r.rss | number }}</td>
-                <td class="num">{{ r.grabs | number }}</td>
-            </tr>
-        {% endfor %}
-        </tbody>
-    </table></div>
-    {{ whole_table_button(d.rows | length, "arr") }}
-    {% else %}<p class="chart-empty">{{ _("No data yet") }}</p>{% endif %}
-</div>
+{% from "_macros.html" import table_card with context %}
+{% call(r) table_card(d.rows, ((_("App"), ""), (_("Searches"), "num"), (_("RSS"), "num"), (_("Grabbed"), "num")),
+        empty=_("No data yet"), note=_("“Prowlarr” is a manual search in Prowlarr itself"), where="arr", css="table-dense") %}
+    <td class="strong break-anywhere">{{ r.name }}</td>
+    <td class="num">{{ r.searches | number }}</td>
+    <td class="num">{{ r.rss | number }}</td>
+    <td class="num">{{ r.grabs | number }}</td>
+{% endcall %}

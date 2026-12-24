@@ -218,6 +218,11 @@ check([p["name"] for p in dead["items"]] == ["Nikdo"],
 check(dead["count"] == 1 and dead["size_bytes"] == 12 * GB,
       f"and the numbers match ({dead['count']}, {dead['size_human']})")
 check(0 < dead["share_percent"] < 100, f"the share of the library ({dead['share_percent']} %)")
+short = client.get("/api/v1/unwatched?days=1", headers=H).json()
+first = db.query_value("SELECT MIN(started_at) FROM playback WHERE watched_seconds > 0")
+check((dead.get("history_from"), dead.get("history_complete"), short.get("history_complete")) == (first, False, True),
+      "and whether the history reaches over the whole period: a script that deletes by this answer has to know"
+      f" ({dead.get('history_from')}, {dead.get('history_complete')}, {short.get('history_complete')})")
 
 print()
 print("--- the chart, viewers, history ---")

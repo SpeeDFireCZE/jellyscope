@@ -117,6 +117,14 @@ class StatefulJellyfin:
 substitute(web, "JellyfinClient", StatefulJellyfin)
 
 
+def try_once(name: str, password: str) -> Any:
+    """One try at Jellyfin's door; None also when Jellyfin did not answer (login_submit tells the two apart)."""
+    try:
+        return asyncio.run(login._sign_in_through_jellyfin(name, password))
+    except jellyfin.JellyfinError:
+        return None
+
+
 async def at_once(name: str, count: int, password: str = "wrong") -> list[Any]:
     return await asyncio.gather(*(login._sign_in_through_jellyfin(name, password) for _ in range(count)))
 
@@ -148,9 +156,9 @@ reset()
 jellyfin_user("Conny", -1)
 DOWN["on"] = True
 for _ in range(5):
-    asyncio.run(login._sign_in_through_jellyfin("Conny", "right-password"))
+    try_once("Conny", "right-password")
 DOWN["on"] = False
-check(asyncio.run(login._sign_in_through_jellyfin("Conny", "right-password")) is not None,
+check(try_once("Conny", "right-password") is not None,
       "five tries while Jellyfin was down, then the right password signs in")
 
 print("--- after the review: a Jellyfin user is known from the synchronised users when Jellyfin gives no list ---")
@@ -163,7 +171,7 @@ DOWN["on"] = True
 real_give_back = accounts.give_back_name_try
 accounts.give_back_name_try = lambda door, name: None        # keep the try, to see how it was stored
 for _ in range(2):
-    asyncio.run(login._sign_in_through_jellyfin("Ursula", "wrong"))
+    try_once("Ursula", "wrong")
 accounts.give_back_name_try = real_give_back
 DOWN["on"] = False
 check(any(e["name"] == "Ursula" for e in accounts.blocked_names()),

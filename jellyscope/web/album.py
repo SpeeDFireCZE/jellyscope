@@ -9,7 +9,6 @@ template at all. A track has no page of its own; links to a track lead to its ro
 """
 from __future__ import annotations
 
-import asyncio
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -17,24 +16,23 @@ from fastapi.responses import HTMLResponse
 
 from .. import access, cards_music, stats
 from ..stats.music_library import album_detail as album_data
-from .music.details import check_id, split_genres
-from .base import _context, require_login, templates
+from .base import _context, check_id, require_login, templates
 
 router = APIRouter()
 
 
 @router.get("/album/{album_id}", response_class=HTMLResponse)
-async def album_detail(request: Request, album_id: str, account: dict[str, Any] = Depends(require_login)):
+def album_detail(request: Request, album_id: str, account: dict[str, Any] = Depends(require_login)):
     """An album: its tracks by disc with format and plays, who listened (with the area)."""
     check_id(album_id)
-    data = await asyncio.to_thread(album_data, album_id)
+    data = album_data(album_id)
     if data is None:
         raise HTTPException(status_code=404)
     if not access.account_sees(account, "music_who"):
         data["listeners"] = None
     row = data["album"]
     return templates.TemplateResponse(request, "library/album.html", _context(
-        request, account, d=data, genre_list=split_genres(row["genres"]),
+        request, account, d=data, genre_list=stats.split_genres(row["genres"]),
         cover=cards_music.cover(row["id"], row["cover_tag"]),
         artist_link=cards_music.artist_link(row["artist_id"]),
         # The library tile it belongs to (it may be gone from Jellyfin: then just its name).

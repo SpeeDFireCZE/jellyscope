@@ -257,13 +257,17 @@
                                               bus: breath, sends: {room: 0.45}});
             });
         }
-        function timpani(pitch, at, level) {
+        // A drum: a sine falling from one pitch (Hz) to another within `within` seconds; `shape` is its attack, hold and release.
+        function falling(from, to, within, at, peak, shape, sends) {
             var oscillator = ctx.createOscillator();
             var gain = ctx.createGain();
             oscillator.type = "sine";
-            oscillator.frequency.setValueAtTime(hz(pitch) * 1.06, at);
-            oscillator.frequency.exponentialRampToValueAtTime(hz(pitch), at + 0.08);
-            route(oscillator, [gain], at, envelope(gain, at, 0.8 * level, 0.004, 0.05, 1.1), mix, {room: 0.35});
+            oscillator.frequency.setValueAtTime(from, at);
+            oscillator.frequency.exponentialRampToValueAtTime(to, at + within);
+            route(oscillator, [gain], at, envelope(gain, at, peak, shape[0], shape[1], shape[2]), mix, sends);
+        }
+        function timpani(pitch, at, level) {
+            falling(hz(pitch) * 1.06, hz(pitch), 0.08, at, 0.8 * level, [0.004, 0.05, 1.1], {room: 0.35});
             burst(at, 0.25 * level, 0.09, "lowpass", 380, 0.8, {room: 0.2});
         }
         function guitar(pitch, at, length, level) {
@@ -354,14 +358,9 @@
             route(oscillator, [distortion(), filter, gain], at, total, breath, {});
             synth("sine", pitch, at, {peak: 0.3 * level, hold: length * 0.5, release: length * 0.5, cutoff: 2000, bus: breath});
         }
-        // A deep boom under a downbeat: a sine falling into its note and dying slowly.
+        // A deep boom under a downbeat, dying slowly.
         function boom(pitch, at, length, level) {
-            var oscillator = ctx.createOscillator();
-            var gain = ctx.createGain();
-            oscillator.type = "sine";
-            oscillator.frequency.setValueAtTime(hz(pitch + 12), at);
-            oscillator.frequency.exponentialRampToValueAtTime(hz(pitch), at + 0.06);
-            route(oscillator, [gain], at, envelope(gain, at, 0.45 * level, 0.004, length * 0.3, length * 0.7), mix, {});
+            falling(hz(pitch + 12), hz(pitch), 0.06, at, 0.45 * level, [0.004, length * 0.3, length * 0.7], {});
         }
         // A lead through the distortion: two saws pulling apart, gliding from the note before.
         function scream(pitch, at, length, level, from) {
@@ -391,12 +390,7 @@
         var DUCK_DOWN = 0.008;
         var DUCK_BACK = 0.45;
         function kick(at, level, still) {
-            var oscillator = ctx.createOscillator();
-            var gain = ctx.createGain();
-            oscillator.type = "sine";
-            oscillator.frequency.setValueAtTime(165, at);
-            oscillator.frequency.exponentialRampToValueAtTime(45, at + 0.16);
-            route(oscillator, [gain], at, envelope(gain, at, level, 0.003, 0.02, 0.36), mix, {});
+            falling(165, 45, 0.16, at, level, [0.003, 0.02, 0.36], {});
             burst(at, 0.25 * level, 0.012, "highpass", 3000, 0.7);
             if (!still) {
                 breath.gain.cancelScheduledValues(at);
@@ -434,12 +428,7 @@
             burst(at, peak, 2, "highpass", 4500, 0.5, {room: 0.35}, -0.2);
         }
         function tom(pitch, at, level, decay) {
-            var oscillator = ctx.createOscillator();
-            var gain = ctx.createGain();
-            oscillator.type = "sine";
-            oscillator.frequency.setValueAtTime(hz(pitch) * 1.6, at);
-            oscillator.frequency.exponentialRampToValueAtTime(hz(pitch), at + 0.12);
-            route(oscillator, [gain], at, envelope(gain, at, 0.7 * level, 0.003, 0.03, decay || 0.4), mix, {room: 0.45});
+            falling(hz(pitch) * 1.6, hz(pitch), 0.12, at, 0.7 * level, [0.003, 0.03, decay || 0.4], {room: 0.45});
         }
         // A big drum: a boom and the slap of the skin.
         function drum(pitch, at, level, decay) {

@@ -46,7 +46,7 @@ def check(condition: bool, label: str, detail: str = "") -> None:
 
 refuse_network()
 db.init_db()
-demodata.prepare(quiet=True)
+demodata.prepare()
 client = TestClient(web.app)
 
 
@@ -83,9 +83,11 @@ check(status == 200 and data.get("available") is True and len(data.get("requests
 
 print("--- /api/v1/seerr/stats ---")
 status, data = ask(everything, "/api/v1/seerr/stats?days=30")
-check(status == 200 and set(data) == {"days", "requests", "movies", "series", "waiting", "approved", "available", "declined",
+STATES = ("waiting", "approved", "available", "declined", "failed", "removed", "deleted")
+check(status == 200 and set(data) == {"days", "requests", "movies", "series", *STATES,
                                       "approval_median_seconds", "to_library_median_seconds", "watched_by_requester",
                                       "watched_by_others", "unwatched"}
+      and sum(data[state] for state in STATES) == data["requests"]
       and data["requests"] > 0 and data["approval_median_seconds"] > 0 and data["watched_by_requester"] > 0,
       "the statistics", f"({status} {data})")
 

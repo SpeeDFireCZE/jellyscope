@@ -3,17 +3,18 @@
 Part of the statistics package (see jellyscope/stats/__init__.py)."""
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
+from collections import Counter, defaultdict
+from datetime import timedelta
 from typing import Any
 
-from .. import db, formatting
+from .. import db
 from ..i18n import translate as _t
 from .viewers import top_users
 from .kinds import KIND_BOTH, KIND_OTHER, SERIES_TYPES, _kind_condition, watching_only, type_label
-from .periods import Period, _bounds, _local_day, _as_period, transcode_condition, previous_period
-from .growth import library_growth
+from .periods import Period, _bounds, _as_period, length_seconds, local_days, previous_period
+from .growth import library_increase
 from .network import bandwidth_summary
-from .titles import extra_copies, top_items
+from .titles import top_items, watched_totals
 
 
 # ---------------------------------------------------------------------------
@@ -21,28 +22,10 @@ from .titles import extra_copies, top_items
 # ---------------------------------------------------------------------------
 
 def overview(days: int) -> dict[str, Any]:
-    """The main numbers of the chosen period. Different titles: a movie's copy is one title (extra_copies)."""
-    row = db.query_one(
-        f"""
-        SELECT
-            COUNT(*)                                        AS plays,
-            COALESCE(SUM(watched_seconds), 0)               AS watched_seconds,
-            COUNT(DISTINCT user_id)                         AS users,
-            COUNT(DISTINCT item_id)                         AS item_count,
-            COALESCE(SUM(CASE WHEN {transcode_condition()}
-                              THEN watched_seconds ELSE 0 END), 0) AS transcoded_seconds
-        FROM playback
-        WHERE started_at >= ? AND started_at < ?
-          AND watched_seconds > 0
-          {watching_only()}
-        """,
-        (*_bounds(days),),
-    ) or {}
-
-    watched = row.get("watched_seconds") or 0
-    transcoded = row.get("transcoded_seconds") or 0
-    row["transcode_share"] = (transcoded / watched * 100) if watched else 0.0
-    row["item_count"] = (row.get("item_count") or 0) - extra_copies(_bounds(days), "p.watched_seconds > 0")
+    """The main numbers of the chosen period (watched_totals) and the share of the time that was transcoded."""
+    row = watched_totals(days)
+    watched = row["watched_seconds"]
+    row["transcode_share"] = (row["transcoded_seconds"] / watched * 100) if watched else 0.0
     return row
 
 
@@ -52,50 +35,12 @@ def previous_overview(days: int) -> dict[str, Any]:
     Without this function a stat "142 hours" would say nothing. Beside "+18 % against the previous period" it is
     information.
     """
-    return db.query_one(
-        f"""
-        SELECT
-            COUNT(*)                          AS plays,
-            COALESCE(SUM(watched_seconds), 0) AS watched_seconds,
-            COUNT(DISTINCT user_id)           AS users
-        FROM playback
-        WHERE started_at >= ? AND started_at < ?
-          AND watched_seconds > 0
-          {watching_only()}
-        """,
-        _bounds(previous_period(days)),
-    ) or {}
-
+    return overview(previous_period(days))
 
 
 # ---------------------------------------------------------------------------
 # Two periods side by side
 # ---------------------------------------------------------------------------
-
-def length_seconds(spec: Any) -> float:
-    """How long the period really is - in seconds.
-
-    It is measured from the bounds, not from the count of days. For whole days both come out the same, for a stretch
-    picked by dragging in a chart no more: a two-hour pick has `days == 1` and the daily average would come out twelve
-    times smaller than it is.
-
-    "The last N days" has an open end (END_OF_TIME): its length is the time that has really passed since its start -
-    today only partly (see previous_period) - so a daily average divides by the real length.
-    """
-    period = _as_period(spec)
-    if period.relative:
-        try:
-            start = datetime.strptime(period.since, db.TIME_FORMAT).replace(tzinfo=UTC)
-        except ValueError:
-            return max(1, period.days) * 86400.0
-        return max(1.0, (datetime.now(UTC) - start).total_seconds())
-    try:
-        start = datetime.strptime(period.since, db.TIME_FORMAT)
-        end = datetime.strptime(period.until, db.TIME_FORMAT)
-    except ValueError:
-        return max(1, period.days) * 86400.0
-    return max(1.0, (end - start).total_seconds())
-
 
 def _overlap(first: Period, second: Period) -> bool:
     """Do the periods share a piece of time?
@@ -120,6 +65,27 @@ def _row(label: str, fmt: str, value_a: Any, value_b: Any) -> dict[str, Any]:
             "relative": None if fmt == "percent" or not b else (a - b) / b * 100}
 
 
+def _hours(seconds: Any) -> float:
+    return float(seconds or 0) / 3600.0
+
+
+def _daily_row(first: Period, second: Period, hours_a: float, hours_b: float) -> dict[str, Any]:
+    """How much a day it is in both periods."""
+    return _row(_t("Daily average"), "hours", hours_a / max(1.0, length_seconds(first) / 86400.0),
+                hours_b / max(1.0, length_seconds(second) / 86400.0))
+
+
+def _method_rows(first: dict[str, Any], second: dict[str, Any]) -> list[dict[str, Any]]:
+    """How music and audiobooks were played (music_play_method, books_play_method) in both periods."""
+    def share(method: dict[str, Any]) -> float:
+        total = method["direct"] + method["transcoded"]
+        return method["transcoded"] / total * 100 if total else 0.0
+
+    return [_row(_t("Direct play"), "hours", _hours(first["direct"]), _hours(second["direct"])),
+            _row(_t("Transcode"), "hours", _hours(first["transcoded"]), _hours(second["transcoded"])),
+            _row(_t("Transcode share"), "percent", share(first), share(second))]
+
+
 # The delivery method's role -> the label in the table. It sums by ROLE, not by the exact name: imported history
 # carries values like "Transcode (v:h264 a:direct)" and with a match on the exact string they would fall through, so
 # the transcode from an import would be missing from the comparison.
@@ -130,11 +96,12 @@ DELIVERY_ROLES: tuple[tuple[str, str], ...] = (
 )
 
 
-def _language_rows(first: Any, second: Any) -> list[dict[str, Any]]:
-    """How much was watched in which language - in both periods.
+# A period's hours of something with the share of its time: {key: (label, hours, percent)}.
+Shares = dict[str, tuple[str, float, float]]
 
-    `langstats` only here, not at the top: stats is the lowest floor and is not to tie itself to anything high. It
-    would not make a cycle today, but the order of imports will never have to be solved because of it.
+
+def _share_rows(first: Shares, second: Shares) -> list[dict[str, Any]]:
+    """How much was watched in which language, or of which genre - in both periods, the most watched first.
 
     The rows are the UNION of both periods. A language that is only in one must show - "in December watching in
     Slovak started" is exactly the answer a person looks at the comparison for. With an intersection it would quietly
@@ -143,26 +110,41 @@ def _language_rows(first: Any, second: Any) -> list[dict[str, Any]]:
     Beside the hours goes the share too. With periods of different length the share is the only honest number: a
     year has more hours of anything watched than August, but the ratio of Czech and English does not change by it.
     """
+    rows = []
+    for key in {**first, **second}:
+        label, hours_a, share_a = first.get(key, ("", 0.0, 0.0))
+        other_label, hours_b, share_b = second.get(key, ("", 0.0, 0.0))
+        rows.append({**_row(label or other_label, "hours", hours_a, hours_b), "share_a": share_a, "share_b": share_b})
+    return sorted(rows, key=lambda row: (-max(row["a"], row["b"]), row["label"]))
+
+
+def _genre_shares(analysis: dict[str, Any], genres: list[dict[str, Any]]) -> Shares:
+    """The genres of a period's listening or reading (`analysis` of music or books) as Shares."""
+    total = sum(row["watched_seconds"] for row in analysis["rows"]) or 1
+    return {row["genre"]: (row["genre"], row["seconds"] / 3600, row["seconds"] / total * 100) for row in genres}
+
+
+def _language_shares(period: Period) -> Shares:
+    # `langstats` only here, not at the top: stats is the lowest floor and is not to tie itself to anything high. It
+    # would not make a cycle today, but the order of imports will never have to be solved because of it.
     from .. import langstats
 
-    colours = langstats.colour_map()
-    a = {r["code"]: r for r in langstats.watched_languages(first, colours)["rows"]}
-    b = {r["code"]: r for r in langstats.watched_languages(second, colours)["rows"]}
+    # No colours: the table has none, and working them out reads the whole history and library.
+    return {row["code"]: (str(row["label"] or row["code"]), float(row["hours"] or 0), float(row["percent"] or 0))
+            for row in langstats.watched_languages(period, {})["rows"]}
 
-    codes = sorted(set(a) | set(b),
-                   key=lambda k: -max(float((a.get(k) or {}).get("hours") or 0),
-                                      float((b.get(k) or {}).get("hours") or 0)))
 
-    rows = []
-    for code in codes:
-        first_row, second_row = a.get(code) or {}, b.get(code) or {}
-        row = _row(str(first_row.get("label") or second_row.get("label") or code),
-                   "hours",
-                   first_row.get("hours") or 0, second_row.get("hours") or 0)
-        row["share_a"] = float(first_row.get("percent") or 0)
-        row["share_b"] = float(second_row.get("percent") or 0)
-        rows.append(row)
-    return rows
+def _side_by_side(first: Period, second: Period, side_a: dict[str, Any], side_b: dict[str, Any],
+                  groups: list[dict[str, Any]], **more: Any) -> dict[str, Any]:
+    """The answer of a comparison - of watching, music and books, one template draws them (_compare.html). A side is the
+    charts of its column: the most watched titles (`top`) and the most active people (`users`)."""
+    seconds_a, seconds_b = length_seconds(first), length_seconds(second)
+    return {"a": {"period": first, "days": seconds_a / 86400.0, **side_a},
+            "b": {"period": second, "days": seconds_b / 86400.0, **side_b},
+            "groups": groups,
+            # A difference of lengths up to one percent is rounding, not a difference.
+            "same_length": abs(seconds_a - seconds_b) <= max(seconds_a, seconds_b) * 0.01,
+            "overlap": _overlap(first, second), **more}
 
 
 def comparison(first_spec: Any, second_spec: Any) -> dict[str, Any]:
@@ -179,16 +161,8 @@ def comparison(first_spec: Any, second_spec: Any) -> dict[str, Any]:
       nothing.
     """
     first_period, second_period = _as_period(first_spec), _as_period(second_spec)
-    seconds_a, seconds_b = length_seconds(first_period), length_seconds(second_period)
-
     overview_a, overview_b = overview(first_period), overview(second_period)
     network_a, network_b = bandwidth_summary(first_period), bandwidth_summary(second_period)
-
-    def hours_of(summary: dict[str, Any]) -> float:
-        return float(summary.get("watched_seconds") or 0) / 3600.0
-
-    def daily(summary: dict[str, Any], seconds: float) -> float:
-        return hours_of(summary) / max(1.0, seconds / 86400.0)
 
     def by_role(spec: Any) -> dict[str, float]:
         totals: dict[str, float] = {}
@@ -203,9 +177,8 @@ def comparison(first_spec: Any, second_spec: Any) -> dict[str, Any]:
         {
             "heading": _t("Watching"),
             "rows": [
-                _row(_t("Watched"), "hours", hours_of(overview_a), hours_of(overview_b)),
-                _row(_t("Daily average"), "hours",
-                     daily(overview_a, seconds_a), daily(overview_b, seconds_b)),
+                _row(_t("Watched"), "hours", overview_a["hours"], overview_b["hours"]),
+                _daily_row(first_period, second_period, overview_a["hours"], overview_b["hours"]),
                 _row(_t("Plays#starts"), "number",
                      overview_a.get("plays"), overview_b.get("plays")),
                 _row(_t("Viewers"), "number",
@@ -241,7 +214,7 @@ def comparison(first_spec: Any, second_spec: Any) -> dict[str, Any]:
     # The languages have a varying count of rows, so the group is added only when there is something to show - an empty
     # table with a heading claims nobody watched, which is other information than "we do not know the stream's
     # language".
-    languages = _language_rows(first_period, second_period)
+    languages = _share_rows(_language_shares(first_period), _language_shares(second_period))
     if languages:
         groups.append({"heading": _t("Which language was watched in"), "area": "languages",
                        "rows": languages, "with_share": True})
@@ -249,7 +222,7 @@ def comparison(first_spec: Any, second_spec: Any) -> dict[str, Any]:
     # The library stands on the daily snapshots, and those start only with the version that can write them. So they
     # are not there for older periods - and instead of a table of zeros it says why. "Nothing was added" and "we do
     # not know" are two different things.
-    growth_a, growth_b = library_growth(first_period, forecast=False), library_growth(second_period, forecast=False)
+    growth_a, growth_b = library_increase(first_period), library_increase(second_period)
     library_known = bool(growth_a.get("enough_data") and growth_b.get("enough_data"))
     library_backfilled = bool(growth_a.get("backfilled") or growth_b.get("backfilled"))
     if library_known:
@@ -265,26 +238,19 @@ def comparison(first_spec: Any, second_spec: Any) -> dict[str, Any]:
             ],
         })
 
-    return {
-        "a": {"period": first_period, "days": seconds_a / 86400.0,
-              "top": top_items(first_period, limit=5, kind=KIND_BOTH),
-              "users": top_users(first_period, limit=5)},
-        "b": {"period": second_period, "days": seconds_b / 86400.0,
-              "top": top_items(second_period, limit=5, kind=KIND_BOTH),
-              "users": top_users(second_period, limit=5)},
-        "groups": groups,
-        # A difference of lengths up to one percent is rounding, not a difference.
-        "same_length": abs(seconds_a - seconds_b) <= max(seconds_a, seconds_b) * 0.01,
-        "overlap": _overlap(first_period, second_period),
+    def side(period: Period) -> dict[str, Any]:
+        return {"top": top_items(period, limit=5, kind=KIND_BOTH), "users": top_users(period, limit=5)}
+
+    return _side_by_side(
+        first_period, second_period, side(first_period), side(second_period), groups,
         # Is there anything to compare at all? Two empty periods side by side are a table of zeros and it is better to
         # say why.
-        "has_data": bool((overview_a.get("plays") or 0) or (overview_b.get("plays") or 0)),
+        has_data=bool((overview_a.get("plays") or 0) or (overview_b.get("plays") or 0)),
         # When we know nothing about the library for some period, the page says so instead of the group quietly missing.
-        "library_known": library_known,
+        library_known=library_known,
         # And when a part stands on the backfill from the items' creation dates, it says that too: the backfill
         # describes the past with today's sizes.
-        "library_backfilled": library_backfilled,
-    }
+        library_backfilled=library_backfilled)
 
 
 def others_breakdown(days: int) -> list[dict[str, Any]]:
@@ -321,7 +287,7 @@ def others_breakdown(days: int) -> list[dict[str, Any]]:
 
     for merged_row in merged.values():
         merged_row["hours"] = round(merged_row["hours"], 2)
-    return sorted(merged.values(), key=lambda p: p["hours"], reverse=True)
+    return sorted(merged.values(), key=lambda p: (-p["hours"], p["label"]))
 
 
 def daily_activity_split(days: int) -> list[dict[str, Any]]:
@@ -354,57 +320,29 @@ def daily_activity_split(days: int) -> list[dict[str, Any]]:
     #
     # Without it such records got lost completely: the sum was computed as movies + series, so after an import into an
     # empty library the chart stayed empty, although the hours in the summary above it fit.
-    by_day: dict[str, dict[str, float]] = {}
+    kinds = ("movie", "series", "other")
+    by_day: dict[str, Counter] = defaultdict(Counter)
     for row in rows:
-        entry = by_day.setdefault(
-            str(row["day"]),
-            {"movie_hours": 0.0, "movie_plays": 0, "series_hours": 0.0,
-             "series_plays": 0, "other_hours": 0.0, "other_plays": 0},
-        )
-        prefix = ("movie" if row["item_type"] == "Movie"
-                  else "series" if row["item_type"] in SERIES_TYPES
-                  else "other")
-        entry[f"{prefix}_hours"] += float(row["hours"] or 0)
-        entry[f"{prefix}_plays"] += int(row["plays"] or 0)
+        kind = ("movie" if row["item_type"] == "Movie"
+                else "series" if row["item_type"] in SERIES_TYPES
+                else "other")
+        by_day[str(row["day"])][f"{kind}_hours"] += float(row["hours"] or 0)
+        by_day[str(row["day"])][f"{kind}_plays"] += int(row["plays"] or 0)
 
-    # We draw the whole calendar, so that the chart shows a day when nobody watched too.
-    #
-    # For "the last N days" the last day is today and the first the N-th back - i.e. N rows, not N+1. A custom period
-    # starts and ends where the person said.
-    window = _as_period(days)
-    # All data here are already converted to the app's zone (see 'localtime' in the query above) - so the calendar must
-    # be built from the same clock. The window's bounds are in UTC; if the day were taken from them directly, the chart
-    # would start a day earlier in summer, because midnight in Prague is 22:00 of the previous day in UTC.
-    today = datetime.now(formatting.zone()).date()
-    if window.relative:
-        first_day, last_day = today - timedelta(days=window.days - 1), today
-    else:
-        first_day = _local_day(window.since_local, window.since)
-        last_day = min(today, _local_day(window.until_local, window.until, end=True))
+    # We draw the whole calendar, so that the chart shows a day when nobody watched too - by the app's clock, as the days
+    # of the rows ('localtime' in the query above).
+    first_day, last_day = local_days(days)
     calendar = [first_day + timedelta(days=offset)
                 for offset in range(max(1, (last_day - first_day).days + 1))]
 
     result = []
     for day in calendar:
-        entry = by_day.get(day.isoformat(), {})
-        movie_hours = round(float(entry.get("movie_hours") or 0.0), 2)
-        series_hours = round(float(entry.get("series_hours") or 0.0), 2)
-        other_hours = round(float(entry.get("other_hours") or 0.0), 2)
-        movie_plays = int(entry.get("movie_plays") or 0)
-        series_plays = int(entry.get("series_plays") or 0)
-        other_plays = int(entry.get("other_plays") or 0)
-        result.append({
-            "day": day.isoformat(),
-            "movie_hours": movie_hours,
-            "series_hours": series_hours,
-            "other_hours": other_hours,
-            "movie_plays": movie_plays,
-            "series_plays": series_plays,
-            "other_plays": other_plays,
-            # The sum of all three, so that "Total" in the table matches reality even when we do not know the type.
-            "hours": round(movie_hours + series_hours + other_hours, 2),
-            "plays": movie_plays + series_plays + other_plays,
-        })
+        counted = by_day[day.isoformat()]
+        hours = {f"{kind}_hours": round(float(counted[f"{kind}_hours"]), 2) for kind in kinds}
+        plays = {f"{kind}_plays": counted[f"{kind}_plays"] for kind in kinds}
+        # The sum of all three, so that "Total" in the table matches reality even when we do not know the type.
+        result.append({"day": day.isoformat(), **hours, **plays,
+                       "hours": round(sum(hours.values()), 2), "plays": sum(plays.values())})
     return result
 
 
@@ -419,7 +357,7 @@ def play_method_breakdown(days: int) -> list[dict[str, Any]]:
           AND watched_seconds > 0
           {watching_only()}
         GROUP BY method
-        ORDER BY hours DESC
+        ORDER BY hours DESC, method
         """,
         (*_bounds(days),),
     )

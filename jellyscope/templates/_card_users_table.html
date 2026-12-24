@@ -1,8 +1,4 @@
-{# A card of the Users page (users.html).
-
-   Included by that page and by dashboards (cards.py, key `users_table`) - one
-   template, so the two places do not drift apart. In a dashboard there is also
-   `in_dashboard` (True).
+{# A card of the Users page (users.html; cards.py, key `users_table`).
    Expects `rows (stats.user_table)`. #}
 {% from "_macros.html" import link with context %}
 <div class="card">

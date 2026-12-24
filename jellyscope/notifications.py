@@ -11,11 +11,12 @@ Playback Reporting, but the track's language and the bitrate are not in it.
 container falls, nobody is there to send a message. "Is the application
 running at all" belongs in Uptime Kuma or a similar watcher, not here.
 
-So only three things where a message really says something:
+So only the things where a message really says something:
 
-* `sberac` (the collector) - runs, but does not collect,
-* `misto` (space) - the disk is running out,
-* `souhrn` (summary) - a weekly overview; the only one that is no failure.
+* `collector` - runs, but does not collect,
+* `space` - a disk is running out, each disk by itself,
+* `backup` - the last backup failed,
+* `summary` - a weekly overview; the only one that is no failure.
 
 On purpose there is NO "a new version is out" here. It is in the interface,
 a task watches it, and as a message it is exactly the kind of noise for which
@@ -28,11 +29,13 @@ would be turned off the very first day.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
+from collections.abc import Mapping
 from datetime import datetime, timedelta, UTC
 from typing import Any
 
-from . import db, i18n
+from . import db, formatting, i18n
 from .i18n import translate as _t
 
 
@@ -59,17 +62,14 @@ NAMES: dict[str, str] = {"smtp": "E-mail", "discord": "Discord",
                          "telegram": "Telegram"}
 
 # The events that can be notified about. Each can be turned off apart.
-EVENTS: tuple[str, ...] = ("collector", "space", "summary")
+EVENTS: tuple[str, ...] = ("collector", "space", "backup", "summary")
 
 # How many minutes without a successful query already mean "does not collect".
 # The collector asks by seconds, so half an hour is certainty, not impatience -
 # short network outages would otherwise send a message every time.
 DEFAULT_QUIET_MINUTES = 30
 
-# Below how many days until the disk is full to speak up.
 DEFAULT_SPACE_DAYS = 14
-
-TIME_FORMAT = "%Y-%m-%d %H:%M:%S"
 
 
 # ---------------------------------------------------------------------------
@@ -91,7 +91,7 @@ class Message:
                  variables: tuple[tuple[str, str, str], ...] = ()) -> None:
         self.key = key                # e.g. "collector_down"
         self.name = name              # the label in Settings
-        self.subject = subject        # the default subject (Czech, it is translated)
+        self.subject = subject        # the default subject (translated when it is sent)
         self.text = text              # the default text
         self.variables = variables    # (name, what it fills in, an example) - see below
 
@@ -112,11 +112,17 @@ COLLECTOR_VARIABLES: tuple[tuple[str, str, str], ...] = (
 SPACE_VARIABLES: tuple[tuple[str, str, str], ...] = (
     ("detail", "The whole sentence saying in how many days space runs out and on which disk.",
      "at the current pace disk “Films” runs out of space in 12 days"),
-    ("disk", "The disk that runs out of space first (its name from the Disks card).", "Movies"),
+    ("disk", "The disk the message is about (its name from the Disks card).", "Movies"),
     ("days", "In how many days space runs out (– when the disk is not filling).", "12"),
     ("free", "How much is free on that disk now.", "480 GB"),
     ("per_day", "How much the disk fills up per day.", "5.0 GB"),
     ("threshold", "The threshold from the settings: report when space runs out sooner than in this many days.", "14"),
+)
+BACKUP_VARIABLES: tuple[tuple[str, str, str], ...] = (
+    ("detail", "The whole text: why the backup failed and when the last good one was made.",
+     "No space left on device. The last good backup is from 23.12.2026 03:30."),
+    ("error", "Why the backup failed.", "No space left on device"),
+    ("last", "When the last good backup was made (– when there is none).", "23.12.2026 03:30"),
 )
 
 
@@ -136,6 +142,13 @@ MESSAGES: tuple[Message, ...] = (
             "Jellyscope: enough space again",
             "The disk-full forecast is back above the threshold you set.",
             tuple(p for p in SPACE_VARIABLES if p[0] in ("disk", "days", "free"))),
+    Message("backup_failed", "Backup failed",
+            "Jellyscope: the backup failed",
+            "The database was not backed up: {detail}",
+            BACKUP_VARIABLES),
+    Message("backup_ok", "Backups working again",
+            "Jellyscope: backups work again",
+            "The database was backed up again."),
     Message("summary", "Weekly summary",
             "Jellyscope: weekly summary",
             ""),
@@ -270,10 +283,11 @@ def _raise_for_status(response: Any) -> None:
     httpx writes the address in as it normalised it (the host in lower case, without `:443`, an invisible
     character copied along percent-encoded), so masking by the stored value (`without_secrets`) missed it - and
     with Discord the address is the secret, with Telegram the token is in it. The status is enough to tell why.
+    A redirect is a failure too: it is not followed, so the message went nowhere and used to count as sent.
     """
     import httpx
 
-    if response.is_error:
+    if not response.is_success:
         raise httpx.HTTPStatusError(f"{response.status_code} {response.reason_phrase}",
                                     request=response.request, response=response)
 
@@ -332,6 +346,7 @@ def _send_smtp_blocking(subject: str, text: str) -> None:
     import smtplib
     import ssl
     from email.message import EmailMessage
+    from email.utils import formatdate, make_msgid, parseaddr
 
     host = db.get_setting(setting_key("smtp", "host"), "").strip()
     port = db.get_int_setting(setting_key("smtp", "port"), 1, 65535, 587)
@@ -345,6 +360,10 @@ def _send_smtp_blocking(subject: str, text: str) -> None:
     email["Subject"] = subject
     email["From"] = sender or recipient
     email["To"] = recipient
+    # Neither smtplib nor the message adds these two, and not every server does: without them a mail is refused or
+    # taken for spam, and a reader shows no date. The id takes the sender's domain, not this machine's name.
+    email["Date"] = formatdate(localtime=True)
+    email["Message-ID"] = make_msgid(domain=parseaddr(email["From"])[1].rpartition("@")[2] or "jellyscope")
     email.set_content(text)
 
     try:
@@ -435,10 +454,9 @@ async def send(subject: str, text: str,
                             "error": without_secrets(i18n.error_text(error, i18n.server_language()))})
 
     if results:
-        db.set_setting("notify_last_send", db.utcnow())
-        db.set_setting("notify_last_error",
-                       "; ".join(f"{v['channel']}: {v['error']}"
-                                 for v in results if not v["ok"]))
+        await asyncio.to_thread(db.set_settings, {
+            "notify_last_send": db.utcnow(),
+            "notify_last_error": "; ".join(f"{v['channel']}: {v['error']}" for v in results if not v["ok"])})
     return results
 
 
@@ -454,13 +472,13 @@ ERROR_SINCE_KEY = "notify_collector_error_since"
 
 def _time(text: str) -> datetime | None:
     try:
-        return datetime.strptime(text.strip(), TIME_FORMAT) if text.strip() else None
+        return datetime.strptime(text.strip(), db.TIME_FORMAT)
     except ValueError:
         return None
 
 
 def collector_state() -> dict[str, Any]:
-    """Does the collector not collect? {"bad", "reason", "values": {minutes, threshold, error}}.
+    """Does the collector not collect? {"bad", "reason", "values": {minutes, threshold, error}}; bad None = not known yet.
 
     It is a failure when the collector brought nothing for longer than the set
     quiet - **even when it reports an error**. An error by itself is no
@@ -469,6 +487,11 @@ def collector_state() -> dict[str, Any]:
     applied only to a collector silent without an error. The quiet is measured
     from the last successful query; when there was none, from the moment the
     error first appeared.
+
+    After a start the silence before it says nothing about Jellyfin: the server was off, or the app was being
+    updated. Until this process has tried for the whole set quiet without an answer, it is not known whether
+    anything is wrong (None: neither an alarm nor "collecting again") - a server switched off for the night used to
+    send both every morning, whenever Jellyfin started slower than Jellyscope.
     """
     from . import collector
 
@@ -485,7 +508,7 @@ def collector_state() -> dict[str, Any]:
         error_since = _time(db.get_setting(ERROR_SINCE_KEY, ""))
         if error_since is None:
             error_since = now
-            db.set_setting(ERROR_SINCE_KEY, now.strftime(TIME_FORMAT))
+            db.set_setting(ERROR_SINCE_KEY, now.strftime(db.TIME_FORMAT))
     else:
         error_since = None
         if db.get_setting(ERROR_SINCE_KEY, ""):
@@ -497,61 +520,96 @@ def collector_state() -> dict[str, Any]:
         return all_fine
     minutes = int((now - since).total_seconds() / 60)
     values = {"minutes": str(minutes), "threshold": str(quiet), "error": error or "–"}
+    began = collector.started_at
+    if began is not None and since < began and now - began < timedelta(minutes=quiet):
+        return {"bad": None, "reason": "", "values": values}
     if minutes < quiet:
         return {"bad": False, "reason": "", "values": values}
     reason = error or _ts("the last successful request to Jellyfin was {minutes} minutes ago").format(minutes=minutes)
     return {"bad": True, "reason": reason, "values": values}
 
 
-def _collector_stalled() -> tuple[bool, str]:
-    """Does the collector run, but has brought nothing for long? Returns (failing, reason). See collector_state()."""
-    state = collector_state()
-    return state["bad"], state["reason"]
+def space_state() -> list[dict[str, Any]]:
+    """What the space watch knows of every disk, the soonest full first: {key, disk, days, free_bytes, per_day}. `days`
+    None = it does not fill, or its free space is unknown.
 
-
-def space_state() -> dict[str, Any]:
-    """What the space watch knows: the forecast of the library's growth and the values of the message's variables.
-
-    Returns {"growth": stats.space_forecast(90), "threshold": days from the settings,
-    "values": {disk, days, free, per_day, threshold}} - the values already as
-    text, as they are filled into an own wording (see SPACE_VARIABLES). The pace
-    is the one the forecast comes from: for a disk Jellyfin reports space about,
-    the loss of free space, otherwise the library's growth.
+    The pace is the one the forecast comes from: for a disk Jellyfin reports space about, the loss of free space,
+    otherwise the growth of its files. Without the disks' snapshots (an old Jellyfin) the whole library is one disk.
     """
-    from . import formatting, stats
+    from . import stats
 
-    growth = stats.space_forecast(90)
-    first_out = growth.get("first_out") or {}
-    threshold = db.get_int_setting("notify_space_days", 1, 365, DEFAULT_SPACE_DAYS)
-    days_left, free = growth.get("days_left"), growth.get("free_space")
-    per_day = first_out["daily"] if first_out.get("days_left") is not None else growth.get("daily")
-    return {"growth": growth, "threshold": threshold, "values": {
-        "disk": str(growth.get("disk_name") or first_out.get("name") or ""),
-        "days": str(int(days_left)) if days_left is not None else "–",
-        "free": formatting.bytes_human(free) if free is not None else "–",
-        "per_day": formatting.bytes_human(per_day) if per_day and per_day > 0 else "–",
-        "threshold": str(threshold),
-    }}
+    with stats.disk_growth_memo():
+        disks = stats.disk_forecasts(90)
+        if disks is None:
+            growth = stats.library_growth(90)
+            disks = [{"key": "library", "name": "", "free": growth.get("free_space"), "daily": growth.get("daily"),
+                      "days_left": growth.get("days_left")}]
+    return [{"key": str(disk["key"]), "disk": str(disk["name"] or ""),
+             "days": None if disk["days_left"] is None else int(disk["days_left"]),
+             "free_bytes": disk["free"], "per_day": disk["daily"]} for disk in disks]
 
 
-def space_running_out(state: dict[str, Any] | None = None) -> tuple[bool, str]:
-    """Is the disk getting full? Only where the application sees the files."""
-    state = state or space_state()
-    growth = state["growth"]
-    remaining = growth.get("days_left")
-    if remaining is None:
-        # We do not know the free space, or the library does not grow - in both
-        # cases there is nothing to forecast.
-        return False, ""
+def _space_days() -> int:
+    """The limit from the settings: speak up below so many days until a disk is full."""
+    return db.get_int_setting("notify_space_days", 1, 365, DEFAULT_SPACE_DAYS)
 
-    threshold = state["threshold"]
-    if int(remaining) > threshold:
-        return False, ""
-    if growth.get("disk_name"):
-        # More disks: say which one is running out of space - otherwise it would be searched for.
-        return True, _ts("at the current rate the disk “{disk}” will run out of space in {days} days").format(
-            disk=growth["disk_name"], days=int(remaining))
-    return True, _ts("at the current rate the space runs out in {days} days").format(days=int(remaining))
+
+# A disk that was told about counts as running out until its forecast is this many times the limit: near the limit the
+# forecast goes to and fro from day to day, and every crossing used to be a message.
+SPACE_MARGIN = 1.5
+
+
+def disks_running_out(told: Mapping[str, Any] | None = None, disks: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
+    """Every disk of `disks` (space_state() when not given) whose space runs out within the limit from the settings.
+
+    `told` = the disks told about already: {key: the free space they had then}. Such a disk stays here until its
+    forecast is well past the limit (SPACE_MARGIN). Without a forecast it does not fill any more - because there is
+    room again, or because it is full to the brim: only more free space than then is room.
+    """
+    told = told or {}
+    limit = _space_days()
+    found = []
+    for disk in space_state() if disks is None else disks:
+        known = disk["key"] in told
+        if disk["days"] is None:
+            low = known and (disk["free_bytes"] or 0) <= (told[disk["key"]] or 0)
+        else:
+            low = disk["days"] <= (limit * SPACE_MARGIN if known else limit)
+        if low:
+            found.append(disk)
+    return found
+
+
+def _space_values(disk: dict[str, Any]) -> dict[str, str]:
+    """The message's variables (SPACE_VARIABLES) of one disk of space_state(), already as text."""
+    days, free, per_day = disk["days"], disk["free_bytes"], disk["per_day"]
+    detail = ""
+    if days is not None:
+        # The disk by its name - otherwise it would be searched for.
+        detail = _ts("at the current rate the disk “{disk}” will run out of space in {days} days" if disk["disk"] else
+                     "at the current rate the space runs out in {days} days").format(disk=disk["disk"], days=days)
+    return {"detail": detail, "disk": disk["disk"], "days": "–" if days is None else str(days),
+            "free": "–" if free is None else formatting.bytes_human(free),
+            "per_day": formatting.bytes_human(per_day) if per_day and per_day > 0 else "–",
+            "threshold": str(_space_days())}
+
+
+def backup_state() -> dict[str, Any]:
+    """How the last backup ended, as collector_state() tells of the collector; bad None = none has ended yet.
+
+    The runs of the backup task (at its hour or by its button). A copy made before deleting, restoring or converting is
+    recorded under a kind of its own, and the page that asked for it says how it went.
+    """
+    language = i18n.server_language()
+    ended = db.query_one("SELECT status, message, message_values FROM scan_log"
+                         " WHERE kind = 'backup' AND status IN ('done', 'error') ORDER BY id DESC LIMIT 1")
+    good = db.query_value("SELECT finished_at FROM scan_log WHERE kind = 'backup' AND status = 'done' ORDER BY id DESC LIMIT 1")
+    when = formatting.datetime_human(good, language) if good else "–"
+    failed = bool(ended) and ended["status"] == "error"
+    error = i18n.stored_text(ended["message"], ended["message_values"], language).strip() if failed else ""
+    known = _ts("The last good backup is from {last}.").format(last=when) if good else _ts("There is no good backup yet.")
+    return {"bad": failed if ended else None, "reason": f"{error or '–'}{'' if error.endswith('.') else '.'} {known}",
+            "values": {"error": error or "–", "last": when}}
 
 
 def summary_values() -> dict[str, Any]:
@@ -573,8 +631,6 @@ def summary_values() -> dict[str, Any]:
 
 def _weekly_summary() -> str:
     """The text of the weekly overview."""
-    from . import formatting
-
     values = summary_values()
     lines = [
         f"{_ts('Watched')}: {formatting.hours_human(values['watched_hours'])}",
@@ -597,43 +653,75 @@ def _delivered(results: list[dict[str, Any]]) -> bool:
     return any(result.get("ok") for result in results)
 
 
-async def _report_change(event: str, failing: bool, reason: str, **values: Any) -> str:
-    """Sends a message only when the state CHANGED. Returns "" (no change), "sent" or "failed".
+def _told_disks(disks: list[dict[str, Any]]) -> dict[str, Any]:
+    """The disks a message was sent about and none about their room since: {key: the free space they had then}.
+
+    Up to 1.10.2 one word stood for all the disks: "bad" told of the one that fills first.
+    """
+    if db.get_setting(_state_key("space"), "") == "bad":
+        return {disk["key"]: disk["free_bytes"] for disk in disks[:1] if disk["days"] is not None}
+    return db.get_json(_state_key("space"), {})
+
+
+async def _report_space() -> list[str]:
+    """A message for every disk that began to run out and for every one that has room again: "sent" or "failed" each.
+
+    One state for all the disks said nothing of a second one while the first was low - and a disk full for good kept
+    every other silent. As in _report_change, what was told is stored only once a channel took the message.
+    """
+    def look() -> tuple[list[dict[str, Any]], dict[str, Any], set[str]]:
+        disks = space_state()
+        told = _told_disks(disks)
+        return disks, told, {disk["key"] for disk in disks_running_out(told, disks)}
+
+    disks, told, low = await asyncio.to_thread(look)
+    outcomes = []
+    for disk in disks:
+        key = disk["key"]
+        if (key in low) == (key in told):
+            continue
+        subject, text = message_text("space_low" if key in low else "space_ok", **_space_values(disk))
+        if not _delivered(await send(subject, text)):
+            outcomes.append("failed")
+            continue
+        if key in low:
+            told[key] = disk["free_bytes"]
+        else:
+            del told[key]
+        await asyncio.to_thread(db.set_setting, _state_key("space"), json.dumps(told))
+        outcomes.append("sent")
+    return outcomes
+
+
+async def _report_change(event: str, state: dict[str, Any], failure: str, recovery: str) -> str:
+    """Sends a message about what fails and gets fixed as one thing - the collector, the backup (`state` = collector_state(),
+    backup_state()) - only when it CHANGED. Returns "" (no change, or not known yet), "sent" or "failed".
 
     The new state is stored only once a channel took the message: the outage that stops the
     collector often stops the sending too, and the alarm would be lost for good. Until then the
     next run tries again.
 
-    Without that the same sentence would come on every run of the task, a
-    person would turn the notifications off and it would be of no use.
-
-    That it got fixed is the same information as that it broke - without it a
-    person does not know whether they are to go and deal with something. But it
-    is ANOTHER message with its own subject and text (see MESSAGES), not
-    "zase to běží" with the failure's name under it - that read as another alarm.
+    That it got fixed is told too - without it a person does not know whether they are to go and
+    deal with something - by a message of its own (see MESSAGES).
     """
-    previous = db.get_setting(_state_key(event), "ok")
-    current = "bad" if failing else "ok"
-    if previous == current:
+    current = "bad" if state["bad"] else "ok"
+    if state["bad"] is None or (db.get_setting(_state_key(event), "") or "ok") == current:
         return ""
-
-    # `values` are the message's further variables (disk, days, minutes...), see *_VARIABLES.
-    subject, text = message_text(CHANGE_MESSAGES[event][failing],
-                                 detail=reason, **values)
+    subject, text = message_text(failure if state["bad"] else recovery, detail=state["reason"], **state["values"])
     if not _delivered(await send(subject, text)):
         return "failed"
-    db.set_setting(_state_key(event), current)
+    await asyncio.to_thread(db.set_setting, _state_key(event), current)
     return "sent"
 
 
-# The message a change of an event's state sends: {event: {failing: message}}.
-CHANGE_MESSAGES = {"collector": {True: "collector_down", False: "collector_back"},
-                   "space": {True: "space_low", False: "space_ok"}}
+# How late the summary may still go: the task runs every few minutes, so one planned for 23:55 is looked for only after
+# midnight, and a server that was off at the set hour sends it when it is on again.
+SUMMARY_LATE = timedelta(days=1)
 
 
 def summary_due(now: datetime, sent_key: str = "notify_summary_sent") -> bool:
-    """Is it the right day and hour - and was it not sent yet this week? `sent_key` remembers the day it went: the
-    notifications' own, the webhooks theirs (webhooks/watch.py)."""
+    """Did the set day and hour come (at most SUMMARY_LATE ago) - and was it not sent since? `sent_key` remembers the day
+    it went: the notifications' own, the webhooks theirs (webhooks/watch.py)."""
     weekday = db.get_int_setting("notify_summary_day", 0, 6, 0)     # 0 = Monday
     time_text = db.get_setting("notify_summary_time", "09:00").strip() or "09:00"
     try:
@@ -641,56 +729,46 @@ def summary_due(now: datetime, sent_key: str = "notify_summary_sent") -> bool:
     except ValueError:
         hour, minute = 9, 0
 
-    if now.weekday() != weekday:
-        return False
-    if (now.hour, now.minute) < (hour, minute):
-        return False
-
+    planned = now.replace(hour=hour, minute=minute, second=0, microsecond=0) - timedelta(days=(now.weekday() - weekday) % 7)
+    if planned > now:
+        planned -= timedelta(days=7)
     # Once a week, not on every run of the task for the rest of the day.
-    last = db.get_setting(sent_key, "").strip()
-    return last != now.date().isoformat()
+    return now - planned < SUMMARY_LATE and db.get_setting(sent_key, "").strip() < planned.date().isoformat()
 
 
-async def check(now: datetime | None = None) -> dict[str, Any]:
-    """Goes through the watched things and sends what is needed. Run by the task."""
+async def check(now: datetime | None = None) -> tuple[str, Any, dict[str, int]]:
+    """Goes through the watched things and sends what is needed. Run by the task: returns its scanner.Outcome."""
     if not enabled_channels():
-        return {"status": "ok", "message": _ts("No channel is set up."), "task_log": "No channel is set up."}
+        return "ok", "No channel is set up.", {}
 
     now = now or datetime.now()
     outcomes: dict[str, list[str]] = {"sent": [], "failed": []}
 
-    if event_enabled("collector"):
-        collector_now = collector_state()
-        outcome = await _report_change("collector", collector_now["bad"], collector_now["reason"],
-                                       **collector_now["values"])
+    for event, look, failure, recovery in (("collector", collector_state, "collector_down", "collector_back"),
+                                           ("backup", backup_state, "backup_failed", "backup_ok")):
+        outcome = await _report_change(event, await asyncio.to_thread(look), failure, recovery) if event_enabled(event) else ""
         if outcome:
-            outcomes[outcome].append("collector")
+            outcomes[outcome].append(event)
 
     if event_enabled("space"):
-        space_now = space_state()
-        failing, reason = space_running_out(space_now)
-        outcome = await _report_change("space", failing, reason, **space_now["values"])
-        if outcome:
+        for outcome in dict.fromkeys(await _report_space()):
             outcomes[outcome].append("space")
 
     if event_enabled("summary") and summary_due(now):
         subject, _text = message_text("summary")
         # Marked as sent only once a channel took it - otherwise a later run that day tries again.
-        if _delivered(await send(subject, _weekly_summary())):
-            db.set_setting("notify_summary_sent", now.date().isoformat())
+        if _delivered(await send(subject, await asyncio.to_thread(_weekly_summary))):
+            await asyncio.to_thread(db.set_setting, "notify_summary_sent", now.date().isoformat())
             outcomes["sent"].append("summary")
         else:
             outcomes["failed"].append("summary")
 
     sent, failed = outcomes["sent"], outcomes["failed"]
     if not sent and not failed:
-        return {"status": "ok", "message": _ts("Nothing new to report."), "task_log": "Nothing new to report."}
-    # `task_log` is the same as a key and its values: the task log is read in the reader's language.
-    task_log = i18n.join_messages(
+        return "ok", "Nothing new to report.", {}
+    return "error" if failed else "ok", i18n.join_messages(
         ([i18n.Message("Sent: {what}", what=", ".join(sent))] if sent else [])
-        + ([i18n.Message("Sending failed: {what}", what=", ".join(failed))] if failed else []), ". ")
-    return {"status": "error" if failed else "ok", "message": task_log.translated(i18n.server_language()),
-            "task_log": task_log}
+        + ([i18n.Message("Sending failed: {what}", what=", ".join(failed))] if failed else []), ". "), {}
 
 
 async def send_test(channel: str) -> dict[str, Any]:
@@ -718,8 +796,7 @@ def state() -> dict[str, Any]:
         "last_error": db.get_setting("notify_last_error", ""),
         "quiet_minutes": db.get_int_setting("notify_quiet_minutes", 5, 1440,
                                           DEFAULT_QUIET_MINUTES),
-        "space_days": db.get_int_setting("notify_space_days", 1, 365,
-                                        DEFAULT_SPACE_DAYS),
+        "space_days": _space_days(),
         "summary_day": db.get_int_setting("notify_summary_day", 0, 6, 0),
         "summary_time": db.get_setting("notify_summary_time", "09:00") or "09:00",
         "messages": texts_for_settings(),

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 from .. import db, i18n
@@ -24,8 +25,8 @@ def is_scan_running() -> bool:
 def task_lock() -> asyncio.Lock:
     """The lock under which tasks run that must not meet.
 
-    The sync, the analysis of files - and downloading the detailed map (detailed_map.start_task), which
-    would otherwise compete with the sync for the database and for memory.
+    The sync, the analysis of files - and the downloads for the map (run_alone), which would otherwise compete
+    with the sync for the database and for memory.
     """
     return _scan_lock
 
@@ -68,6 +69,14 @@ def stop_requested() -> bool:
     because of one variable. This way the same holds and it is visible in one place.
     """
     return _stop_requested and is_scan_running()
+
+
+def stopped_late() -> bool:
+    """Did the stop come in the last steps of the task that has just ended, past its last look at the flag? What
+    should follow it (the analysis of files after a sync) does not start then."""
+    return _stop_requested
+
+
 # ---------------------------------------------------------------------------
 # Progress of a running task
 # ---------------------------------------------------------------------------
@@ -234,6 +243,51 @@ def finish_task_log(
         webhook_sources.task_failed(scan_id, i18n.stored_text(template, values, "en"))
 
 
+# What a task's work leaves in its record: (state, message, counts). A message is a key, a key with its values
+# (i18n.Message), or the error it ended with.
+Outcome = tuple[str, Any, dict[str, int]]
+
+
+async def run_recorded(kind: str, work: Callable[[], Awaitable[Outcome]]) -> dict[str, Any]:
+    """The work under its record in the task log: by it the scheduler tells when the next run is due and Settings →
+    Tasks shows when the last one was and how it ended.
+
+    An error nobody counted on (a locked database...) ends the record as failed too: it must not stay "running". The
+    record is written in a thread: on the web's event loop a locked database would stop every page.
+    """
+    scan_id = await asyncio.to_thread(start_task_log, kind)
+    try:
+        state, message, counts = await work()
+    except Exception as error:   # noqa: BLE001 - see above
+        log.exception("task %s failed", kind)
+        state, message, counts = "error", error, {}
+    await asyncio.to_thread(finish_task_log, scan_id, state, message=message, **counts)
+    if isinstance(message, BaseException):
+        return {"status": state, "message": i18n.error_text(message)}
+    return {"status": state, "message": message.translated() if isinstance(message, i18n.Message) else message}
+
+
+async def run_alone(kind: str, work: Callable[[], Awaitable[Outcome]]) -> None:
+    """Work a button starts that no task may meet: under the tasks' lock - the page waits for it by that
+    (`?wait=task`) and shows why it failed (failure_since)."""
+    async with _scan_lock:
+        # A stop request from the previous task does not belong here - as with the others.
+        _clear_stop()
+        await run_recorded(kind, work)
+
+
+def failure_since(kind: str, last_success: str) -> dict[str, Any] | None:
+    """The last run of the kind when it failed after `last_success` (a time, "" = none succeeded).
+
+    A task in the background says nothing to the page that started it: without this the administrator would see the
+    button again after a failure and not know why.
+    """
+    last = last_scan(kind)
+    if not last or last["status"] != "error" or str(last["finished_at"] or "") <= last_success:
+        return None
+    return {"at": last["finished_at"], "reason": i18n.stored_text(last["message"], last.get("message_values"))}
+
+
 # How many records of one kind of task we keep.
 #
 # The recent sync runs every fifteen minutes, so over ninety rows a day were added to the table - and nothing
@@ -261,6 +315,10 @@ def _thin_records(conn: Any, kind: str) -> None:
                  (kind, row["id"]))
 
 
+# The message of a run a restart ended: not a failure of the task (webhooks/sources.task_failed).
+INTERRUPTED = "Interrupted by a restart of the application."
+
+
 def close_interrupted_task_logs() -> int:
     """At the start: runs the previous start left "running" (a restart, a crash) end as failed. Returns how many.
 
@@ -270,7 +328,16 @@ def close_interrupted_task_logs() -> int:
     with db.connect() as conn:
         return conn.execute(
             "UPDATE scan_log SET status = 'error', finished_at = ?, message = ?, message_values = NULL"
-            " WHERE status = 'running'", (db.utcnow(), "Interrupted by a restart of the application.")).rowcount
+            " WHERE status = 'running'", (db.utcnow(), INTERRUPTED)).rowcount
+
+
+def finish_restored_backup() -> None:
+    """Right after a restore: the run that made the backup is still going on in it, its record is written before the
+    database is copied. The backup is here, so it ended well - the start would close it as one a restart cut short and
+    the notification would say that the backup just restored had failed."""
+    with db.connect() as conn:
+        conn.execute("UPDATE scan_log SET status = 'done', finished_at = started_at"
+                     " WHERE status = 'running' AND kind LIKE 'backup%'")
 
 
 def last_scan(kind: str) -> dict[str, Any] | None:

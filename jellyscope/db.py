@@ -17,7 +17,9 @@ itself (or rolls them back on an error).
 
 from __future__ import annotations
 
+import asyncio
 import importlib
+import json
 import logging
 import os
 import re
@@ -25,6 +27,7 @@ import sqlite3
 import sys
 import threading
 import time
+import unicodedata
 import weakref
 from contextlib import ExitStack, contextmanager
 from datetime import datetime, UTC
@@ -92,11 +95,6 @@ DEFAULT_SETTINGS: dict[str, str] = {
     # Deleting data never starts on its own - see purge.py.
     "task_purge_enabled": "0",
     "history_retention_days": "365",
-    # The backup is a night task too - the same reason as for the sync.
-    # A little after it, so they do not get into each other's lock.
-    # Checking for a new version is switched OFF by default: it is an
-    # outgoing connection, and that is for whoever runs the server to decide.
-    # See updates.py.
     # How many items a card lists right away before hiding the rest in a window.
     # A higher number = more to see without clicking, but the card grows and
     # pushes everything below it down. See web._context() and the templates
@@ -153,6 +151,8 @@ DEFAULT_SETTINGS: dict[str, str] = {
     "task_logrotate_time": "00:05",
     "logrotate_days": "7",
     "logrotate_count": "4",
+    # The backup is a night task too - the same reason as for the sync.
+    # A little after it, so they do not get into each other's lock.
     "task_backup_time": "04:30",
     "task_purge_time": "04:45",
     "backup_path": "",
@@ -233,8 +233,7 @@ def current_dialect() -> str:
     return dialect.POSTGRES if database_config().is_postgres else dialect.SQLITE
 
 
-# The columns of a table on PostgreSQL (name and type, in the table's order). One query for every place
-# that asks about columns - `Connection.table_columns`, `columns_of` and `_column_types`.
+# The columns of a table on PostgreSQL (name and type, in the table's order).
 # Only in the schema Jellyscope creates its tables in (`current_schema()`): a database can have more
 # schemas, and a table of the same name in another one is not ours. Without that condition the columns
 # of both would merge, and a table that is only elsewhere would look as if it existed.
@@ -245,6 +244,12 @@ _POSTGRES_COLUMNS = ("SELECT column_name, data_type FROM information_schema.colu
 # ---------------------------------------------------------------------------
 # A common interface over both databases
 # ---------------------------------------------------------------------------
+
+def _without_nul(params: Any) -> tuple[Any, ...]:
+    """The parameters without the character PostgreSQL's text cannot hold (SQLite takes it). One in the title a player
+    reports stopped the collecting of everybody's plays, one in a file's name the library sync (the audit of 22 Dec 2026)."""
+    return tuple(value.replace("\x00", "") if isinstance(value, str) and "\x00" in value else value for value in params)
+
 
 class Connection:
     """A wrapper that behaves the same outwardly for SQLite and PostgreSQL.
@@ -274,7 +279,7 @@ class Connection:
             # percent sign they are put only by psycopg - but it does that only
             # when it gets some parameters. With `None` the query would go out
             # with the doubled percent signs and look for the text "%cs%" literally.
-            cursor.execute(query, tuple(params))
+            cursor.execute(query, _without_nul(params))
             return cursor
         return self._raw.execute(query, params)
 
@@ -282,7 +287,7 @@ class Connection:
         query = dialect.translate(sql, self.kind)
         if self.is_postgres:
             cursor = self._raw.cursor()
-            cursor.executemany(query, [tuple(r) for r in rows])
+            cursor.executemany(query, [_without_nul(r) for r in rows])
             return cursor
         return self._raw.executemany(query, rows)
 
@@ -322,18 +327,12 @@ class Connection:
     def close(self) -> None:
         self._raw.close()
 
-    def table_columns(self, table: str) -> set[str]:
-        """Names of the table's columns. Used in migrations.
-
-        On PostgreSQL only in our schema, see `_POSTGRES_COLUMNS`.
-        """
+    def table_columns(self, table: str) -> dict[str, str]:
+        """The table's columns in its order: {name: type}. Empty = there is no such table. On PostgreSQL only in our
+        schema, see `_POSTGRES_COLUMNS`."""
         if self.is_postgres:
-            cursor = self.execute(_POSTGRES_COLUMNS, (table,))
-            return {row["column_name"] if isinstance(row, dict) else row[0]
-                    for row in cursor.fetchall()}
-
-        rows = self._raw.execute(f"PRAGMA table_info({table})").fetchall()
-        return {row["name"] for row in rows}
+            return {row["column_name"]: row["data_type"] for row in self.execute(_POSTGRES_COLUMNS, (table,)).fetchall()}
+        return {row["name"]: row["type"] or "TEXT" for row in self._raw.execute(f"PRAGMA table_info({table})").fetchall()}
 
 
 def _lock_against_1_8(conn: Any) -> None:
@@ -385,6 +384,14 @@ _pool_key: tuple | None = None
 # restarted) is known in about a minute - 30 s idle, then 3 probes 10 s apart. Without it a query waits for the
 # system's timeout, on Linux up to two hours.
 KEEPALIVE = {"keepalives": 1, "keepalives_idle": 30, "keepalives_interval": 10, "keepalives_count": 3}
+
+
+def _connection_arguments(config: dialect.DatabaseConfig) -> dict[str, Any]:
+    """How every connection to PostgreSQL is made, a direct one and one of the pool."""
+    from psycopg.rows import dict_row
+
+    return {"host": config.host, "port": config.port, "dbname": config.database, "user": config.user,
+            "password": config.password, "row_factory": dict_row, "connect_timeout": 10, **KEEPALIVE}
 
 
 def _pool_identity(config: dialect.DatabaseConfig) -> tuple:
@@ -457,23 +464,13 @@ def _get_pool(config: dialect.DatabaseConfig) -> Any:
         if _pool is not None and _pool_key == identity and not _pool.closed:
             return _pool
         try:
-            from psycopg.rows import dict_row
             from psycopg_pool import ConnectionPool
         except ImportError:
             return None
         old = _pool
         _pool = ConnectionPool(
             conninfo="",
-            kwargs={
-                "host": config.host,
-                "port": config.port,
-                "dbname": config.database,
-                "user": config.user,
-                "password": config.password,
-                "row_factory": dict_row,
-                "connect_timeout": 10,
-                **KEEPALIVE,
-            },
+            kwargs=_connection_arguments(config),
             min_size=1,
             max_size=config.pool_max,
             # When every connection is lent out, wait at most 10 s, then fail.
@@ -485,7 +482,7 @@ def _get_pool(config: dialect.DatabaseConfig) -> Any:
             # Every new connection counts in the application's zone like a direct one (A3-02); a connection that lay
             # idle is checked before it is lent, so a restarted server's dead ones are replaced, not turned into 500s
             # (A3-11, audit 14 Dec 2026) - _check_if_idle.
-            configure=_set_zone,
+            configure=_set_up,
             check=_check_if_idle,
             reset=_note_returned,
         )
@@ -592,13 +589,12 @@ class DatabaseUnavailable(TranslatableError):
     cannot be used: it is a setting stored in the database that could not be opened.
     """
 
-    # Worth trying again by itself: a server that cannot be reached may come up a moment later (a host's reboot) -
-    # the outage page then replaces the process once it answers (outage.app). Not a file to fix or a failed
-    # conversion: tried again every half a minute, those would restart in a circle.
-    retry = False
-
-    def __init__(self, lines: list[tuple[str, dict[str, Any]]]) -> None:
+    def __init__(self, lines: list[tuple[str, dict[str, Any]]], retry: bool = False) -> None:
         self.lines = lines
+        # Worth trying again by itself: a server that cannot be reached may come up a moment later (a host's reboot) -
+        # the outage page then replaces the process once it answers (outage.app). Not a file to fix or a failed
+        # conversion: tried again every half a minute, those would restart in a circle.
+        self.retry = retry
         super().__init__(lines[0][0], **lines[0][1])
 
     def translated(self, language: str | None = None) -> str:
@@ -655,8 +651,49 @@ def _why_unopenable(path: Path, error: Exception) -> list[tuple[str, dict[str, A
     return lines
 
 
+# What to do with a damaged database file (_unopenable, conversion.backup_before).
+DAMAGED_ADVICE = ("Put a backup in its place: stop the application, move the file away together with the ones beside it "
+                  "that end with -wal and -shm, copy a backup under its name and start again. The backups are in the "
+                  "folder set in Settings → Tasks and backups, or in data/backups.")
+
+
+def is_damaged(error: Exception) -> bool:
+    """Does SQLite say the file is damaged, or no database at all?"""
+    return (getattr(error, "sqlite_errorcode", None) or 0) & 0xFF in (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB)
+
+
+def _unopenable(path: Path, error: Exception) -> "DatabaseUnavailable":
+    """The outage of a SQLite file. Two errors have nothing to do with who owns it: a damaged file, and another process
+    writing into it (the previous one still finishing, a tool) - that one is over in a moment, worth trying again."""
+    if is_damaged(error):
+        return DatabaseUnavailable([("The database file {path} is damaged: {error}.", {"path": path, "error": error}),
+                                    (DAMAGED_ADVICE, {})])
+    if (getattr(error, "sqlite_errorcode", None) or 0) & 0xFF in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+        return DatabaseUnavailable([("The database {path} cannot be opened: {error}.", {"path": path, "error": error})], retry=True)
+    return DatabaseUnavailable(_why_unopenable(path, error))
+
+
 # The one place the PostgreSQL driver's version is set; the advice for a missing driver installs from it.
 DRIVER_REQUIREMENTS = Path(__file__).resolve().parent.parent / "requirements-postgres.txt"
+
+
+def _numbers_like_sqlite(raw_conn: Any) -> None:
+    """A sum comes as SQLite gives it: a whole one an int, any other a float. The driver makes a Decimal of PostgreSQL's
+    `numeric` (SUM over a BIGINT is one): it cannot be multiplied by a float, and a webhook wrote the hours as text."""
+    from psycopg.adapt import Loader
+
+    class Number(Loader):
+        def load(self, data: Any) -> int | float:
+            text = bytes(data)
+            return int(text) if text.lstrip(b"-").isdigit() else float(text)
+
+    raw_conn.adapters.register_loader("numeric", Number)
+
+
+def _set_up(raw_conn: Any) -> None:
+    """What every PostgreSQL connection needs, a direct one and one of the pool (configure)."""
+    _numbers_like_sqlite(raw_conn)
+    _set_zone(raw_conn)
 
 
 def _set_zone(raw_conn: Any) -> None:
@@ -695,19 +732,16 @@ def _set_zone(raw_conn: Any) -> None:
 
 def _unreachable(config: dialect.DatabaseConfig, error: Exception) -> "DatabaseUnavailable":
     """The outage sentence for a PostgreSQL server that cannot be reached - where it tried, the driver's reason. Worth
-    trying again (retry): the server may come up a moment later."""
-    unreachable = DatabaseUnavailable([(
+    trying again: the server may come up a moment later."""
+    return DatabaseUnavailable([(
         "PostgreSQL at {address} cannot be reached: {error}",
-        {"address": f"{config.user}@{config.host}:{config.port}/{config.database}", "error": str(error).strip()})])
-    unreachable.retry = True
-    return unreachable
+        {"address": f"{config.user}@{config.host}:{config.port}/{config.database}", "error": str(error).strip()})], retry=True)
 
 
 def _open_raw(config: dialect.DatabaseConfig) -> Any:
     if config.is_postgres:
         try:
             import psycopg
-            from psycopg.rows import dict_row
         except ImportError as exc:  # pragma: no cover - depends on the installation
             # Three things this message used to break on:
             #
@@ -740,34 +774,27 @@ def _open_raw(config: dialect.DatabaseConfig) -> Any:
                 {"python": sys.executable, "requirements": str(DRIVER_REQUIREMENTS)})]) from exc
 
         try:
-            raw_conn = psycopg.connect(
-                host=config.host,
-                port=config.port,
-                dbname=config.database,
-                user=config.user,
-                password=config.password,
-                row_factory=dict_row,
-                connect_timeout=10,
-                **KEEPALIVE,
-            )
+            raw_conn = psycopg.connect(**_connection_arguments(config))
         except psycopg.OperationalError as error:
             # At the start the launcher answers this with the outage page; a bare driver error used to end it with
             # a traceback (audit 14 Dec 2026, A9-04). The driver's message names no password.
             raise _unreachable(config, error) from error
 
-        _set_zone(raw_conn)
+        _set_up(raw_conn)
         return raw_conn
 
-    path = Path(config.path)
-    if not path.is_absolute():
-        path = BASE_DIR / path
-
+    path = BASE_DIR / config.path           # an absolute one stays as it is
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         connection = sqlite3.connect(path, timeout=15.0)
         # row_factory makes the results come out as dicts (row["name"])
         # instead of anonymous tuples (row[3]). The code is readable then.
         connection.row_factory = sqlite3.Row
+        # SQLite knows the case of ASCII letters only (see contains()) and sorts by their numbers.
+        connection.create_function("lower_all", 1, lambda text: str(text).lower() if text is not None else None, deterministic=True)
+        connection.create_function("alphabetical", 1, folded, deterministic=True)
+        # What is deleted is overwritten at once, not only no longer found (compact). Debian's SQLite does it by itself.
+        connection.execute("PRAGMA secure_delete = ON")
         # WAL = Write-Ahead Logging. It lets one process write while another
         # reads at the same time. Exactly our case: the collector writes in the
         # background, the web reads.
@@ -784,7 +811,7 @@ def _open_raw(config: dialect.DatabaseConfig) -> Any:
         # or "attempt to write a readonly database". There is no path in it,
         # no reason, nothing about what to do - and in a container it is the
         # most common error at the first start of all.
-        raise DatabaseUnavailable(_why_unopenable(path, error)) from error
+        raise _unopenable(path, error) from error
     return connection
 
 
@@ -826,21 +853,24 @@ def connect(config: dialect.DatabaseConfig | None = None) -> Iterator[Connection
         connection.close()
 
 
+# The part of an SQLite file that has to be empty before it is rewritten (compact): one N-th of its pages.
+REWRITE_FROM = 5
+
+
 def compact() -> bool:
-    """Rewrites the database so that no trace is left after deleted rows.
+    """Leaves no trace of deleted rows in the database's files - and gives the room back, when there is much of it.
 
     Without this, "deleted" is just an entry in a list: the row is no longer
     found, but its bytes stay in the file until something overwrites them.
     Whoever has access to the file can read them.
 
-    It takes time in proportion to the size of the database, because the file
-    really is rewritten. So it runs only after operations that delete on
-    purpose - not after every write.
+    SQLite overwrites what it deletes by itself (secure_delete, _open_raw); the journal next to it holds the old pages
+    and goes here (wal_checkpoint). The whole file is rewritten (VACUUM) only when a good part of it is empty: that
+    takes a lock on everything, twice the size of the file and as many writes - with the clean-up on it used to be every
+    night, for the rows of one day. New rows use the empty room.
 
-    SQLite needs both: `VACUUM` rewrites the database and `wal_checkpoint`
-    throws away the journal next to it too, where the trace would otherwise
-    stay as well. PostgreSQL can do it with `VACUUM FULL`, but that locks the
-    table for the time - so just that one table, not the whole database.
+    PostgreSQL can do it with `VACUUM FULL`, but that locks the table for the time - so just the plays and their bin,
+    not the whole database.
 
     Returns whether it worked. When not, the data are deleted anyway; only
     something of them is left in the file, and that shows in the log.
@@ -858,7 +888,8 @@ def compact() -> bool:
                 raw.autocommit = True
                 try:
                     with raw.cursor() as cursor:
-                        cursor.execute("VACUUM (FULL, ANALYZE) playback")
+                        # The bin too: a forgotten viewer's rows went through it (purge.empty_bin).
+                        cursor.execute(f"VACUUM (FULL, ANALYZE) playback, {PLAYBACK_BIN}")
                 finally:
                     raw.autocommit = previous
         else:
@@ -866,8 +897,12 @@ def compact() -> bool:
             try:
                 # `isolation_level = None` means "no transaction".
                 raw_conn.isolation_level = None
-                raw_conn.execute("VACUUM")
-                raw_conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+                empty, pages = (raw_conn.execute(f"PRAGMA {name}").fetchone()[name] for name in ("freelist_count", "page_count"))
+                if empty * REWRITE_FROM > pages:
+                    raw_conn.execute("VACUUM")
+                # A reader kept the journal (it waited for it as for any lock).
+                if raw_conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()["busy"]:
+                    raise sqlite3.OperationalError("another connection is reading")
             finally:
                 raw_conn.close()
     except Exception as error:      # noqa: BLE001 - tidying up must not bring the action down
@@ -967,12 +1002,10 @@ def test_connection(config: dialect.DatabaseConfig) -> tuple[bool, str]:
 # This is called a **database migration**. Big projects have whole libraries
 # for it; this dictionary is enough for us.
 MIGRATIONS: dict[str, dict[str, str]] = {
-    "prowlarr_sample": {
-        # The samples of the indexers' status grew while the feature was built (25.-26. 11. 2026): a database that
-        # ran an earlier build has the table without these, and the availability card failed with "no such column".
-        "enabled_ids": "TEXT",
-        "interval_seconds": "INTEGER",
-        "measured_until": "TEXT",
+    "sonarr_event": {
+        # The file an import is of (23. 12. 2026): Sonarr writes one record per episode, so a file with two was counted
+        # twice. The next sync reads the whole history once more to fill it in (`version` in arr/sonarr/sync.py).
+        "file_id": "INTEGER",
     },
     "scan_log": {
         # A task's message as an English key with its values apart (21. 11. 2026), so each reader gets
@@ -983,34 +1016,6 @@ MIGRATIONS: dict[str, dict[str, str]] = {
         # Every Jellyfin library is stored since 16. 11. 2026 (the Library page takes them all
         # over); a library missing from two sync runs in a row is hidden (stats.library_cards).
         "missing_runs": "INTEGER NOT NULL DEFAULT 0",
-    },
-    "seerr_request": {
-        # The title's id in Jellyfin (media.jellyfinMediaId): a movie = items.id,
-        # a series = items.series_id of its episodes. Episodes carry no TMDB id
-        # (Jellyfin 12 does not send SeriesProviderIds for them), so by TMDB the
-        # series does not pair with the library. The table came into being on
-        # 13. 11. 2026 without it.
-        "jellyfin_id": "TEXT NOT NULL DEFAULT ''",
-        # Posters of requests (13. 11. 2026). `tvdb_id`: Sonarr looks a series
-        # up by its TVDB id (media.tvdbId). `poster`: the poster path from Seerr
-        # (posterPath) for titles that are not in Jellyfin; '' = not looked up
-        # yet (the next sync fills it in), '-' = Seerr has none.
-        "tvdb_id": "TEXT NOT NULL DEFAULT ''",
-        "poster": "TEXT NOT NULL DEFAULT ''",
-    },
-    "music_track": {
-        # The track's file path (16. 11. 2026): music on its disk in the Disks card, in the total
-        # size and in the library growth (content_kinds.py). NULL = the sync has not asked yet.
-        "path": "TEXT",
-    },
-    "library_disk_snapshot": {
-        # A fingerprint of the disk settings (the source of capacity, virtual
-        # disks, merged devices). The pace is counted only across snapshots
-        # with the same fingerprint - see stats.disks._segment().
-        "fingerprint": "TEXT NOT NULL DEFAULT ''",
-        # Bytes by content kind, JSON (16. 11. 2026, content_kinds.py); NULL = a snapshot written
-        # before, video only - completed when read (stats/content_history.py).
-        "kinds": "TEXT",
     },
     "library_snapshot": {
         # Parts by content kind, JSON {"music": {"items", "size"}} (16. 11. 2026); `size_bytes` is the
@@ -1024,9 +1029,13 @@ MIGRATIONS: dict[str, dict[str, str]] = {
         # Copies of the same movie in one library: on a secondary copy the id
         # of the main one, otherwise empty. Recounted by scanner.recount_copies().
         "main_id": "TEXT",
+        # When a sync stored the title for the first time (22. 12. 2026): a title that came to a library after the same
+        # one was last seen in another was moved there, a title both had is not merged by itself (same_title.py).
+        # NULL = it was here before the column.
+        "first_seen_at": "TEXT",
         # A fingerprint of the image from Jellyfin (ImageTags.Primary). Another
         # image = another fingerprint, so it tells us the cached one is no
-        # longer valid. See web.item_image() and scanner.writing._forget_images().
+        # longer valid. See web.library.item_image() and scanner.writing._forget_images().
         "image_tag": "TEXT",
         # A fingerprint of the SERIES poster (Jellyfin reports it with every
         # episode as SeriesPrimaryImageTag). We have no item for the series, so
@@ -1040,8 +1049,8 @@ MIGRATIONS: dict[str, dict[str, str]] = {
         # stream. Added to the language summaries - see scanner.stream_languages._recount_item_languages.
         "audio_from_name": "TEXT",
         "subtitle_from_name": "TEXT",
-        # An identifier from TMDB. It survives re-encoding the file, unlike
-        # Jellyfin's ItemId - see scanner._merge_by_tmdb().
+        # The title's id in TMDB, for an episode its series' one. It survives re-encoding the
+        # file, unlike Jellyfin's ItemId - see same_title.py.
         "tmdb_id": "TEXT",
         # Genres from Jellyfin, separated by a vertical bar. Used in the user's
         # detail - "what does this person actually watch".
@@ -1087,7 +1096,7 @@ MIGRATIONS: dict[str, dict[str, str]] = {
     "users": {
         # A fingerprint of the profile picture from Jellyfin (PrimaryImageTag
         # from /Users). NULL = no picture. The fingerprint also tells when it
-        # changes - it is in the address the browser remembers. See web.my_image().
+        # changes - it is in the address the browser remembers. See web.my_account.my_image().
         "image_tag": "TEXT",
         # The number of "Viewer N" with hidden names, given once (access.number_new_viewers, audit 14 Dec 2026,
         # A1-06): the order of the random ids moved every viewer after a new one.
@@ -1117,9 +1126,6 @@ MIGRATIONS: dict[str, dict[str, str]] = {
         # knows it itself.
         "video_width": "INTEGER",
         "video_height": "INTEGER",
-        # The language playing RIGHT NOW. Next to it stands `audio_language`,
-        # which keeps the first one found. Each answers a different question -
-        # see collector._store_sessions().
         # The length of the programme as the session itself reports it. It used
         # to be taken from the table `items` only, so for an episode we had not
         # synchronised yet the progress could not be counted - and the
@@ -1128,6 +1134,9 @@ MIGRATIONS: dict[str, dict[str, str]] = {
         # episode has over 9 billion - that does not fit into a 4-byte INTEGER
         # in PostgreSQL ("integer out of range").
         "media_runtime_ticks": "BIGINT",
+        # The language playing RIGHT NOW. Next to it stands `audio_language`,
+        # which keeps the first one found. Each answers a different question -
+        # see collector._store_sessions().
         "current_audio_language": "TEXT",
         "current_subtitle_language": "TEXT",
         # Since when the current combination of streams plays and whether it has
@@ -1149,6 +1158,8 @@ MIGRATIONS: dict[str, dict[str, str]] = {
         "transcode_fps_sum": "INTEGER NOT NULL DEFAULT 0",
         "transcode_fps_samples": "INTEGER NOT NULL DEFAULT 0",
         "video_fps": "INTEGER",
+        # The keys of the records other sources have of the same viewing, one on a line (importers/matching.py).
+        "merged_keys": "TEXT",
     },
 }
 
@@ -1175,6 +1186,12 @@ def _migrate(conn: Connection) -> list[str]:
         existing = conn.table_columns(table)
         if not existing:
             continue  # the table does not exist yet, the schema creates it
+        if table == "items" and "first_seen_at" not in existing and "tmdb_id" in existing:
+            # Until 1.10.2 an episode kept a TMDB id of its own (libraries with NFO files have them), now its series' one
+            # (scanner.sync.tmdb_id_of). The next library sync gives it to the episodes that are there, nobody to those in
+            # the archive: with their own they would be episodes of another series for good, and one that comes back would
+            # not find its history. Before the column, so that a start stopped between the two does it again.
+            conn.execute("UPDATE items SET tmdb_id = NULL WHERE type = 'Episode' AND tmdb_id IS NOT NULL")
         for column, column_type in columns.items():
             if column not in existing:
                 conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {column_type}")
@@ -1182,88 +1199,10 @@ def _migrate(conn: Connection) -> list[str]:
 
     if conn.is_postgres:
         for (table, column), new_type in TYPE_FIXES.items():
-            if column in conn.table_columns(table):
-                # Idempotent: when the type is right already, PostgreSQL does
-                # nothing. So it does not have to be recorded anywhere.
-                conn.execute(
-                    f"ALTER TABLE {table} ALTER COLUMN {column} TYPE {new_type}"
-                )
+            # Only when it is another one: even an ALTER with nothing to do locks the whole table at every start.
+            if conn.table_columns(table).get(column, new_type).upper() != new_type:
+                conn.execute(f"ALTER TABLE {table} ALTER COLUMN {column} TYPE {new_type}")
     return added
-
-
-# Until 15. 11. 2026 Sonarr and Radarr had shared tables `arr_event` and `arr_titul` with a column
-# `app`. Now every app has its own (see schema.sql). What is copied from an old table where:
-# {old table: {app: (new table, columns)}} - the columns under their names in the OLD table (that
-# shape is fixed for good); they land in the new table's columns through schema_names (the names
-# were Czech until 1.9.0 - such a database goes straight into the English ones). A movie has no
-# episode, TVDB id or Jellyfin series id - Radarr never filled those columns, and its tables do not
-# have them.
-_EVENT_COLUMNS = ("arr_id", "typ", "datum", "titul", "epizoda", "polozka", "titul_id", "kvalita", "rozliseni", "velikost",
-                  "indexer", "release_group", "klient", "protokol", "zdroj", "duvod", "download_id", "vydano", "cf_skore")
-_TITLE_COLUMNS = ("titul_id", "nazev", "tmdb_id", "tvdb_id", "imdb_id", "jellyfin_id", "pridano", "synchronizovano")
-_OLD_ARR_TABLES: dict[str, dict[str, tuple[str, tuple[str, ...]]]] = {
-    "arr_event": {"sonarr": ("sonarr_event", _EVENT_COLUMNS),
-                  "radarr": ("radarr_event", tuple(s for s in _EVENT_COLUMNS if s != "epizoda"))},
-    "arr_titul": {"sonarr": ("sonarr_title", _TITLE_COLUMNS),
-                  "radarr": ("radarr_title", tuple(s for s in _TITLE_COLUMNS if s not in ("tvdb_id", "jellyfin_id")))},
-}
-
-
-def _row_count(conn: Connection, table: str, where: str = "", params: tuple[Any, ...] = ()) -> int:
-    """The number of the table's rows (the name and the condition are constants of the code, values go as parameters)."""
-    return int(dict(conn.execute(f"SELECT COUNT(*) AS count FROM {table}{where}", params).fetchone())["count"] or 0)
-
-
-def _convert_table(conn: Connection, old: str, targets: dict[str, tuple[str, tuple[str, ...]]]) -> int:
-    """Rows of one old shared table into the apps' tables; then deletes the old one. Returns how many it really inserted."""
-    from . import schema_names
-
-    has = conn.table_columns(old)
-    found = inserted = 0
-    for app, (new_table, columns) in targets.items():
-        # Only the columns the old table really has: the titles table came into
-        # being on 13. 11. 2026 without the time added (`pridano`), and not every one got it in time.
-        present = [s for s in columns if s in has]
-        names = next((t.columns for t in schema_names.TABLES if t.new == new_table), {})
-        shared, renamed = ", ".join(present), ", ".join(names.get(s, s) for s in present)
-        found += _row_count(conn, old, " WHERE app = ?", (app,))
-        # ON CONFLICT DO NOTHING: what is in the new table already stands - nothing is doubled or overwritten.
-        # How many really got inserted is told by the row count of the new table before and after (it runs in
-        # the start's transaction, nobody else writes into it) - the driver's `rowcount` is not relied on here.
-        before = _row_count(conn, new_table)
-        conn.execute(f"INSERT INTO {new_table} ({renamed}) SELECT {shared} FROM {old} WHERE app = ?"
-                     " ON CONFLICT DO NOTHING", (app,))
-        inserted += _row_count(conn, new_table) - before
-    if found != inserted:
-        log.info("table %s: %s rows were already in the new tables and stay unchanged", old, found - inserted)
-    total = _row_count(conn, old)
-    if total != found:
-        # A row of an app Jellyscope does not know has nowhere to go. It is a copy of someone else's history - it can be downloaded again.
-        log.warning("table %s: %s rows of an unknown app were not converted", old, total - found)
-    conn.execute(f"DROP TABLE {old}")
-    return inserted
-
-
-def _convert_arr_tables(conn: Connection) -> int:
-    """Converts a database with the shared tables of Sonarr and Radarr to tables per app.
-
-    Called at start right after the tables are created. A database in the new
-    shape does not have the old tables, and nothing happens. Otherwise the rows
-    are copied by app into the new tables and the old ones are deleted - all in
-    the start's transaction: an error in the middle leaves the database as it
-    was, and the next start tries again. The sync marks are in the settings and
-    do not change, so nothing is downloaded twice after the conversion. Returns
-    the number of converted rows.
-    """
-    converted, old_count = 0, 0
-    for old, targets in _OLD_ARR_TABLES.items():
-        if conn.table_columns(old):
-            old_count += 1
-            converted += _convert_table(conn, old, targets)
-    if old_count:
-        # Even with zero: an old table was deleted, and that must not happen without a word.
-        log.info("Sonarr and Radarr tables converted to per-app tables: %s rows", converted)
-    return converted
 
 
 def _is_index(statement: str) -> bool:
@@ -1335,10 +1274,7 @@ def _guarded_writes(config: dialect.DatabaseConfig) -> Iterator[None]:
     except sqlite3.Error as error:
         if config.is_postgres:
             raise
-        path = Path(config.path)
-        if not path.is_absolute():
-            path = BASE_DIR / path
-        raise DatabaseUnavailable(_why_unopenable(path, error)) from error
+        raise _unopenable(BASE_DIR / config.path, error) from error
 
 
 def _init_db(config: dialect.DatabaseConfig, tables: str,
@@ -1346,7 +1282,6 @@ def _init_db(config: dialect.DatabaseConfig, tables: str,
     with connect(config) as conn:
         conn.executescript(tables)
         added = _migrate(conn)
-        _convert_arr_tables(conn)
         _ensure_playback_bin(conn)
         _lock_against_1_8(conn)
         if indexes.strip():
@@ -1417,28 +1352,6 @@ TABLES = ("libraries", "users", "items", "item_versions", "item_streams",
 PLAYBACK_BIN = "playback_bin"
 
 
-def columns_of(conn: Any, table: str) -> list[str]:
-    """Names of the table's columns. An empty list = there is no such table.
-
-    On PostgreSQL only in our schema, see `_POSTGRES_COLUMNS`.
-    """
-    if conn.kind == dialect.POSTGRES:
-        rows = conn.execute(_POSTGRES_COLUMNS, (table,)).fetchall()
-        return [str(dict(r)["column_name"]) for r in rows]
-    rows = conn.execute(f"PRAGMA table_info({table})").fetchall()
-    return [str(dict(r)["name"]) for r in rows]
-
-
-def _column_types(conn: Any, table: str) -> dict[str, str]:
-    if conn.kind == dialect.POSTGRES:
-        rows = conn.execute(_POSTGRES_COLUMNS, (table,)).fetchall()
-        return {str(dict(r)["column_name"]): str(dict(r)["data_type"])
-                for r in rows}
-    rows = conn.execute(f"PRAGMA table_info({table})").fetchall()
-    return {str(dict(r)["name"]): str(dict(r)["type"] or "TEXT")
-            for r in rows}
-
-
 def _ensure_playback_bin(conn: Any) -> None:
     """Creates the bin and evens its columns up with `playback`.
 
@@ -1451,26 +1364,25 @@ def _ensure_playback_bin(conn: Any) -> None:
     `event_id` in addition: it tells which forgetting a row belongs to, and a
     whole group is brought back at once.
     """
-    if not columns_of(conn, PLAYBACK_BIN):
-        # The shape is taken from an empty select, not from `CREATE TABLE (LIKE ...)`:
-        # both databases do this the same - and above all, the word LIKE does not
-        # pass this way, which our dialect translator changes to ILIKE (see
-        # dialect.translate) and PostgreSQL then refuses the DDL.
-        conn.execute(f"CREATE TABLE IF NOT EXISTS {PLAYBACK_BIN} AS"
-                     " SELECT * FROM playback WHERE 1=0")
-        conn.execute(f"ALTER TABLE {PLAYBACK_BIN} ADD COLUMN event_id INTEGER")
+    # The shape is taken from an empty select, not from `CREATE TABLE (LIKE ...)`:
+    # both databases do this the same - and above all, the word LIKE does not
+    # pass this way, which our dialect translator changes to ILIKE (see
+    # dialect.translate) and PostgreSQL then refuses the DDL. One statement with `event_id`
+    # in it: SQLite commits each DDL by itself, and a start stopped between two of them (a full
+    # disk) left a bin without the column - no later start got past the index below.
+    conn.execute(f"CREATE TABLE IF NOT EXISTS {PLAYBACK_BIN} AS"
+                 " SELECT playback.*, CAST(NULL AS INTEGER) AS event_id FROM playback WHERE 1=0")
+    # Columns added to `playback` only after the bin was created (event_id: a bin of an interrupted first start).
+    has = conn.table_columns(PLAYBACK_BIN)
+    for column, column_type in {**conn.table_columns("playback"), "event_id": "INTEGER"}.items():
+        if column not in has:
+            conn.execute(f"ALTER TABLE {PLAYBACK_BIN} ADD COLUMN {column} {column_type}")
+            log.info("bin: column %s added", column)
+
     # On every start, not only with a new bin: the bin is not in schema.sql, and the conversion to
     # English names on SQLite (which cannot rename an index) drops its old index.
     conn.execute(f"CREATE INDEX IF NOT EXISTS idx_playback_bin_event"
                  f" ON {PLAYBACK_BIN} (event_id)")
-
-    # Columns added to `playback` only after the bin was created.
-    types = _column_types(conn, "playback")
-    has = set(columns_of(conn, PLAYBACK_BIN))
-    for column, column_type in types.items():
-        if column not in has:
-            conn.execute(f"ALTER TABLE {PLAYBACK_BIN} ADD COLUMN {column} {column_type}")
-            log.info("bin: column %s added", column)
 
 
 # ---------------------------------------------------------------------------
@@ -1485,35 +1397,75 @@ def _ensure_playback_bin(conn: Any) -> None:
 # So the whole table is kept in memory. It is small (a few dozen rows) and
 # changes rarely.
 #
-# The validity is limited to a few seconds. On a write the memory is thrown
-# away at once, so within the own process a change is immediate; the short
-# validity is only a safeguard in case the application one day runs in more
-# processes over a shared PostgreSQL and the other one changed a setting.
+# One's own write goes into the memory at once, so within the own process a
+# change is immediate. The memory is read again after a few seconds, for what
+# another process changed (manage.py, a second instance over a shared
+# PostgreSQL).
+#
+# The code on the web's event loop reads settings all the time - the collector,
+# the watchers, the headers of a page. It never waits for them: an old snapshot
+# answers and a new one is read in a thread. With PostgreSQL gone each of those
+# reads held the loop for ten seconds, and with it everybody (the audit of
+# 22 Dec 2026). A snapshot that cannot be read again holds until it can: whoever
+# needs the database learns of it by a query of their own.
 _settings_cache: dict[str, str] | None = None
 _settings_cached_at: float = 0.0
 SETTINGS_CACHE_SECONDS = 5.0
+# How many writes there were and how many are going on: a read of the table that began before a write must not put the
+# old values back, and of two writes at once nobody knows which one was the last.
+_settings_writes = 0
+_settings_being_written = 0
+_settings_guard = threading.Lock()
+_settings_reading = threading.Lock()        # an old snapshot is read again by one thread at a time
+
+
+def _read_settings() -> dict[str, str]:
+    """Reads the table - into the memory too, unless a setting was written meanwhile."""
+    global _settings_cache, _settings_cached_at
+
+    began, writes = time.monotonic(), _settings_writes
+    with connect() as conn:
+        rows = conn.execute("SELECT key, value FROM settings").fetchall()
+    fresh = {row["key"]: row["value"] for row in rows}
+    with _settings_guard:
+        if writes == _settings_writes:
+            _settings_cache, _settings_cached_at = fresh, began
+    return fresh
+
+
+def _read_settings_again() -> None:
+    """A new snapshot in place of an old one (called with _settings_reading taken). When the database does not answer,
+    the old one holds for another while."""
+    global _settings_cached_at
+    try:
+        _read_settings()
+    except Exception:  # noqa: BLE001 - see above: the caller's own query says what is wrong
+        _settings_cached_at = time.monotonic()
+    finally:
+        _settings_reading.release()
 
 
 def _stored_settings() -> dict[str, str]:
     """What really is in the settings table (without the default values)."""
-    global _settings_cache, _settings_cached_at
-
-    now = time.monotonic()
-    if _settings_cache is not None and (now - _settings_cached_at) < SETTINGS_CACHE_SECONDS:
-        return _settings_cache
-
-    with connect() as conn:
-        rows = conn.execute("SELECT key, value FROM settings").fetchall()
-
-    _settings_cache = {row["key"]: row["value"] for row in rows}
-    _settings_cached_at = now
-    return _settings_cache
+    snapshot = _settings_cache
+    if snapshot is None:
+        return _read_settings()
+    if time.monotonic() - _settings_cached_at < SETTINGS_CACHE_SECONDS or not _settings_reading.acquire(blocking=False):
+        return snapshot
+    try:
+        asyncio.get_running_loop().run_in_executor(None, _read_settings_again)
+    except RuntimeError:            # not on an event loop
+        _read_settings_again()
+        return _settings_cache or snapshot
+    return snapshot
 
 
 def forget_settings() -> None:
-    """Throws the remembered settings away. Called after every write."""
-    global _settings_cache
-    _settings_cache = None
+    """Throws the remembered settings away - after a write that did not go through set_settings."""
+    global _settings_cache, _settings_writes
+    with _settings_guard:
+        _settings_writes += 1
+        _settings_cache = None
 
 
 def get_settings_together(*keys: str) -> tuple[str, ...]:
@@ -1534,6 +1486,15 @@ def get_setting(key: str, default: str | None = None) -> str:
     if default is not None:
         return default
     return DEFAULT_SETTINGS.get(key, "")
+
+
+def get_json(key: str, default: Any) -> Any:
+    """A setting stored as JSON. Nothing stored, broken or of another shape than `default` = the default."""
+    try:
+        value = json.loads(get_setting(key, "") or "null")
+    except (ValueError, RecursionError):
+        return default
+    return value if isinstance(value, type(default)) else default
 
 
 # Settings that must never get into a page or a template.
@@ -1572,8 +1533,6 @@ def prefill_backup_folder() -> str:
     less: there the sensible place for backups is another disk or the
     network, not a folder next to the database.
     """
-    from .config import load_config
-
     config = load_config()
     if not config.our_image or get_setting("backup_path", "").strip():
         return ""
@@ -1619,7 +1578,7 @@ UNLOGGED_SETTINGS = ("_", "jellyfin_version", "notify_state_", "db_compaction_pe
                      # The state and the mark of the *Arr sync change with every run (once
                      # an hour) - in the log they would be just noise. Listed per app: db
                      # must not reach for the arr package (a cycle); a new app adds its two rows.
-                     "arr_sonarr_state", "arr_sonarr_last_sync", "arr_radarr_state", "arr_radarr_last_sync",
+                     "arr_sonarr_state", "arr_sonarr_last_sync", "arr_sonarr_history_version", "arr_radarr_state", "arr_radarr_last_sync",
                      "arr_lidarr_state", "arr_lidarr_last_sync", "arr_lidarr_titles", "arr_lidarr_titles_version",
                      "arr_readarr_state", "arr_readarr_last_sync", "arr_readarr_titles", "arr_readarr_titles_version", "arr_readarr_app_name",
                      "arr_bazarr_state", "arr_bazarr_last_sync",
@@ -1667,7 +1626,8 @@ def _value_may_be_logged(key: str) -> bool:
     `notify_smtp_user` an account name - neither belongs in a log that gets
     forwarded when something goes wrong.
     """
-    if _is_secret(key):
+    # An address may carry a name and a password (a reverse proxy with basic authentication).
+    if _is_secret(key) or key.endswith("_url"):
         return False
     if key in DEFAULT_SETTINGS:
         return True
@@ -1700,12 +1660,32 @@ def note_plays_rewritten() -> None:
     set_setting(PLAYS_REWRITTEN_KEY, str(time.time_ns()))
 
 
+@contextmanager
+def _writing_settings(values: dict[str, str]) -> Iterator[None]:
+    """Around a write of the settings: once it went through, the memory has them too."""
+    global _settings_cache, _settings_writes, _settings_being_written
+    with _settings_guard:
+        _settings_being_written += 1
+        writes = _settings_writes
+    written = False
+    try:
+        yield
+        written = True
+    finally:
+        with _settings_guard:
+            _settings_being_written -= 1
+            alone = writes == _settings_writes and not _settings_being_written
+            _settings_writes += 1
+            if _settings_cache is not None and written:
+                _settings_cache = {**_settings_cache, **values} if alone else None
+
+
 def set_settings(values: dict[str, str]) -> None:
     """Writes several settings in one transaction - a reader sees all of them changed or none (get_settings_together)."""
     # The old values are read before the write - otherwise there is nothing to
     # compare with, and the log would report a change even where nothing changed.
     old = {key: get_setting(key, "") for key in values}
-    with connect() as conn:
+    with _writing_settings(values), connect() as conn:
         for key, value in values.items():
             conn.execute(
                 """
@@ -1714,13 +1694,16 @@ def set_settings(values: dict[str, str]) -> None:
                 """,
                 (key, value),
             )
-    forget_settings()
     for key, value in values.items():
         _log_change(key, str(old[key] or ""), str(value or ""))
 
 
 def set_setting(key: str, value: str) -> None:
     set_settings({key: value})
+
+
+# What .env.example has in place of the key, today's and the one until 1.8 (tests/test_env_example.py reads the file).
+PLACEHOLDER_KEYS = ("paste-your-api-key-here", "sem-vloz")
 
 
 def seed_from_env() -> None:
@@ -1733,24 +1716,24 @@ def seed_from_env() -> None:
 
     The condition "only when the value in the database is empty" matters:
     without it .env would overwrite at every start what the user set on the web.
+    A placeholder is no key: neither from the file, nor one an earlier start has stored.
     """
-    import os
-
     for setting_key, env_key in (("jellyfin_url", "JELLYFIN_URL"),
                                  ("jellyfin_api_key", "JELLYFIN_API_KEY")):
-        if get_setting(setting_key, "").strip():
+        stored = get_setting(setting_key, "").strip()
+        if stored and not stored.startswith(PLACEHOLDER_KEYS):
             continue
         value = os.environ.get(env_key, "").strip().rstrip("/")
-        if value and not value.startswith("sem-vloz"):
+        if value.startswith(PLACEHOLDER_KEYS):
+            value = ""
+        if value != stored:
             set_setting(setting_key, value)
 
 
 def jellyfin_connection() -> tuple[str, str]:
-    """Jellyfin's address and API key - the one place to take them from."""
-    return (
-        get_setting("jellyfin_url", "").strip().rstrip("/"),
-        get_setting("jellyfin_api_key", "").strip(),
-    )
+    """Jellyfin's address and API key - the one place to take them from, both from one moment."""
+    url, key = get_settings_together("jellyfin_url", "jellyfin_api_key")
+    return url.strip().rstrip("/"), key.strip()
 
 
 def get_int_setting(key: str, minimum: int, maximum: int, fallback: int) -> int:
@@ -1806,6 +1789,12 @@ def query_iter(sql: str, params: Any = ()) -> Iterator[dict[str, Any]]:
             yield dict(row)
 
 
+def folded(text: Any) -> str:
+    """Text for searching and sorting: case and diacritics do not matter ("Okrajové" = "okrajove")."""
+    decomposed = unicodedata.normalize("NFKD", str(text or "").strip().casefold())
+    return "".join(char for char in decomposed if not unicodedata.combining(char))
+
+
 # What follows a search pattern from like_contains() in the query: `name LIKE ? ESCAPE '!'`.
 LIKE_ESCAPE = "ESCAPE '!'"
 
@@ -1817,6 +1806,20 @@ def like_contains(text: str) -> str:
     PostgreSQL with standard_conforming_strings=off (see api._history_prefilter).
     """
     return "%" + text.replace("!", "!!").replace("%", "!%").replace("_", "!_") + "%"
+
+
+def contains(text: str, *columns: str) -> tuple[str, list[str]]:
+    """The condition "one of the columns holds the text, whatever the case" and its parameters.
+
+    LIKE sees to the case by itself, but SQLite's only for ASCII letters: "čtyřlístek" did not find "Čtyřlístek" - nor
+    any other title that starts with such a letter, typed small. A text with one is compared in lower case on both sides
+    there; the others, most of them, are left to LIKE - several times faster over a long history.
+    """
+    column = "{}"
+    if not text.isascii() and current_dialect() == "sqlite":
+        column, text = "lower_all({})", text.lower()
+    return ("(" + " OR ".join(f"{column.format(name)} LIKE ? {LIKE_ESCAPE}" for name in columns) + ")",
+            [like_contains(text)] * len(columns))
 
 
 def query_one(sql: str, params: Any = ()) -> dict[str, Any] | None:

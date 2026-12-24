@@ -139,8 +139,8 @@ if not running_postgres:
     check(outage.database_answers() is True, "the probe: a database that opens answers")
     answers = iter([False, True])
     replaced: list[list[str]] = []
-    real_execv = os.execv
-    os.execv = lambda path, arguments: replaced.append(list(arguments))
+    real_execve = os.execve
+    os.execve = lambda path, arguments, environment: replaced.append(list(arguments))
     try:
         with TestClient(outage.app(caught, recheck=lambda: next(answers, True), every=0.05)) as client:
             first = client.get("/")
@@ -149,7 +149,7 @@ if not running_postgres:
                     break
                 time.sleep(0.05)
     finally:
-        os.execv = real_execv
+        os.execve = real_execve
     check(first.status_code == 503 and "starts by itself" in first.text and len(replaced) == 1,
           f"the page says it tries again, and once the database answers the process is replaced ({replaced})")
 else:

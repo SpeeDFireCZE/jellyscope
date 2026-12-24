@@ -187,7 +187,7 @@ PAGES = ["/?days=365", "/dashboard?days=365", "/account/dashboard", "/account", 
          "/library", f"/library/{movie_library}?tab=media", f"/library/{music_library}?tab=albums",
          f"/library/{book_library}?tab=books", "/arr/sonarr?days=365", "/arr/radarr?days=365", "/arr/lidarr?days=365",
          "/arr/bazarr?days=365", "/seerr?days=365", "/music/overview?days=365"] \
-    + [f"/settings?section={key}" for key, _name, _admin_only in SETTINGS_SECTIONS]
+    + [f"/settings?section={key}" for key, _name in SETTINGS_SECTIONS]
 
 print("--- A) - D) the pages ---")
 walk(login("admin"), PAGES)

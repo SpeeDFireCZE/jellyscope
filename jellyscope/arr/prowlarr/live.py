@@ -7,8 +7,8 @@ fixed settings load at once.
 
 Four requests at once: the indexers, their blocks (`indexerstatus`), the connected apps and the
 warnings. **A block** is what the statistics from the history do not see: an indexer that does not
-accept a connection writes no event into the history - Prowlarr only leaves it out for a while (a few
-minutes first, longer when it repeats) and answers the apps with an error in its place.
+accept a connection writes no event into the history - Prowlarr only leaves it out for a while (a
+minute first, longer when it repeats) and answers the apps with an error in its place.
 
 An indexer is **unavailable** from two sources, because Prowlarr itself talks about it in two places: a
 block holds only until its end (then the indexer is tried again on the next query), whereas the
@@ -18,7 +18,7 @@ and a card lower the warning. An indexer named in that warning is therefore `rep
 
 What does not load is None (unknown), not zero nor an empty list: "temporarily switched off 0" after a
 failed request would be a claim nobody checked. An unavailable Prowlarr does not bring the page down:
-`dostupna: False` and the error (without the key, translated on every read); the statistics from the
+`available: False` and the error (without the key, translated on every read); the statistics from the
 database still show.
 
 The same answers give the samples of the indexers' status (`samples.py`): a fresh load for a page
@@ -30,7 +30,6 @@ indexers are enabled, not the warnings, which may name an indexer long after its
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import time
 from datetime import timedelta
 from typing import Any
@@ -38,7 +37,7 @@ from typing import Any
 import httpx
 
 from ... import db, i18n
-from ...services import LIVE_TIMEOUT, integer, utc_time
+from ...services import LIVE_TIMEOUT, integer, settings_fingerprint, utc_time
 from .client import ProwlarrClient, ProwlarrError
 from .samples import EVERY, store_sample, watching
 
@@ -59,13 +58,15 @@ def _empty() -> dict[str, Any]:
             "app_count": None, "health": None, "warnings": None}
 
 
-def _blocks(records: list[dict[str, Any]], now: str) -> dict[int, Block]:
+def _blocks(records: list[dict[str, Any]]) -> dict[int, Block]:
     """The indexers Prowlarr leaves out right now: {number: (until when, failing since, the most recent failure)} in UTC.
-    A block that expired already does not count."""
+
+    Prowlarr lists only blocks that run, by its own clock (GetBlockedProviders). They are not checked by ours once more:
+    with Prowlarr's clock five minutes behind, blocks of a minute and of five would never be seen."""
     blocks = {}
     for record in records:
         number, until = integer(record.get("indexerId"), None), utc_time(record.get("disabledTill"))
-        if number is not None and until and until > now:
+        if number is not None and until:
             blocks[number] = (until, utc_time(record.get("initialFailure")), utc_time(record.get("mostRecentFailure")))
     return blocks
 
@@ -127,13 +128,14 @@ def _indexers(records: list[dict[str, Any]], blocks: dict[int, Block] | None,
     """The indexers with their state: those temporarily switched off by Prowlarr first, then those it reports as
     unavailable, then those switched off by hand, then the others; within that by name.
 
-    `blocks` None = they failed to load: then for nobody is it known whether they are blocked.
+    `blocks` None = they failed to load: then for nobody is it known whether they are blocked. The block of an indexer
+    switched off by hand runs on in Prowlarr (up to a day), but nobody asks that indexer any more: it is not shown.
     """
     reported = _reported([str(r.get("name") or "") for r in records if r.get("enable")], health) or set()
     rows = []
     for record in records:
         number, name = integer(record.get("id"), None), str(record.get("name") or "?")
-        until, since, _ = (blocks or {}).get(number, (None, None, None))
+        until, since, _ = (blocks or {}).get(number, (None, None, None)) if record.get("enable") else (None, None, None)
         rows.append({"id": number, "name": name, "protocol": str(record.get("protocol") or ""), "enabled": bool(record.get("enable")),
                      "blocked_until": until, "failing_since": since, "reported": bool(record.get("enable")) and name in reported})
     return sorted(rows, key=lambda r: (0 if r["blocked_until"] else 1 if r["reported"] else 2 if not r["enabled"] else 3, r["name"].casefold()))
@@ -149,15 +151,14 @@ def _app_errors(results: list[Any]) -> list[BaseException]:
     return errors
 
 
-async def _load(url: str, key: str,
-                transport: httpx.AsyncBaseTransport | None) -> tuple[dict[str, Any], ProwlarrError | None, Sample | None]:
+async def _load(url: str, key: str) -> tuple[dict[str, Any], ProwlarrError | None, Sample | None]:
     """Four requests at once. What fails stays None (unknown); if everything fails, Prowlarr is unavailable.
 
     Returns (the state, the first error, the sample of the indexers' status or None - see `_sample`).
     """
     state = _empty()
     try:
-        client = ProwlarrClient(url, key, transport=transport, timeout=LIVE_TIMEOUT)
+        client = ProwlarrClient(url, key, timeout=LIVE_TIMEOUT)
     except ProwlarrError as error:           # an invalid stored address or key
         return state, error, None
     async with client as c:
@@ -169,7 +170,7 @@ async def _load(url: str, key: str,
     indexers, blocked, applications, health = (None if isinstance(r, BaseException) else r for r in results)
     state["available"] = True
     now = db.utcnow()
-    blocks = None if blocked is None else _blocks(blocked, now)
+    blocks = None if blocked is None else _blocks(blocked)
     if indexers is not None:
         state["indexers"] = _indexers(indexers, blocks, health)
         state["enabled_count"] = sum(r["enabled"] for r in state["indexers"])
@@ -192,26 +193,26 @@ async def _keep(sample: Sample | None, every: timedelta | None) -> None:
         await asyncio.to_thread(store_sample, *sample, every)
 
 
-async def live_state(transport: httpx.AsyncBaseTransport | None = None) -> dict[str, Any]:
+async def live_state() -> dict[str, Any]:
     """Prowlarr's state now (from the cache, if it is younger than a minute).
 
     The error is translated only here, on every read: the cache is shared by everyone and everyone is
     to read it in their own language.
     """
     url, key = db.get_settings_together("arr_prowlarr_url", "arr_prowlarr_api_key")
-    fingerprint = url + "|" + hashlib.sha256(key.encode()).hexdigest()
+    fingerprint = settings_fingerprint(url, key)
     cached = CACHE.get("prowlarr")
     if cached and cached[1] == fingerprint and time.monotonic() - cached[0] < TTL:
         _, _, state, error = cached
     else:
-        state, error, sample = await _load(url, key, transport)
+        state, error, sample = await _load(url, key)
         CACHE["prowlarr"] = (time.monotonic(), fingerprint, state, error)
         if not watching():
             await _keep(sample, EVERY)
     return {**state, "error": error.translated() if error else ""}
 
 
-async def take_sample(transport: httpx.AsyncBaseTransport | None = None) -> None:
+async def take_sample() -> None:
     """A sample of the indexers' status after the Prowlarr part of the *Arr sync task (registry.synchronize_all).
 
     On every run, without the pages' ten-minute limit; the same four requests as the live state, which
@@ -221,7 +222,7 @@ async def take_sample(transport: httpx.AsyncBaseTransport | None = None) -> None
     url, key = db.get_settings_together("arr_prowlarr_url", "arr_prowlarr_api_key")
     if not url or not key or watching():
         return
-    _, _, sample = await _load(url, key, transport)
+    _, _, sample = await _load(url, key)
     await _keep(sample, None)
 
 
@@ -242,4 +243,4 @@ async def status_sample(transport: httpx.AsyncBaseTransport | None = None, *, no
         return None
     indexers, blocked = results
     moment = now or db.utcnow()
-    return _sample(indexers, _blocks(blocked, moment), moment)
+    return _sample(indexers, _blocks(blocked), moment)

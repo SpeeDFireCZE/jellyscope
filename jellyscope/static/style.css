@@ -30,6 +30,7 @@
     --good-text:       #055f05;
     --warning-text:    #7a5000;
     --serious-text:    #933b16;
+    --critical-text:   #c23434;
     --accent-text:     #065f86;
     --border:          rgba(11, 11, 11, 0.10);
     --grid:            #e1e0d9;
@@ -74,17 +75,17 @@
        categories and are chosen so as not to be confused with each other. This is
        the app's colour - the active menu item, the chosen chip, a single-colour
        chart where there is no category. */
-    --accent:     #0b7eae;
+    --accent:     #0a7baa;
     --accent-2:   #8a44a8;
     /* White text on the app's colour (Save, the chosen chip). The original
-       #0b7fb0 with white gave 4.49 : 1, a hair under the limit; #0b7eae
-       is the same blue to the eye and gives 4.56. */
+       #0b7fb0 with white gave 4.49 : 1, a hair under the limit; #0a7baa
+       is the same blue to the eye and gives 4.74 - and 4.5 as text on the page. */
     --accent-ink: #ffffff;
     /* The app's colour in DATA: the "info" state (Direct stream), single-colour
        charts, water on the map. The same as --accent*, but the seasonal decoration
        (static/events/) does not change it - otherwise at Halloween direct
        streaming would look like a transcode. Guarded by tests/test_contrast.py. */
-    --data-color:     #0b7eae;
+    --data-color:     #0a7baa;
     --data-color-2:   #8a44a8;
     --ink-data-color: #ffffff;
 
@@ -134,6 +135,7 @@
         --good-text:    var(--good);
         --warning-text: var(--warning);
         --serious-text: var(--serious);
+        --critical-text: var(--critical);
         --accent-text:  var(--accent);
 
         --page:           #0d0f17;
@@ -206,6 +208,7 @@
     --good-text:    var(--good);
     --warning-text: var(--warning);
     --serious-text: var(--serious);
+    --critical-text: var(--critical);
     --accent-text:  var(--accent);
 
     --page:           #0d0f17;
@@ -364,6 +367,7 @@ a { color: inherit; }
     text-decoration: none;
     color: var(--text-secondary);
     font-size: 14px;
+    position: relative;         /* for the stripe of the active one */
 }
 
 .nav a:hover { background: var(--surface-2); color: var(--text-primary); }
@@ -375,8 +379,6 @@ a { color: inherit; }
    got lost. The stripe is visible at once and does not turn the menu into a row of coloured
    rectangles. `left: -14px` is the panel's padding - so the stripe sits
    exactly on its edge. */
-.nav a { position: relative; }
-
 .nav a.active::before {
     content: "";
     position: absolute;
@@ -513,7 +515,10 @@ a { color: inherit; }
     margin-bottom: 20px;
 }
 
-h1 { font-size: 24px; margin: 0 0 4px; font-weight: 640; }
+h1, .page-title { font-size: 24px; margin: 0 0 4px; font-weight: 640; }
+/* A title may be a file's name: one long word is broken, otherwise it widens a phone's page. */
+h1, .paths a, .tile .delta { overflow-wrap: anywhere; }
+h2, .card-note { overflow-wrap: break-word; }
 h2 { font-size: 16px; margin: 0; font-weight: 620; }
 h3 { font-size: 14px; margin: 0 0 10px; font-weight: 620; color: var(--text-secondary); }
 .subtitle { margin: 0; color: var(--text-secondary); font-size: 14px; }
@@ -677,6 +682,11 @@ h3 { font-size: 14px; margin: 0 0 10px; font-weight: 620; color: var(--text-seco
     font-weight: 600;
     color: var(--text-muted);
     margin: 0 0 6px;
+    /* In capitals a long word ("Transkodierungsanteil", "Nejposlouchanější") is wider than a phone's tile, and sticking
+       out it made the whole page slide sideways. It is divided where the browser knows how, broken where it does not. */
+    overflow-wrap: break-word;
+    -webkit-hyphens: auto;
+    hyphens: auto;
 }
 
 /* A big number has proportional digits. tabular-nums (equally wide) is
@@ -739,10 +749,9 @@ h3 { font-size: 14px; margin: 0 0 10px; font-weight: 620; color: var(--text-seco
     gap: 5px;
 }
 
-.delta.flat { font-weight: 500; }
 .delta.up   { color: var(--good-text); }
-.delta.down { color: var(--critical); }
-.delta.flat { color: var(--text-muted); }
+.delta.down { color: var(--critical-text); }
+.delta.flat { font-weight: 500; color: var(--text-muted); }
 
 /* height: auto matters here.
    The SVG has a 760x64 viewBox and shrinks evenly (we do not distort the shape).
@@ -782,17 +791,6 @@ h3 { font-size: 14px; margin: 0 0 10px; font-weight: 620; color: var(--text-seco
 .hbars.labels-above .hbar-label {
     grid-column: 1 / -1;
     white-space: normal;
-}
-
-/* A ranking has a number before the label. It says "third" before one could
-   count it by eye - and in a list of ten titles that makes a difference. */
-.hbar-row.is-ranked { grid-template-columns: 18px minmax(0, 30%) 1fr max-content; }
-
-.hbar-rank {
-    font-size: 12px;
-    color: var(--text-muted);
-    font-variant-numeric: tabular-nums;
-    text-align: right;
 }
 
 .hbar-label {
@@ -875,8 +873,6 @@ h3 { font-size: 14px; margin: 0 0 10px; font-weight: 620; color: var(--text-seco
     gap: 3px;
     align-items: center;
 }
-
-.heatmap-corner { }
 
 .heatmap-hours,
 .heatmap-cells {
@@ -977,7 +973,7 @@ h3 { font-size: 14px; margin: 0 0 10px; font-weight: 620; color: var(--text-seco
 /* The vertical line and the dot in a line chart show only on hover. */
 /* Picking a range by dragging the mouse. The cursor is a vertical bar, because the choice is
    only in time - the chart's height is not limited by it. */
-.chart-selectable { cursor: col-resize; touch-action: pan-y; }
+.chart-selectable { cursor: col-resize; touch-action: pan-y pinch-zoom; }
 .chart-selection {
     fill: color-mix(in oklab, var(--data-color) 22%, transparent);
     stroke: var(--data-color);
@@ -1108,7 +1104,12 @@ h3 { font-size: 14px; margin: 0 0 10px; font-weight: 620; color: var(--text-seco
     box-shadow: 0 4px 14px rgb(0 0 0 / 28%);
 }
 
-.session-poster img { width: 100%; height: 100%; object-fit: cover; display: block; }
+/* A picture fills its frame, wherever a frame for one is. */
+.session-poster img,
+.poster-frame img,
+.media-poster img,
+.item-poster img,
+.poster-small img { width: 100%; height: 100%; object-fit: cover; display: block; }
 
 .session-body { min-width: 0; display: flex; flex-direction: column; gap: 7px; }
 
@@ -1297,10 +1298,10 @@ h3 { font-size: 14px; margin: 0 0 10px; font-weight: 620; color: var(--text-seco
                 color-mix(in oklab, var(--accent-2) 42%, var(--surface-2)));
     border: 1px solid var(--border);
     margin-bottom: 7px;
+    display: block;
+    transition: transform 0.16s ease, border-color 0.14s ease;
 }
 
-.poster-frame { display: block; transition: transform 0.16s ease, border-color 0.14s ease; }
-.poster-frame img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .poster-card:hover .poster-frame { border-color: var(--accent); }
 
 /* On hover a poster grows slightly, so it is visible what a person aims at.
@@ -1442,7 +1443,8 @@ h3 { font-size: 14px; margin: 0 0 10px; font-weight: 620; color: var(--text-seco
     white-space: nowrap;
 }
 
-.poster-episodes a strong { color: var(--series-1); font-weight: 700; }
+/* A fixed colour: the list is dark in the light look too, the look's own blue had 4.1 : 1 on it. */
+.poster-episodes a strong { color: #35bdf0; font-weight: 700; }
 .poster-episodes a:hover { background: rgba(255, 255, 255, 0.18); }
 
 .poster-meta { font-size: 12px; color: var(--text-muted); margin-top: 2px; }
@@ -1536,6 +1538,15 @@ h3 { font-size: 14px; margin: 0 0 10px; font-weight: 620; color: var(--text-seco
    without a link, so it does not react to the pointer like one. */
 .lib-card-not-collected:hover { border-color: var(--border); }
 .lib-card-not-collected .hint { margin: 6px 0 0; }
+.removed-library { margin-bottom: 18px; }
+/* The window "Merge into another library" of an archive: a part for each library it can go to. */
+.merge-target + .merge-target { margin-top: 22px; padding-top: 18px; border-top: 1px solid var(--border); }
+.merge-target h3 { margin: 0 0 4px; font-size: 16px; }
+.merge-target p { margin: 0; }
+.merge-target form { margin: 12px 0; }
+.merge-titles { list-style: none; margin: 10px 0 0; padding: 0; }
+.merge-titles li { padding: 5px 0; display: flex; justify-content: space-between; gap: 12px; }
+.merge-titles small { color: var(--text-secondary); white-space: nowrap; }
 
 .lib-cover {
     position: relative;
@@ -1565,6 +1576,13 @@ h3 { font-size: 14px; margin: 0 0 10px; font-weight: 620; color: var(--text-seco
     padding: 0 16px;
     text-align: center;
 }
+/* A name longer than one line of the big letters was cut off by the cover. */
+.lib-cover-name.long { font-size: clamp(20px, 2.4vw, 28px); line-height: 1.2; overflow-wrap: anywhere; }
+/* A library that is no longer in Jellyfin: the word in the corner of its cover, which has no picture any more. */
+.lib-cover-badge { position: absolute; top: 10px; right: 10px; }
+.lib-card-removed .lib-cover-name,
+.lib-card-removed .lib-cover-name.long { color: var(--text-secondary); text-shadow: none; font-size: 24px; padding-top: 28px; }
+.lib-card-removed .card-note { margin: 4px 0 0; }
 
 .lib-facts { padding: 14px 18px; display: flex; flex-direction: column; gap: 7px; }
 
@@ -1598,9 +1616,9 @@ h3 { font-size: 14px; margin: 0 0 10px; font-weight: 620; color: var(--text-seco
     border-radius: 8px;
     overflow: hidden;
     margin-bottom: 8px;
+    transition: transform 0.16s ease, border-color 0.14s ease;
 }
 
-.media-poster img { width: 100%; height: 100%; object-fit: cover; display: block; }
 /* An album cover is square (the music library's grid, library/music.html). */
 .media-card-album .media-poster { aspect-ratio: 1 / 1; }
 
@@ -1608,7 +1626,6 @@ h3 { font-size: 14px; margin: 0 0 10px; font-weight: 620; color: var(--text-seco
 
 /* The same as the posters in the recently added strip: a slight enlargement on hover
    and on keyboard focus (the card is one link). */
-.media-poster { transition: transform 0.16s ease, border-color 0.14s ease; }
 .media-card:hover .media-poster,
 .media-card:focus-visible .media-poster {
     transform: scale(1.04);
@@ -1637,8 +1654,7 @@ h3 { font-size: 14px; margin: 0 0 10px; font-weight: 620; color: var(--text-seco
     opacity: 0.55;
 }
 
-.media-card.is-archived .media-name,
-.media-card.is-archived .media-meta { opacity: 0.7; }
+.media-card.is-archived .media-name { opacity: 0.7; }
 
 .media-archived {
     position: absolute;
@@ -1696,8 +1712,6 @@ h3 { font-size: 14px; margin: 0 0 10px; font-weight: 620; color: var(--text-seco
     top: 20px;
 }
 
-.item-poster img { width: 100%; height: 100%; object-fit: cover; display: block; }
-
 /* The same as with a tile in the library - an archived title is recognised at
    first sight, not only from the label. */
 .item-poster.is-archived { position: relative; }
@@ -1732,7 +1746,9 @@ table.facts th {
 /* Tables - every chart is to have a readable form too                    */
 /* --------------------------------------------------------------------- */
 
-.table-wrap { overflow-x: auto; }
+/* `relative`: a heading only for a screen reader (.visually-hidden) is placed absolutely, and without a box of its own
+   here it did not scroll with the table - it stood where the hidden column is and widened the whole page of a phone. */
+.table-wrap { overflow-x: auto; position: relative; }
 
 table {
     width: 100%;
@@ -1923,6 +1939,9 @@ details.paths pre {
     white-space: nowrap;
 }
 
+/* Under a setting a badge says a whole sentence: it may wrap, one line of it is wider than a phone. */
+.hint .badge { white-space: normal; }
+
 /* A status colour never stands alone - it always has a dot and a description next to it,
    so that the colour is not the only carrier of the information. */
 .badge .dot { width: 7px; height: 7px; border-radius: 50%; flex: none; }
@@ -1961,10 +1980,7 @@ details.paths pre {
 .session-tags .badge.info,
 .session-tags .badge.warning,
 .session-tags .badge.serious,
-.session-tags .badge.critical {
-    padding: 3px 9px;
-    font-weight: 650;
-}
+.session-tags .badge.critical { font-weight: 650; }
 
 .session-tags .badge.info {
     background: color-mix(in oklab, var(--data-color) 22%, transparent);
@@ -2020,7 +2036,9 @@ details.paths pre {
 .field label { display: block; font-weight: 600; font-size: 13.5px; margin-bottom: 4px; }
 .field .hint { color: var(--text-muted); font-size: 12.5px; margin: 4px 0 0; }
 /* Settings -> Webhooks: the events of one area. Without it the browser draws its own grooved frame. */
-.webhook-events { border: 1px solid var(--border); border-radius: var(--radius); padding: 8px 14px 4px; margin: 0 0 12px; max-width: 560px; }
+.webhook-events { border: 1px solid var(--border); border-radius: var(--radius); padding: 8px 14px 4px; margin: 0 0 12px; max-width: 560px;
+    min-width: 0; }     /* a <fieldset> does not shrink below its longest word by itself, and an event's name is one long word */
+.webhook-events code { overflow-wrap: anywhere; }
 .webhook-events legend { padding: 0 6px; font-weight: 600; font-size: 13.5px; }
 
 input[type="text"], input[type="number"], input[type="password"], input[type="search"],
@@ -2088,6 +2106,12 @@ th.when { text-align: right; }
 .interval-picker select { min-width: 96px; }
 
 textarea { min-height: 92px; resize: vertical; font-family: ui-monospace, "Cascadia Code", monospace; font-size: 13px; }
+
+/* An iPhone enlarges the page under a finger that goes into a field with letters below 16 px, and leaves it enlarged.
+   `!important`: whatever sizes a field (the language picker, a text area), a finger needs these. */
+@media (pointer: coarse) {
+    input, select, textarea { font-size: 16px !important; }
+}
 
 /* :focus-visible, not :focus.
    The difference is in when the browser considers the ring useful. With :focus
@@ -2284,7 +2308,8 @@ label:has(> input[type="radio"]) { cursor: pointer; }
     padding: 9px 16px;
 }
 
-.btn.primary:hover { filter: brightness(1.07); }
+.btn.primary:hover,
+.btn.danger:hover { filter: brightness(1.07); }
 
 /* An irreversible action. The colour is semantic (--critical), not another series shade -
    status colours deliberately do not mix with chart colours. */
@@ -2295,8 +2320,9 @@ label:has(> input[type="radio"]) { cursor: pointer; }
     color: var(--ink-critical);
 }
 
-.btn.danger:hover { filter: brightness(1.07); }
 .btn:disabled { opacity: 0.5; cursor: not-allowed; }
+/* On its way: the form was sent and the answer has not come yet (static/js/base.js). */
+.btn[aria-disabled="true"] { opacity: 0.5; cursor: progress; }
 
 .btn-row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
 
@@ -2352,7 +2378,7 @@ label:has(> input[type="radio"]) { cursor: pointer; }
     margin: 0;
     font: inherit;
     font-size: 13px;
-    color: var(--series-1);
+    color: var(--accent-text);
     cursor: pointer;
     text-decoration: underline;
     text-underline-offset: 2px;
@@ -2442,7 +2468,7 @@ label:has(> input[type="radio"]) { cursor: pointer; }
 /* The place where your own value goes - set apart, but not loud. */
 .dialog pre em {
     font-style: normal;
-    color: var(--series-1);
+    color: var(--accent-text);
     font-weight: 600;
 }
 
@@ -2475,7 +2501,7 @@ details.fallback > summary {
     color: var(--text-primary);
 }
 
-details.fallback > summary:hover { color: var(--series-1); }
+details.fallback > summary:hover { color: var(--accent-text); }
 details.fallback[open] > summary { margin-bottom: 4px; }
 
 /* --------------------------------------------------------------------- */
@@ -2535,8 +2561,8 @@ details.fallback[open] > summary { margin-bottom: 4px; }
 /* The colour carries only emphasis, the information is carried by the word ERROR/WARNING itself
    in the line's text - so it is readable even for whoever cannot tell colours apart. */
 .log-line.error,
-.log-line.critical { color: var(--critical); }
-.log-line.warning  { color: var(--serious); }
+.log-line.critical { color: var(--critical-text); }
+.log-line.warning  { color: var(--serious-text); }
 .log-line.info     { color: var(--text-primary); }
 
 .code-block {
@@ -2700,8 +2726,23 @@ input[type="checkbox"].menu-toggle { display: none; }
 }
 
 @media print {
+    /* Without its first column (the menu) the grid would put the content into it: 216 px on a sheet held on its side. */
+    .layout { display: block; }
     .sidebar, .filters, .btn-row { display: none; }
     .card { break-inside: avoid; }
+}
+
+/* Windows' high contrast (forced colours): the system takes every background away, and with it whatever only a background
+   says. A ticked box looked like an empty one, the bars, the heat map and the legends were gone. The system's own boxes
+   come back, what carries data keeps its colour, and what is told apart by its fill gets a border. */
+@media (forced-colors: active) {
+    input[type="checkbox"]:not([hidden]),
+    input[type="radio"]:not([hidden]) { appearance: auto; -webkit-appearance: auto; }
+    .hbar-track, .hbar-fill, .stack-seg, .heatmap-cells i, .legend-swatch, .day-strip > span, .dot,
+    .session-bar, .session-bar i, .task-progress-bar, .task-progress-bar i { forced-color-adjust: none; }
+    .btn.primary { border: 1px solid; padding: 8px 15px; }
+    .chip.active, .calendar-day.selected { outline: 2px solid Highlight; }
+    .tabs a:not(.active) { border-bottom-color: Canvas; }       /* a transparent line shows there: every tab looked open */
 }
 
 /* ---------------------------------------------------------------------
@@ -2904,15 +2945,10 @@ input[type="checkbox"].menu-toggle { display: none; }
     to   { opacity: 1; transform: translate(-50%, 0); }
 }
 
-/* Whoever switched animations off gets the message straight away. */
+/* Whoever switched animations off gets the message straight away, and a poster grows at once. */
 @media (prefers-reduced-motion: reduce) {
     .flash-toast { animation: none; }
-    .flash-toast.leaving { transition: none; }
-}
-
-/* The poster grows anyway, just without an animation. */
-@media (prefers-reduced-motion: reduce) {
-    .poster-frame, .media-poster { transition: none; }
+    .flash-toast.leaving, .poster-frame, .media-poster { transition: none; }
 }
 
 
@@ -3059,12 +3095,12 @@ input[type="checkbox"].menu-toggle { display: none; }
     height: auto;
     border-radius: 10px;
     border: 1px solid var(--border);
+    /* The cursor hints that the map can be moved. A finger: in the click mode a map that is not zoomed in
+       leaves swipes up and down (and pinching) to the page - whoever scrolled past it on a phone got stuck
+       on it; sideways it still pans. Zoomed in, or in the wheel mode, the map takes every gesture. */
+    cursor: grab;
+    touch-action: none;
 }
-
-/* The cursor hints that the map can be moved. A finger: in the click mode a map that is not zoomed in
-   leaves swipes up and down (and pinching) to the page - whoever scrolled past it on a phone got stuck
-   on it; sideways it still pans. Zoomed in, or in the wheel mode, the map takes every gesture. */
-.map { cursor: grab; touch-action: none; }
 .map[data-zoom="click"]:not(.is-zoomed) { touch-action: pan-y pinch-zoom; }
 .map:active { cursor: grabbing; }
 .map.is-zoomed { cursor: grabbing; }
@@ -3405,6 +3441,19 @@ input[type="checkbox"].menu-toggle { display: none; }
 /* The name search is the widest field - so it gets room for two columns. */
 .filter-search { grid-column: span 2; }
 
+/* The letters under a finger are bigger (16 px, above), so a tablet gets wider fields and a phone two columns with less space
+   around the text. Below 380 px there is room for one only: the second one was too narrow for a date. */
+@media (pointer: coarse) and (min-width: 600px) { .filter { grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); } }
+@media (max-width: 480px) {
+    .filter { grid-template-columns: 1fr 1fr; column-gap: 8px; }
+    .filter-fields select,
+    .filter-fields input { padding-inline: 8px; }
+}
+@media (max-width: 379px) {
+    .filter { grid-template-columns: 1fr; }
+    .filter-search { grid-column: auto; }
+}
+
 .filter-buttons {
     display: flex;
     gap: 8px;
@@ -3454,7 +3503,9 @@ input[type="checkbox"].menu-toggle { display: none; }
    `display: flex` only on an open window - see .modal-layout. */
 .modal-scrolling { overflow: hidden; }
 .modal-scrolling[open] { display: flex; flex-direction: column; }
-.modal-scrolling > form:not(.modal-head) {
+.modal-scrolling > form:not(.modal-head),
+.modal-steps,
+.modal-step:not([hidden]) {
     display: flex;
     flex-direction: column;
     flex: 1;
@@ -3545,7 +3596,7 @@ input[type="checkbox"].menu-toggle { display: none; }
     filter: brightness(1.12);
 }
 
-.session-more .session-more-note { color: var(--accent); font-weight: 600; }
+.session-more .session-more-note { color: var(--accent-text); font-weight: 600; opacity: 1; }
 
 
 /* The second line in the "Playbacks are hidden because there are many" button: it adds
@@ -3572,17 +3623,8 @@ input[type="checkbox"].menu-toggle { display: none; }
    --good...), so rewriting those is enough and Python does not change.
    ===================================================================== */
 
+/* The surfaces and the texts of the light one are the new look's (the list at the top); the dark one has its own. */
 :root[data-skin="classic"] {
-    --page:            #f9f9f7;
-    --surface-1:       #fcfcfb;
-    --surface-2:       #f2f1ed;
-    --text-primary:    #0b0b0b;
-    --text-secondary:  #52514e;
-    --text-muted:      #6e6c67;
-    --border:          rgba(11, 11, 11, 0.10);
-    --grid:            #e1e0d9;
-    --axis:            #c3c2b7;
-
     --series-1: #2a78d6;
     --series-2: #eb6834;
     --series-3: #1baf7a;
@@ -3608,12 +3650,12 @@ input[type="checkbox"].menu-toggle { display: none; }
     /* The app's colour used to be the same as the first series colour - and both
        ends of the gradient the same, so a full colour is all that is left of the gradient. In
        light it is a hair darker than the series: #2a78d6 with white text gave
-       4.42 : 1, #2975d1 gives 4.61 and looks the same to the eye. */
-    --accent:     #2975d1;
-    --accent-2:   #2975d1;
+       4.42 : 1, #2773cd gives 4.75 (and 4.5 as text on the page) and looks the same to the eye. */
+    --accent:     #2773cd;
+    --accent-2:   #2773cd;
     --accent-ink: #ffffff;
-    --data-color:     #2975d1;
-    --data-color-2:   #2975d1;
+    --data-color:     #2773cd;
+    --data-color-2:   #2773cd;
     --ink-data-color: #ffffff;
     --ink-line-1: var(--ink-series-1);
     --ink-line-2: var(--ink-series-2);
@@ -3652,6 +3694,7 @@ input[type="checkbox"].menu-toggle { display: none; }
            on it (white on #3987e5 had 3.6 : 1). */
         --accent:     var(--series-1);
         --accent-text: #5aaaff;   /* the classic blue as text on its dark surfaces (4.3 : 1 bare) */
+        --critical-text: #ef5f5f; /* and the red, taken from the light look (3.3 : 1 bare) */
         --accent-2:   var(--series-1);
         --accent-ink: #04161d;
         --data-color:     var(--series-1);
@@ -3684,6 +3727,7 @@ input[type="checkbox"].menu-toggle { display: none; }
        on it (white on #3987e5 had 3.6 : 1). */
     --accent:     var(--series-1);
     --accent-text: #5aaaff;   /* the classic blue as text on its dark surfaces (4.3 : 1 bare) */
+    --critical-text: #ef5f5f; /* and the red, taken from the light look (3.3 : 1 bare) */
     --accent-2:   var(--series-1);
     --accent-ink: #04161d;
     --data-color:     var(--series-1);
@@ -3749,12 +3793,12 @@ input[type="checkbox"].menu-toggle { display: none; }
     color: var(--ink-series-1);
 }
 [data-skin="classic"] .session-more strong { color: var(--ink-series-1); }
-[data-skin="classic"] .session-more .session-more-note { color: rgb(255 255 255 / 82%); }
+[data-skin="classic"] .session-more .session-more-note { color: var(--ink-series-1); }
 
 /* The main button had an outline and a full colour. */
 [data-skin="classic"] .btn.primary {
-    background: var(--series-1);
-    border: 1px solid var(--series-1);
+    background: var(--accent);
+    border: 1px solid var(--accent);
     padding: 8px 15px;
     font-weight: 550;
 }
@@ -4219,7 +4263,6 @@ table.forget-table form { display: inline; }
     overflow: hidden;
     background: var(--surface-2);
 }
-.poster-small img { width: 100%; height: 100%; object-fit: cover; display: block; }
 
 /* A bulk assignment: a row = an archived item and the target picker next to it. */
 .assignment-rows { display: grid; gap: 14px; }
@@ -4237,10 +4280,8 @@ table.forget-table form { display: inline; }
 
 /* Archive windows (assigning, deleting) have two steps in one form:
    the choice and the confirmation. The form and the visible step stretch to the window's height,
-   so only the list scrolls and the footer with the buttons stays at the bottom. `display` only
-   on a step without `hidden` - otherwise it would override the browser's hiding. */
-.modal-steps { display: flex; flex-direction: column; flex: 1; min-height: 0; }
-.modal-step:not([hidden]) { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+   so only the list scrolls and the footer with the buttons stays at the bottom (.modal-steps and .modal-step above,
+   with .modal-scrolling). `display` only on a step without `hidden` - otherwise it would override the browser's hiding. */
 
 /* The recap: an archived item → the chosen target, both with a poster. */
 .recap { list-style: none; margin: 0; padding: 0; display: grid; gap: 12px; }
@@ -4294,7 +4335,7 @@ table.forget-table form { display: inline; }
 #modal-api-docs .api-area { display: block; margin-top: 3px; color: var(--text-muted); font-size: 12.5px; }
 
 /* A value a form refused, under its field (Settings -> Database, the pool's ceiling). */
-.field-error { color: var(--critical, #e5484d); font-size: 13px; margin: 4px 0 0; }
+.field-error { color: var(--critical-text); font-size: 13px; margin: 4px 0 0; }
 
 /* Text for screen readers only - a page's level-one heading where the page shows none (audit 14 Dec 2026). */
 .visually-hidden {

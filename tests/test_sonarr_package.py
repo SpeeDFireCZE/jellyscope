@@ -10,8 +10,7 @@ state; here also the live downloads, posters and the list of titles). Guarded:
     the package imports first in a clean process;
 (d) no file has more than 600 lines;
 (e) Sonarr uses the shared core from services.py;
-(f) "already running" is the very template of services.py - the registry compares it by identity;
-(g) the demo's made-up Sonarr (demo.py) lives in the package but not at the door: the registry imports it only in
+(f) the demo's made-up Sonarr (demo.py) lives in the package but not at the door: the registry imports it only in
     the demo mode (registry._demo), so `import jellyscope.arr.sonarr` never loads it.
 
 Run:
@@ -37,7 +36,7 @@ SUBMODULES: dict[str, list[str]] = {
     "client": ["NAME", "SonarrError", "SonarrClient"],
     "settings": ["stored_settings", "is_connected", "save_settings", "check_connection"],
     "sync": ["event_from_history", "synchronize", "refresh_counts", "sync_running", "sync_state", "event_count",
-             "delete_data", "delete_downloaded_data"],
+             "delete_downloaded_data"],
     "live": ["live_state"],
     # The live downloads for the card "Stahuje se" (downloading).
     "progress": ["download_state"],
@@ -150,16 +149,7 @@ except ImportError as error:
     check(False, f"jellyscope.services and jellyscope.arr.sonarr.settings import ({error})")
 
 print()
-print("--- (f) already running ---")
-try:
-    sync = importlib.import_module("jellyscope.arr.sonarr.sync")
-    check(getattr(sync, "ALREADY_RUNNING", None) is services.SYNC_ALREADY_RUNNING,
-          "sync.ALREADY_RUNNING is the template of services.py itself (the registry compares it by identity)")
-except ImportError as error:
-    check(False, f"jellyscope.arr.sonarr.sync imports ({error})")
-
-print()
-print("--- (g) the made-up Sonarr is not at the door ---")
+print("--- (f) the made-up Sonarr is not at the door ---")
 door_source = (PACKAGE / "__init__.py").read_text(encoding="utf-8")
 door_imports = {node.module for node in ast.walk(ast.parse(door_source)) if isinstance(node, ast.ImportFrom) and node.level == 1}
 check(not door_imports & set(NOT_AT_THE_DOOR), f"the door imports none of {sorted(NOT_AT_THE_DOOR)} ({sorted(door_imports)})")

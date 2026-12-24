@@ -168,6 +168,40 @@ check(result.get("items") == TOTAL, f"all {TOTAL} items went through ({result.ge
 
 
 print()
+print("--- Stop clicked in the last steps of a sync: the analysis of the files does not start ---")
+# The flag is read between libraries. Clicked while the imported history was being linked, the page promised a stop, the
+# sync ended "ok" and the analysis of every file began, forgot the flag and ran for hours (22 Dec 2026).
+from jellyscope import importers, tasks  # noqa: E402
+
+real_link = importers.link_imported_history
+analysed: list[bool] = []
+
+
+async def link_and_stop(*args: Any, **kwargs: Any) -> Any:
+    scanner.request_stop()
+    return await real_link(*args, **kwargs)
+
+
+async def analysis(**kwargs: Any) -> dict[str, Any]:
+    analysed.append(True)
+    return {"status": "ok", "ok": 0}
+
+
+db.set_setting("tech_source", "ffprobe")
+link_back = substitute(importers, "link_imported_history", link_and_stop)
+put_back = substitute(scanner, "run_tech_scan", analysis)
+try:
+    stopped = asyncio.run(tasks._run_sync())
+    link_back()
+    whole = asyncio.run(tasks._run_sync())
+finally:
+    link_back()
+    put_back()
+    db.set_setting("tech_source", "jellyfin")
+check(stopped.get("status") == "stopped", f"the task says it was stopped ({stopped.get('status')})")
+check(whole.get("status") == "ok" and analysed == [True], f"only the sync nobody stopped goes on to the analysis ({whole.get('status')}, {len(analysed)})")
+
+print()
 print("--- stopping does not work when nothing runs ---")
 check(scanner.request_stop() is False, "request_stop() returns False")
 check(not scanner.stop_requested(), "and does not set the flag")

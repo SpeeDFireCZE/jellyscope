@@ -36,6 +36,8 @@ _tmp = tempfile.mkdtemp()
 os.environ["JELLYSCOPE_HOME"] = str(_tmp)
 os.environ["DATABASE_PATH"] = str(Path(_tmp) / "dup.db")
 
+import httpx  # noqa: E402
+
 from jellyscope import db, importers  # noqa: E402
 
 failures = 0
@@ -81,30 +83,15 @@ PBR_ROWS = [
 
 def import_pbr(min_seconds: int = 60) -> dict[str, Any]:
     """Run the import from Playback Reporting with a substituted answer of the server."""
-    class FakeAnswer:
-        status_code = 200
+    def answer(request: httpx.Request) -> httpx.Response:
+        # A check on the occasion: only SELECT may go in here too.
+        query = json.loads(request.content).get("CustomQueryString", "")
+        assert query.upper().startswith("SELECT"), query
+        return httpx.Response(200, json={"colums": PBR_COLUMNS, "results": PBR_ROWS})
 
-        def json(self) -> dict[str, Any]:
-            return {"colums": PBR_COLUMNS, "results": PBR_ROWS}
-
-    class FakeHttp:
-        """Stands in for the httpx client inside JellyfinClient."""
-
-        async def post(self, path: str, json: Any = None) -> FakeAnswer:
-            # A check on the occasion: only SELECT may go in here too.
-            query = (json or {}).get("CustomQueryString", "")
-            assert query.upper().startswith("SELECT"), query
-            return FakeAnswer()
-
-    class FakeClient:
+    class FakeClient(importers.JellyfinClient):
         def __init__(self, *a: Any, **k: Any) -> None:
-            self._client = FakeHttp()
-
-        async def __aenter__(self) -> "FakeClient":
-            return self
-
-        async def __aexit__(self, *a: Any) -> bool:
-            return False
+            super().__init__("http://jellyfin.test", "key", transport=httpx.MockTransport(answer))
 
     original = importers.JellyfinClient
     substitute(importers, "JellyfinClient", FakeClient)

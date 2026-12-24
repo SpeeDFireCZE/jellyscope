@@ -1,6 +1,33 @@
 {% extends "base.html" %}
-{% from "_macros.html" import tile, tech_badge, method_badge, transcode_description, target_picker, link with context %}
+{% from "_macros.html" import chosen, tile, tech_badge, method_badge, transcode_description, target_picker, link with context %}
 {% block title %}{{ item.name }} &middot; Jellyscope{% endblock %}
+
+{# Languages the file name promised, but they cannot be assigned
+   to a particular stream - see scanner.fill_languages_from_name.
+   The statistics know them, so let it be seen where they come from. #}
+{% macro from_file_name(codes) %}
+{% if codes %}
+    &middot; {{ _("from the file name") }}:
+    {% for lang_code in codes.split(',') %}
+        {{ lang.display(lang_code) }}{% if not loop.last %},{% endif %}
+    {% endfor %}
+{% endif %}
+{% endmacro %}
+
+{# The cell with the language of an audio or subtitle track. #}
+{% macro track_language(s) %}
+<td class="strong">
+    {{ lang.display(s.language) }}
+    <span class="muted">{{ s.language | upper }}</span>
+    {# The file does not state the language and it was filled from the library -
+       so it shows this is not a figure from the file. #}
+    {% if s.language_source == 'jellyfin' %}
+        <span class="muted" title="{{ _("The file does not state a language; filled in from Jellyfin.") }}">{{ _("from Jellyfin") }}</span>
+    {% elif s.language_source == 'name' %}
+        <span class="muted" title="{{ _("Neither the file nor Jellyfin knows the language, so this is a guess from the file name. The name tells which languages are in the file, not which track is which.") }}">{{ _("guessed from the name") }}</span>
+    {% endif %}
+</td>
+{% endmacro %}
 
 {% block content %}
 <div class="page-head">
@@ -90,7 +117,7 @@
             {% if item.path %}<small style="word-break:break-all">{{ item.path }}</small>{% endif %}
         </span>
         <p class="dialog-label">{{ _("To the title") }}</p>
-        {{ target_picker('target') }}
+        {{ target_picker('target', same_title) }}
         <p class="card-note" style="margin-top:14px">
             {{ _("The playback history and statistics move to the chosen title and the archived item is deleted. A database backup is taken right before.") }}
             {% if summary.plays %}{{ _n("Moving {n} playbacks.", summary.plays) }}{% endif %}
@@ -183,9 +210,9 @@
                item in Jellyfin, so its chip leads to its address. Only
                this card and the streams change; the header and the playback belong to the title. #}
             {% if files_of_item %}
-            <div class="filter-chips" style="margin-bottom:14px">
+            <div class="filters" style="margin-bottom:14px">
                 {% for s in files_of_item %}
-                <a class="chip {{ 'active' if s.active }}"
+                <a {{ chosen(s.active) }}
                    data-keep-scroll {% if s.path %}title="{{ s.path }}"{% endif %}
                    href="{{ s.href }}">
                     {{ s.name or (s.height | resolution(s.width)) }}
@@ -223,7 +250,7 @@
         <div class="card">
             <div class="card-head">
                 <h2>{{ _("Video#picture") }}</h2>
-                <p class="card-note">{{ streams.Video | length }} {{ _("track") }}</p>
+                <p class="card-note">{{ _n("{n} video tracks", streams.Video | length) }}</p>
             </div>
             {% if streams.Video %}
             <div class="table-wrap">
@@ -257,15 +284,7 @@
                 <h2>{{ _("Audio tracks") }}</h2>
                 <p class="card-note">
                     {{ streams.Audio | length }} {{ _("total") }}
-                    {# A language the file name promised, but it cannot be assigned
-                       to a particular stream - see scanner.fill_languages_from_name.
-                       The statistics know it, so let it be seen where it comes from. #}
-                    {% if item.audio_from_name %}
-                        &middot; {{ _("from the file name") }}:
-                        {% for lang_code in item.audio_from_name.split(',') %}
-                            {{ lang.display(lang_code) }}{% if not loop.last %},{% endif %}
-                        {% endfor %}
-                    {% endif %}
+                    {{ from_file_name(item.audio_from_name) }}
                 </p>
             </div>
             {% if streams.Audio %}
@@ -279,17 +298,7 @@
                     {% for s in streams.Audio %}
                     <tr>
                         <td class="muted">{{ s.stream_index }}</td>
-                        <td class="strong">
-                            {{ lang.display(s.language) }}
-                            <span class="muted">{{ s.language | upper }}</span>
-                            {# The file does not state the language and it was filled from the library -
-                               so it shows this is not a figure from the file. #}
-                            {% if s.language_source == 'jellyfin' %}
-                                <span class="muted" title="{{ _("The file does not state a language; filled in from Jellyfin.") }}">{{ _("from Jellyfin") }}</span>
-                            {% elif s.language_source == 'name' %}
-                                <span class="muted" title="{{ _("Neither the file nor Jellyfin knows the language, so this is a guess from the file name. The name tells which languages are in the file, not which track is which.") }}">{{ _("guessed from the name") }}</span>
-                            {% endif %}
-                        </td>
+                        {{ track_language(s) }}
                         <td>{{ (s.codec or '-') | upper }}</td>
                         <td class="num">
                             {% if s.channels %}{{ s.channels }}{% if s.channel_layout %}
@@ -317,12 +326,7 @@
                 <h2>{{ _("Subtitles") }}</h2>
                 <p class="card-note">
                     {{ streams.Subtitle | length }} {{ _("total") }}
-                    {% if item.subtitle_from_name %}
-                        &middot; {{ _("from the file name") }}:
-                        {% for lang_code in item.subtitle_from_name.split(',') %}
-                            {{ lang.display(lang_code) }}{% if not loop.last %},{% endif %}
-                        {% endfor %}
-                    {% endif %}
+                    {{ from_file_name(item.subtitle_from_name) }}
                 </p>
             </div>
             {% if streams.Subtitle %}
@@ -336,17 +340,7 @@
                     {% for s in streams.Subtitle %}
                     <tr>
                         <td class="muted">{{ s.stream_index }}</td>
-                        <td class="strong">
-                            {{ lang.display(s.language) }}
-                            <span class="muted">{{ s.language | upper }}</span>
-                            {# The file does not state the language and it was filled from the library -
-                               so it shows this is not a figure from the file. #}
-                            {% if s.language_source == 'jellyfin' %}
-                                <span class="muted" title="{{ _("The file does not state a language; filled in from Jellyfin.") }}">{{ _("from Jellyfin") }}</span>
-                            {% elif s.language_source == 'name' %}
-                                <span class="muted" title="{{ _("Neither the file nor Jellyfin knows the language, so this is a guess from the file name. The name tells which languages are in the file, not which track is which.") }}">{{ _("guessed from the name") }}</span>
-                            {% endif %}
-                        </td>
+                        {{ track_language(s) }}
                         <td>{{ (s.codec or '-') | upper }}</td>
                         <td class="muted truncate">{{ s.title or '' }}</td>
                         <td>

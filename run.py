@@ -37,7 +37,7 @@ def _outage_mode(config, error: Exception) -> int:
     return 1
 
 
-def main() -> int:
+def main(log_level: str = "info") -> int:
     # Everything the app creates is for its user only: the database holds the apps' keys and passwords readably,
     # the logs and backups the same. With the usual umask 022 they were readable to every account on the machine.
     os.umask(0o077)
@@ -67,43 +67,40 @@ def main() -> int:
     if added:
         print(f"Columns added to the database: {', '.join(added)}")
 
-    # The demo mode in a container: the image runs this file, not demo.py, so
-    # the demo would start empty - and because nothing is stored in it, not
-    # even an administrator could be created in it. So the data are prepared
-    # here. It does not touch a regular installation: without JELLYSCOPE_DEMO
-    # nothing happens at all.
+    from jellyscope import __version__, demodata, services
+
+    # The demo mode (demo.py, or JELLYSCOPE_DEMO=1 in a container): nothing is
+    # stored in it, not even an administrator could be created, so the data
+    # are prepared here. Switched off, its made-up data go out of the way.
     demo = None
     if config.demo_mode:
-        from jellyscope import demodata
-
         try:
-            demo = demodata.prepare(quiet=True)
+            demo = demodata.prepare()
         except demodata.NotADemoDatabase as refusal:
             # Not the demo's database - it would be wiped (audit 14 Dec 2026, A9-02). Said where it is read: the
             # log of the container or the service.
             print(f"Jellyscope does not start in the demo mode: {refusal}", file=sys.stderr)
             return 1
-
-    database = db.database_config()
-    from jellyscope import services
-
-    jellyfin_url, jellyfin_key = db.jellyfin_connection()
+    else:
+        aside = demodata.put_aside_when_switched_off()
+        if aside is not None:
+            db.init_db()
+            print(f"The database held only the demo's made-up data. It was put aside as {aside}, and Jellyscope starts with an empty one.")
 
     # The version right on the first line: in a container `docker compose logs`
     # is the only place where it can be found out whether what a person copied
     # a moment ago is running - the image does not rebuild by itself.
-    from jellyscope import __version__
-
     print(f"Jellyscope {__version__} starts at  http://{config.host}:{config.port}")
-    print(f"Database:               {database.describe()}")
+    print(f"Database:               {db.database_config().describe()}")
 
     if demo is not None:
         print("Demo:                   " + (
             f"{demo['items']} titles, {demo['plays']} playbacks prepared"
             if demo["items"] else "the made-up data is in the database already")
             + " (nothing is stored in it)")
+        print(f"Sign in:                {demodata.DEMO_USERNAME} / {demodata.DEMO_PASSWORD}")
         # The made-up *Arr apps and Seerr the demo connected, with what each
-        # holds - also when an earlier start made them (as demo.py prints them).
+        # holds - also when an earlier start made them.
         from jellyscope import demo_apps
 
         apps = demo_apps.summary()
@@ -116,6 +113,7 @@ def main() -> int:
     # is therefore NOT a reason to refuse the start: the user needs to get into
     # the interface to fill it in. We only point it out. The demo's Jellyfin is
     # made up inside the process: its address is no server to try.
+    jellyfin_url, jellyfin_key = db.jellyfin_connection()
     if demo is not None:
         print("Jellyfin:               made up inside the demo (nothing goes to the network)")
     elif jellyfin_url and jellyfin_key:
@@ -149,7 +147,7 @@ def main() -> int:
         # collector running in the background (it starts the application
         # twice), so we leave it off here.
         reload=False,
-        log_level="info",
+        log_level=log_level,
         proxy_headers=bool(forwarded),
         forwarded_allow_ips=forwarded or None,
         # Without colour escape sequences - in supervisord's log they would only get in the way.

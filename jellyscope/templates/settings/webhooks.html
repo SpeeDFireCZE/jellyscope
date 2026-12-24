@@ -40,6 +40,9 @@
             <input type="checkbox" name="events" value="{{ event }}" {{ 'checked' if hook and event in hook.events }}>
             <span>{{ _(webhook_labels[event]) }} <code class="muted">{{ event }}</code></span>
         </label>
+        {% if event in webhook_needs %}
+        <p class="hint">{{ _(webhook_needs[event][0]) }} <a href="/settings?section={{ webhook_needs[event][1] }}">{{ _("Open") }}</a></p>
+        {% endif %}
         {% endfor %}
     </fieldset>
     {% endfor %}

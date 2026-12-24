@@ -9,19 +9,20 @@ together under ONE entry of it - now.py, where `pending` and `latest_requests` a
 pending requests' rows (`_read_pending`) and the names of titles the table does not know yet
 (`_add_titles`, looked up once for both cards).
 
-An unavailable Seerr does not bring the page down: `dostupny: False` and the error (without the key,
+An unavailable Seerr does not bring the page down: `available: False` and the error (without the key,
 translated on every read - the cache is shared and everyone reads it in their own language); the
 statistics from the database still show.
 """
 from __future__ import annotations
 
 import asyncio
+import contextlib
 from datetime import UTC, datetime
 from typing import Any
 
 from .. import db
-from ..jellyfin import id_without_dashes as normalize_id
-from ..services import utc_time, integer
+from ..jellyfin import id_without_dashes
+from ..services import LIVE_TIMEOUT, utc_time, integer
 from .client import SeerrClient, SeerrError, _tmdb_id
 
 TTL = 60.0              # seconds in the cache (now.py)
@@ -66,9 +67,10 @@ def _rows(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
     in the library, see cards_seerr.py), `is_4k` for the badge.
     """
     ids = [r["id"] for r in records]
-    titles = {r["id"]: r["title"] for r in db.query_all_in(
-        "SELECT id, title FROM seerr_request WHERE title <> '' AND id IN ({})", ids)}
-    viewers = {normalize_id(r["id"]): (str(r["id"]), str(r["name"])) for r in db.query_all("SELECT id, name FROM users")}
+    # By the title too: a Seerr installed anew gives a new request the number of an old one (seerr/sync.py).
+    titles = {(r["id"], r["tmdb_id"]): r["title"] for r in db.query_all_in(
+        "SELECT id, tmdb_id, title FROM seerr_request WHERE title <> '' AND id IN ({})", ids)}
+    viewers = {id_without_dashes(r["id"]): (str(r["id"]), str(r["name"])) for r in db.query_all("SELECT id, name FROM users")}
     now = datetime.now(UTC).replace(tzinfo=None)
     rows = []
     for record in records:
@@ -76,7 +78,7 @@ def _rows(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
         requested_by = record.get("requestedBy")
         requested_by = requested_by if isinstance(requested_by, dict) else {}
         created = utc_time(record.get("createdAt"))
-        user_id, user_name = (viewers.get(normalize_id(requested_by.get("jellyfinUserId")))
+        user_id, user_name = (viewers.get(id_without_dashes(requested_by.get("jellyfinUserId")))
                               or ("", str(requested_by.get("displayName") or "")))
         media = record.get("media")
         media = media if isinstance(media, dict) else {}
@@ -86,9 +88,9 @@ def _rows(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
             "request_id": record["id"],
             "media_type": str(record.get("type") or ""),
             "tmdb_id": tmdb,
-            "jellyfin_id": normalize_id(media.get("jellyfinMediaId4k" if is_4k else "jellyfinMediaId")),
+            "jellyfin_id": id_without_dashes(media.get("jellyfinMediaId4k" if is_4k else "jellyfinMediaId")),
             "is_4k": is_4k,
-            "title": titles.get(record["id"]) or "",
+            "title": titles.get((record["id"], tmdb)) or "",
             "created_at": created,
             "waiting_seconds": max(0, int((now - datetime.strptime(created, db.TIME_FORMAT)).total_seconds()))
             if created else None,
@@ -103,8 +105,9 @@ async def _add_titles(client: SeerrClient, rows: list[dict[str, Any]]) -> None:
 
     The live card exists for the fresh requests - "TMDB 603" tells the admin nothing. It asks Seerr
     (which takes the name from TMDB), the oldest requests first, at most MAX_TITLES per load and
-    CONCURRENT at once: the page waits for the answer. What it found it remembers (`_TITLES`, with the
-    poster path), so the next load fills in only the rest. A failed look-up leaves "TMDB id".
+    CONCURRENT at once: the page waits for the answer - for all of them together no longer than for one (when TMDB
+    is out of Seerr's reach every name hangs, and four rounds of them were twelve seconds). What it found it remembers
+    (`_TITLES`, with the poster path), so the next load fills in only the rest. A failed look-up leaves "TMDB id".
     """
     def known(row: dict[str, Any]) -> str:
         return (_TITLES.get((row["media_type"], row["tmdb_id"])) or {}).get("name", "")
@@ -123,7 +126,9 @@ async def _add_titles(client: SeerrClient, rows: list[dict[str, Any]]) -> None:
         if title["name"]:
             _TITLES[(media_type, tmdb_id)] = title
 
-    await asyncio.gather(*(one(media_type, tmdb_id) for media_type, tmdb_id in missing[:MAX_TITLES]))
+    with contextlib.suppress(TimeoutError):            # what does not come in time is looked up at the next load
+        async with asyncio.timeout(LIVE_TIMEOUT.read):
+            await asyncio.gather(*(one(media_type, tmdb_id) for media_type, tmdb_id in missing[:MAX_TITLES]))
     if len(_TITLES) > MAX_REMEMBERED:        # a safeguard: the memory does not grow for ever
         _TITLES.clear()
     for row in rows:

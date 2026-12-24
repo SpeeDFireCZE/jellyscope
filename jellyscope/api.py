@@ -41,8 +41,6 @@ ended. See record_use().
 """
 from __future__ import annotations
 
-import sys
-
 import functools
 import hashlib
 import json
@@ -50,13 +48,14 @@ import logging
 import secrets
 import threading
 import time
+from collections.abc import Callable
 from datetime import date, datetime, timedelta, UTC
-from typing import Any
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Request
 
 from . import (access, accounts, api_endpoints, api_query, applog, db, dialect, formatting, i18n,
-               insights, scanner, stats)
+               insights, scanner, stats, web_sessions)
 from .api_query import ApiError
 
 log = logging.getLogger("jellyscope.api")
@@ -120,6 +119,23 @@ CONVERSION_KEY_AREAS = "conversion_key_areas"
 KEY_AREAS_UNTIL_1_9 = frozenset({"charts", "library", "library_who", "network", "now_playing", "overview", "users"})
 
 
+def _change_root_keys(done_key: str, change: Callable[[set[str]], set[str] | None]) -> bool:
+    """One-off at start: `change` gives a root key with rights of its own its new areas (None = it stays as it is).
+    True = it ran now."""
+    if db.get_setting(done_key, ""):
+        return False
+    rows = db.query_all("SELECT id, permissions FROM api_tokens WHERE account_id IS NULL AND permissions IS NOT NULL")
+    with db.connect() as conn:
+        for row in rows:
+            rights = key_permissions(row["permissions"])
+            areas = change(rights["areas"])
+            if areas is not None:
+                conn.execute("UPDATE api_tokens SET permissions = ? WHERE id = ?",
+                             (pack_key_permissions(areas, rights["anonymise"], rights["history"]), row["id"]))
+    db.set_setting(done_key, "1")
+    return True
+
+
 def drop_unusable_key_areas() -> bool:
     """One-off at start: stored rights of root keys keep only areas a key can use.
 
@@ -128,20 +144,7 @@ def drop_unusable_key_areas() -> bool:
     address in the API (languages, say), an old key would get it without the administrator
     ever seeing the box ticked. So they go from the database too, once. True = it ran now.
     """
-    if db.get_setting(CONVERSION_KEY_AREAS, ""):
-        return False
-    rows = db.query_all("SELECT id, permissions FROM api_tokens WHERE account_id IS NULL AND permissions IS NOT NULL")
-    with db.connect() as conn:
-        for row in rows:
-            rights = key_permissions(row["permissions"])
-            if rights is None:
-                continue
-            packed = pack_key_permissions(set(rights["areas"]) & KEY_AREAS_UNTIL_1_9, rights["anonymise"], rights["history"])
-            if packed != row["permissions"]:
-                conn.execute("UPDATE api_tokens SET permissions = ? WHERE id = ?", (packed, row["id"]))
-        conn.commit()
-    db.set_setting(CONVERSION_KEY_AREAS, "1")
-    return True
+    return _change_root_keys(CONVERSION_KEY_AREAS, lambda areas: areas & KEY_AREAS_UNTIL_1_9)
 
 
 CONVERSION_NETWORK_KEYS = "conversion_network_origin_keys"
@@ -153,20 +156,7 @@ def add_network_origin_to_keys() -> bool:
     The countries of /api/v1/bandwidth belong to the sub-area since 27. 11. 2026 (access.split_network_rights does the
     groups and accounts); a key that had them keeps them until the administrator unticks it. True = it ran now.
     """
-    if db.get_setting(CONVERSION_NETWORK_KEYS, ""):
-        return False
-    rows = db.query_all("SELECT id, permissions FROM api_tokens WHERE account_id IS NULL AND permissions IS NOT NULL")
-    with db.connect() as conn:
-        for row in rows:
-            rights = key_permissions(row["permissions"])
-            if rights is None or "network" not in rights["areas"]:
-                continue
-            conn.execute("UPDATE api_tokens SET permissions = ? WHERE id = ?",
-                         (pack_key_permissions(set(rights["areas"]) | {"network_origin"}, rights["anonymise"],
-                                               rights["history"]), row["id"]))
-        conn.commit()
-    db.set_setting(CONVERSION_NETWORK_KEYS, "1")
-    return True
+    return _change_root_keys(CONVERSION_NETWORK_KEYS, lambda areas: areas | {"network_origin"} if "network" in areas else None)
 
 
 def _fingerprint(token: str) -> str:
@@ -199,7 +189,6 @@ def create_token(name: str, account_id: int | None = None,
             (name, _fingerprint(token), token[:PREVIEW_CHARS], db.utcnow(), account_id,
              permissions if account_id is None else None, ACTIVE),
         )
-        conn.commit()
     log.info("API token %s created", name or "-")
     # "display_name" for people (the reader's language), "name" as stored (for the English log).
     return {"token": token, "display_name": display_name(name), "name": name, "id": token_id}
@@ -320,7 +309,6 @@ def save_key_permissions(token_id: int, permissions: str | None) -> dict[str, An
         return None
     with db.connect() as conn:
         conn.execute("UPDATE api_tokens SET permissions = ? WHERE id = ?", (permissions, token_id))
-        conn.commit()
     return {"display_name": display_name(row["name"]), "name": row["name"], "before": row["permissions"]}
 
 
@@ -340,7 +328,6 @@ def _set_state(token_id: int, state: str) -> str:
         return ""
     with db.connect() as conn:
         conn.execute("UPDATE api_tokens SET status = ? WHERE id = ?", (state, token_id))
-        conn.commit()
     if state == DISABLED:
         log.info("API token %s disabled", row["name"] or "-")
     else:
@@ -365,13 +352,14 @@ def revoke_token(token_id: int) -> str:
         return ""
     with db.connect() as conn:
         conn.execute("DELETE FROM api_tokens WHERE id = ?", (token_id,))
-        conn.commit()
     log.info("API token %s revoked", row["name"] or "-")
     return display_name(row["name"])
 
 
 def _mark_use(row: dict[str, Any]) -> None:
-    """Writes "last used" - but not at every request."""
+    """Writes "last used" - but not at every request, and on the side: under another writer's lock (a VACUUM, a restore,
+    a long import) it is skipped after a moment. The API only reads - it used to wait 15 s for the lock and then answer
+    500, every minute anew."""
     last_used = row.get("last_used_at")
     if last_used:
         try:
@@ -381,10 +369,7 @@ def _mark_use(row: dict[str, Any]) -> None:
                 return
         except ValueError:
             pass
-    with db.connect() as conn:
-        conn.execute("UPDATE api_tokens SET last_used_at = ? WHERE id = ?",
-                     (db.utcnow(), row["id"]))
-        conn.commit()
+    web_sessions.side_write("UPDATE api_tokens SET last_used_at = ? WHERE id = ?", (db.utcnow(), row["id"]))
 
 
 def token_from_header(request: Request) -> str:
@@ -511,6 +496,11 @@ def _substitute_account(rights: dict[str, Any]) -> dict[str, Any]:
                 rights["areas"], rights["anonymise"], rights["history"])}
 
 
+def _opened(token: dict[str, Any]) -> list[str]:
+    """The addresses the key opens, as the guide writes them; the index (two paths lead to it) once."""
+    return [path.replace("{item_id}", "{id}") for path in ADDRESS_AREAS if path != "/api/v1" and _may(token, path)]
+
+
 def root_key_paths(permissions: str | None) -> list[str]:
     """API addresses a root key with these rights really opens.
 
@@ -524,8 +514,7 @@ def root_key_paths(permissions: str | None) -> list[str]:
     else:
         token = {"role": access.READER, "account": _substitute_account(unpacked),
                  "history": unpacked["history"]}
-    return [path.replace("{item_id}", "{id}") for path in ADDRESS_AREAS
-            if path not in ("/api/v1", "/api/v1/") and _may(token, path)]
+    return [path for path in _opened(token) if path != "/api/v1/"]
 
 
 def allowed_paths(account: dict[str, Any] | None) -> list[str]:
@@ -537,8 +526,7 @@ def allowed_paths(account: dict[str, Any] | None) -> list[str]:
     # The history as verify_token computes it for an account's key - otherwise the guide would offer the addresses with
     # people's plays to an account whose key gets 403 there.
     token = {"role": access.role(account), "account": account, "history": access.sees_history(account)}
-    return [path.replace("{item_id}", "{id}") for path in ADDRESS_AREAS
-            if path != "/api/v1" and _may(token, path)]
+    return _opened(token)
 
 
 def may_open_path(request: Request,
@@ -566,6 +554,12 @@ def request_query(request: Request,
     path = getattr(request.scope.get("route"), "path", "")
     return api_query.parse(list(request.query_params.multi_items()),
                            KNOWN_PARAMS.get(path, set()), LISTS.get(path, {}))
+
+
+# What an address asks for: the key (its account, role and history) and the checked query. Every one asks for the query,
+# even one without parameters - an unknown parameter is a 400 everywhere.
+Token = Annotated[dict[str, Any], Depends(may_open_path)]
+Question = Annotated[api_query.Query, Depends(request_query)]
 
 
 def _query_days(query: api_query.Query, default: int = 30) -> int:
@@ -660,8 +654,7 @@ def record_use(key: dict[str, Any], path: str, ip: str, status: int) -> None:
 
 @router.get("")
 @router.get("/")
-def index(token: dict[str, Any] = Depends(may_open_path),
-          query: api_query.Query = Depends(request_query)) -> dict[str, Any]:
+def index(token: Token, query: Question) -> dict[str, Any]:
     """What the API can do. So it does not have to be looked up in the documentation.
 
     Only the addresses this key may open - what would return 403 has no
@@ -693,8 +686,8 @@ def index(token: dict[str, Any] = Depends(may_open_path),
 def _file(row: dict[str, Any]) -> dict[str, Any]:
     """The path and the tmdb id - for every item (file) the API returns.
 
-    For an episode `tmdb_id` is the id of the **series**: an episode itself
-    usually has no id of its own in TMDB and Jellyscope stores the series' one.
+    For an episode `tmdb_id` is the id of the **series**: Jellyfin gives an
+    episode itself none and Jellyscope stores the series' one.
     Which episode it is, the season and the episode number beside it say -
     only together they are the episode's address in TMDB. For everything else
     both are None: a music track has the track number in `index_number` and
@@ -725,8 +718,7 @@ def _title(row: dict[str, Any]) -> dict[str, Any]:
         **_file(row),
         "size_bytes": row.get("size_bytes"),
         "size_human": _size_human(row.get("size_bytes") or 0),
-        "resolution": (f"{row.get('width')}x{row.get('height')}"
-                       if row.get("width") and row.get("height") else None),
+        "resolution": _resolution(row),
         "video_codec": row.get("video_codec"),
         "added_at": row.get("date_created"),
     }
@@ -818,8 +810,8 @@ def path_fields(paths: list[str]) -> dict[str, dict[str, dict[str, str]]]:
 
 
 @router.get("/libraries")
-def libraries(query: api_query.Query = Depends(request_query)) -> dict[str, Any]:
-    """Every library on its own - what the cards on the Library page are."""
+def libraries(query: Question) -> dict[str, Any]:
+    """Every video library on its own - the cards of the Library page (music and books have their own addresses)."""
     limit = _query_limit(query, None, 500)
     cards = [{
         "id": k["id"],
@@ -829,13 +821,13 @@ def libraries(query: api_query.Query = Depends(request_query)) -> dict[str, Any]
         "size_bytes": int(k.get("size_bytes") or 0),
         "size_human": _size_human(int(k.get("size_bytes") or 0)),
         "runtime_hours": round(float(k.get("hours") or 0), 1),
-    } for k in stats.library_cards() if k["kind"] == "video"]     # video libraries, as the API always listed
+    } for k in stats.library_cards() if k["kind"] == "video" and not k["removed"]]     # the video ones in Jellyfin, as always
     cards = api_query.apply(cards, *query.for_list("libraries"), limit)
     return {"count": len(cards), "libraries": cards}
 
 
 @router.get("/top-items")
-def most_watched(query: api_query.Query = Depends(request_query)) -> dict[str, Any]:
+def most_watched(query: Question) -> dict[str, Any]:
     """The most watched titles over a period. A series' episodes add up."""
     days = _query_days(query)
     limit = _query_limit(query, 10, 200)
@@ -856,7 +848,7 @@ def most_watched(query: api_query.Query = Depends(request_query)) -> dict[str, A
 
 
 @router.get("/least-played")
-def least_played(query: api_query.Query = Depends(request_query)) -> dict[str, Any]:
+def least_played(query: Question) -> dict[str, Any]:
     """Files from the least played: zeros first, among them the biggest first.
 
     The play count is over the period, the last play over the whole history -
@@ -894,7 +886,7 @@ def least_played(query: api_query.Query = Depends(request_query)) -> dict[str, A
 
 
 @router.get("/unwatched")
-def unwatched(query: api_query.Query = Depends(request_query)) -> dict[str, Any]:
+def unwatched(query: Question) -> dict[str, Any]:
     """What was not played at all over the period - and how much space it takes.
 
     The most valuable number Jellyscope has: the share of the library nobody
@@ -903,6 +895,9 @@ def unwatched(query: api_query.Query = Depends(request_query)) -> dict[str, Any]
 
     With a filter the count, the size and the share are computed only from the
     chosen rows (before the limit) - "how much space the unwatched takes in this folder".
+
+    `history_complete` false = the history is younger than the period (it begins at `history_from`, null = there is
+    none): what was watched before is unknown, so nothing is to be deleted by this answer.
     """
     days = _query_days(query, 365)
     limit = _query_limit(query, 25, 500)
@@ -919,6 +914,8 @@ def unwatched(query: api_query.Query = Depends(request_query)) -> dict[str, Any]
                   "share_percent": round(float(dead.get("share") or 0), 1)}
     return {
         "days": days,
+        "history_from": dead["history_from"] or None,
+        "history_complete": dead["history_complete"],
         "count": totals["count"],
         "size_bytes": totals["size_bytes"],
         "size_human": totals["size_human"],
@@ -940,8 +937,7 @@ def _unused_summary(rows: list[dict[str, Any]], library_bytes: int) -> dict[str,
 
 
 @router.get("/users")
-def viewers(token: dict[str, Any] = Depends(may_open_path),
-            query: api_query.Query = Depends(request_query)) -> dict[str, Any]:
+def viewers(token: Token, query: Question) -> dict[str, Any]:
     """The viewers and how much they watched over the period.
 
     The names are here - just like on the Users page, and just like there a
@@ -959,14 +955,15 @@ def viewers(token: dict[str, Any] = Depends(may_open_path),
             "watched_hours": round(float(r.get("hours") or 0), 2),
             "transcoded_hours": round(float(r.get("transcoded_hours") or 0), 2),
             "last_seen": r.get("last_seen"),
-        } for r in _for_owner(token, stats.user_table(days))]
+        } for r in _for_owner(token, stats.user_table(days, by_name=not access.hides_names(token.get("account"))))]
     return {"days": days, "users": api_query.apply(rows, *query.for_list("users"), limit)}
 
 
 def history_user(token: dict[str, Any], query: api_query.Query) -> str | None:
     """Whose plays a history address returns: the viewer asked for (`user`), a Jellyfin viewer's key only its own.
 
-    One rule for every history of the API (playbacks, listens, readings). An empty `user=` the guide showed as
+    One rule for every history of the API (playbacks, listens, readings). The id may be written as Jellyfin's pages write
+    it too, with dashes: it is returned as the viewers' table has it. An empty `user=` the guide showed as
     "everyone" is taken as without it. With hidden names only a substitute id, as the API itself returns
     (`hidden-2`); the real id of another viewer finds nothing - otherwise it would tell who "Viewer 2" is.
     Another viewer's history for a viewer's key is a 403 - it used to be quietly rewritten to the own viewer
@@ -978,12 +975,14 @@ def history_user(token: dict[str, Any], query: api_query.Query) -> str | None:
     if own and who and accounts.bare_id(who) != accounts.bare_id(own):
         raise ApiError(403, "own_history_only",
                        "This key sees only the history of its own account.", "user")
-    return own or who
+    if own or not who:
+        return own or who
+    bare = accounts.bare_id(who)
+    return next((r["id"] for r in db.query_all("SELECT id FROM users") if accounts.bare_id(r["id"]) == bare), who)
 
 
 @router.get("/history")
-def history(token: dict[str, Any] = Depends(may_open_path),
-            query: api_query.Query = Depends(request_query)) -> dict[str, Any]:
+def history(token: Token, query: Question) -> dict[str, Any]:
     """The last plays - the newest first.
 
     The fields are listed, not `p.*`: a history row carries the address the
@@ -1132,7 +1131,7 @@ def _plays(r: dict[str, Any]) -> dict[str, Any]:
 
 
 @router.get("/recently-added")
-def recently_added(query: api_query.Query = Depends(request_query)) -> dict[str, Any]:
+def recently_added(query: Question) -> dict[str, Any]:
     """What came into the library last. The episodes of one batch are together.
 
     A series that got more episodes at once is here once - the item is the
@@ -1146,7 +1145,7 @@ def recently_added(query: api_query.Query = Depends(request_query)) -> dict[str,
 
 
 @router.get("/play-methods")
-def play_methods(query: api_query.Query = Depends(request_query)) -> dict[str, Any]:
+def play_methods(query: Question) -> dict[str, Any]:
     """Direct play against transcoding - and what people watch with.
 
     `limit` holds for both lists; without it the methods are whole and the
@@ -1172,7 +1171,7 @@ def play_methods(query: api_query.Query = Depends(request_query)) -> dict[str, A
 
 
 @router.get("/insights")
-def insights_report(query: api_query.Query = Depends(request_query)) -> dict[str, Any]:
+def insights_report(query: Question) -> dict[str, Any]:
     """The Insights page in numbers - titles worth attention.
 
     Each list is computed whole and the filter with its prefix goes over all of
@@ -1257,8 +1256,7 @@ def _resolution(row: dict[str, Any]) -> str | None:
 
 
 @router.get("/bandwidth")
-def traffic(token: dict[str, Any] = Depends(may_open_path),
-            query: api_query.Query = Depends(request_query)) -> dict[str, Any]:
+def traffic(token: Token, query: Question) -> dict[str, Any]:
     """How much data went out and where to - a summary, without single people's addresses.
 
     The filter narrows only the list of countries; the summary numbers are from all plays. Where from (home against
@@ -1270,7 +1268,7 @@ def traffic(token: dict[str, Any] = Depends(may_open_path),
     where_from = token["role"] == access.ADMIN or access.sees(token["role"], "network_origin", token["account"])
     limit = _query_limit(query, None, 500)
     overview = stats.bandwidth_summary(days)
-    origins = stats.watching_locations(days)["groups"]
+    origins = stats.watching_locations(days)["groups"] if where_from else {}
     return {
         "days": days,
         "total_bytes": int(overview.get("byte_count") or 0),
@@ -1278,7 +1276,8 @@ def traffic(token: dict[str, Any] = Depends(may_open_path),
         "transcode_bytes": int(overview.get("byte_count_transcode") or 0),
         "transcode_share_percent": float(overview.get("transcode_share") or 0),
         "peak_mbit": round(float(overview.get("peak_mbit") or 0), 2),
-        "peak_at": overview.get("peak_at"),
+        "peak_at": overview.get("peak_at"),          # a text for people, as it always was: no year, the server's zone
+        "peak_time": overview.get("peak_time"),
         "average_mbit": float(overview.get("average_mbit") or 0),
         "playbacks": int(overview.get("playbacks") or 0),
         # Home / from the internet / unknown from where - a summary, no addresses.
@@ -1306,9 +1305,8 @@ def _origin(group: dict[str, Any]) -> dict[str, Any]:
 
 
 @router.get("/item/{item_id}")
-def title(item_id: str,
-          query: api_query.Query = Depends(request_query)) -> dict[str, Any]:
-    """One title: the file, its versions and who watched it."""
+def title(item_id: str, query: Question) -> dict[str, Any]:
+    """One title: the file, its versions, how much it was watched and by how many viewers."""
     # An id from Jellyfin is hex (the demo's too), an imported one sometimes
     # with dashes - letters, digits, a dash, an underscore. Anything else is a
     # typo or an attempt and the answer is the same as for one that does not
@@ -1333,8 +1331,7 @@ def title(item_id: str,
             "name": v.get("name"),
             "path": v.get("path"),
             "size_bytes": v.get("size_bytes"),
-            "resolution": (f"{v.get('width')}x{v.get('height')}"
-                           if v.get("width") and v.get("height") else None),
+            "resolution": _resolution(v),
             "video_codec": v.get("video_codec"),
         } for v in stats.item_versions(item_id)],
         "plays": int(totals.get("plays") or 0),
@@ -1345,8 +1342,7 @@ def title(item_id: str,
 
 
 @router.get("/summary")
-def summary(token: dict[str, Any] = Depends(may_open_path),
-            query: api_query.Query = Depends(request_query)) -> dict[str, Any]:
+def summary(token: Token, query: Question) -> dict[str, Any]:
     """The watching over a period - what is at the top of the Overview.
 
     `active_now` (how much is being watched now) belongs to "Now playing" -
@@ -1370,8 +1366,7 @@ def summary(token: dict[str, Any] = Depends(may_open_path),
 
 
 @router.get("/now-playing")
-def now_playing(token: dict[str, Any] = Depends(may_open_path),
-                query: api_query.Query = Depends(request_query)) -> dict[str, Any]:
+def now_playing(token: Token, query: Question) -> dict[str, Any]:
     """The plays running right now. An empty list is an answer too."""
     limit = _query_limit(query, None, 500)
     sessions = []
@@ -1401,7 +1396,7 @@ def now_playing(token: dict[str, Any] = Depends(may_open_path),
 
 
 @router.get("/library")
-def library(query: api_query.Query = Depends(request_query)) -> dict[str, Any]:
+def library(query: Question) -> dict[str, Any]:
     """The library's size, the growth over the period and the free space.
 
     The same numbers as on the Library page - computed by the same functions,
@@ -1429,12 +1424,9 @@ def library(query: api_query.Query = Depends(request_query)) -> dict[str, Any]:
     }
 
 
-# The addresses of the other sections live in modules of their own (api.py does not grow); each brings its
-# known parameters and lists and puts its routes on this router, with this module's dependencies.
-from . import api_arr, api_books, api_library, api_music, api_seerr  # noqa: E402 - at the end: they use this module's dependencies
-
-for _section in (api_music, api_books, api_library, api_arr, api_seerr):
-    KNOWN_PARAMS.update(_section.PARAMS)
-    LISTS.update(_section.LISTS)
-    _section.install(sys.modules[__name__])
+# The addresses of the other sections live in modules of their own (api.py does not grow). Each puts its routes on this
+# router and its parameters and lists into KNOWN_PARAMS and LISTS itself - straight, not through include_router: an
+# included router keeps its routes' own paths (FastAPI 0.165), and the rights check and the known parameters go by the
+# route's whole path (/api/v1/music/summary).
+from . import api_arr, api_books, api_library, api_music, api_seerr  # noqa: E402, F401 - at the end: they use the names above
 

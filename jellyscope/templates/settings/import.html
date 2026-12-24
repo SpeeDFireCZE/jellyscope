@@ -1,11 +1,4 @@
-{# A Settings section: taking over the history from another tool
-
-   Included from `settings.html` through `{% include %}`, so it has the same
-   context - variables are not passed, they are simply available.
-
-   Macros are imported here, not in the parent: relying on a
-   `{% from %}` leaking in from somewhere means a dependency that is not
-   visible and works only by chance. #}
+{# A Settings section: taking over the history from another tool #}
 {% from "_macros.html" import file_picker %}
 
 {# ================================================================== #}
@@ -95,7 +88,7 @@
     {% if last_import %}
     <p class="card-note" style="margin-top:16px">
         {{ _("Last import") }}: {{ last_import.started_at | relative }}
-        &middot; {{ last_import.status }}
+        &middot; {{ _(last_import.status) }}
         {% if last_import.message %}<br>{{ stored_text(last_import.message, last_import.message_values) }}{% endif %}
     </p>
     {% endif %}

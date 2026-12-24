@@ -11,23 +11,11 @@
    shown; the *Arr submenu switches between apps (jellyscope/navigation.py).
    A disconnected Bazarr never gets here (404). #}
 {% extends "base.html" %}
-{% from "_macros.html" import period_filter, show_card, table_window with context %}
+{% from "_macros.html" import period_filter, show_card, table_window, page_section with context %}
 {% block title %}*Arr · {{ app_name }} · Jellyscope{% endblock %}
 
 {# A Bazarr card by its name ("numbers" -> bazarr_numbers). #}
 {% macro c(card_name) %}{{ show_card("bazarr_" ~ card_name) }}{% endmacro %}
-
-{# A section heading - only when the account sees at least one of its cards (`sections_shown`). #}
-{% macro page_section(key_name, heading, subtitle) %}
-{% if key_name in sections_shown %}
-<div class="section-head">
-    <div>
-        <h2>{{ heading }}</h2>
-        <p class="subtitle">{{ subtitle }}</p>
-    </div>
-</div>
-{% endif %}
-{% endmacro %}
 
 {% block content %}
 <div class="page-head">

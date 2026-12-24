@@ -1,4 +1,5 @@
-"""The archive: archived items, searching among the existing ones and assigning to another title.
+"""The archive: archived items, searching among the existing ones, assigning to another title and merging the whole
+archive into another library.
 
 Part of the statistics package (see jellyscope/stats/__init__.py)."""
 from __future__ import annotations
@@ -8,9 +9,10 @@ import re
 import unicodedata
 from typing import Any
 
-from .. import db
-from .kinds import by_titles
+from .. import db, same_title
+from .kinds import REMOVED_AFTER_RUNS, by_titles
 from .item_detail import _delete_item, file_name, item_thumbnail, item_label
+from .library_page import left_in, library, titles_table
 
 # The logger's name as before the split: it shows in every line of the log.
 log = logging.getLogger("jellyscope.stats")
@@ -35,13 +37,8 @@ def only_archived(item_ids: list[str], library_id: str) -> list[str]:
     create it anew, empty), nor another library's archive. The order stays, repeated ids once.
     """
     unique = list(dict.fromkeys(i for i in item_ids if i))
-    if not unique:
-        return []
-    placeholders = ", ".join("?" for _ in unique)
-    valid = {r["id"] for r in db.query_all(
-        f"SELECT id FROM items WHERE id IN ({placeholders})"
-        " AND is_missing = 1 AND library_id = ?",
-        (*unique, library_id))}
+    valid = {r["id"] for r in db.query_all_in(
+        "SELECT id FROM items WHERE is_missing = 1 AND library_id = ? AND id IN ({})", unique, (library_id,))}
     return [i for i in unique if i in valid]
 
 
@@ -58,7 +55,6 @@ def delete_from_archive(item_ids: list[str], library_id: str) -> dict[str, int]:
             plays += _delete_item(conn, item_id)
     log.info("deleted %s items from the archive (%s playbacks)", len(valid), plays)
     if plays:
-        # An open page draws its cards over plays again (the plays' marker in /health).
         db.note_plays_rewritten()
     return {"title_count": len(valid), "playbacks": plays}
 
@@ -141,6 +137,12 @@ def _like_anywhere(patterns: list[str], columns: tuple[str, ...] = ("i.name", "i
     return "(" + " OR ".join(parts) + ")", [v for v in patterns for _ in columns]
 
 
+def _choice(row: dict[str, Any]) -> dict[str, Any]:
+    """A live title to choose as the target - what static/js/app.js draws (data-target-picker)."""
+    return {"id": row["id"], "description": item_label(row), "type": row["type"], "library": row["library_name"],
+            "file": file_name(row["path"]), "thumbnail": item_thumbnail(row)}
+
+
 def find_existing(query: str, limit: int = 50) -> dict[str, Any]:
     """Live items for choosing the target - by name, series, path and episode number.
 
@@ -218,7 +220,7 @@ def find_existing(query: str, limit: int = 50) -> dict[str, Any]:
         FROM items i
         LEFT JOIN libraries l ON l.id = i.library_id
         WHERE {' AND '.join(conditions)}
-        ORDER BY COALESCE(i.series_name, i.name), COALESCE(i.parent_index_number, -1),
+        ORDER BY alphabetical(COALESCE(i.series_name, i.name)), COALESCE(i.parent_index_number, -1),
                  COALESCE(i.index_number, -1), i.id
         LIMIT ?
         """,
@@ -252,14 +254,7 @@ def find_existing(query: str, limit: int = 50) -> dict[str, Any]:
             if len(found) > limit:
                 break
     return {
-        "items": [{
-            "id": r["id"],
-            "description": item_label(r),
-            "type": r["type"],
-            "library": r["library_name"],
-            "file": file_name(r["path"]),
-            "thumbnail": item_thumbnail(r),
-        } for r in found[:limit]],
+        "items": [_choice(r) for r in found[:limit]],
         # The candidates' cap: beyond it there can be more that were not gone through.
         "next": len(found) > limit or len(rows) >= CANDIDATE_LIMIT,
     }
@@ -267,6 +262,21 @@ def find_existing(query: str, limit: int = 50) -> dict[str, Any]:
 
 class AssignmentError(ValueError):
     """The assignment cannot be done - the message is for a person."""
+
+
+def check_assignment(old_id: str, new_id: str) -> tuple[dict[str, Any], dict[str, Any]]:
+    """The archived item and the title it may be assigned to, or an AssignmentError why not. The page asks before the
+    backup too, the move itself in any case."""
+    if not old_id or not new_id or old_id == new_id:
+        raise AssignmentError("Choose a different title than the archived one.")
+    items = {item_id: db.query_one("SELECT id, name, series_name, parent_index_number, index_number, production_year, is_missing"
+                                   " FROM items WHERE id = ?", (item_id,)) for item_id in (old_id, new_id)}
+    old, new = items[old_id], items[new_id]
+    if old is None or not old["is_missing"]:
+        raise AssignmentError("Only an archived item can be assigned.")
+    if new is None or new["is_missing"]:
+        raise AssignmentError("The target has to be a title that is in the library.")
+    return old, new
 
 
 def assign_to_other(old_id: str, new_id: str) -> dict[str, Any]:
@@ -286,40 +296,109 @@ def assign_to_other(old_id: str, new_id: str) -> dict[str, Any]:
     Only archived into live: deleting would take a live one from the library where it really is, and an archived
     one as the target would bury the history.
     """
-    if not old_id or not new_id or old_id == new_id:
-        raise AssignmentError("Choose a different title than the archived one.")
-    old = db.query_one("SELECT id, name, series_name, is_missing FROM items WHERE id = ?",
-                       (old_id,))
-    if old is None or not old["is_missing"]:
-        raise AssignmentError("Only an archived item can be assigned.")
-    new = db.query_one(
-        "SELECT id, name, type, series_name, library_id, parent_index_number,"
-        " index_number, production_year, is_missing FROM items WHERE id = ?",
-        (new_id,))
-    if new is None or new["is_missing"]:
-        raise AssignmentError("The target has to be a title that is in the library.")
-
-    from ..db import PLAYBACK_BIN                    # only here: just for the table's name
-
-    with db.connect() as conn:
-        moved = 0
-        for table in ("playback", PLAYBACK_BIN):
-            if not db.columns_of(conn, table):
-                continue                   # the bin comes to be only with the first forgetting
-            cursor = conn.execute(
-                f"UPDATE {table} SET item_id = ?, item_name = ?, item_type = ?,"
-                " series_name = ?, library_id = ? WHERE item_id = ?",
-                (new["id"], new["name"], new["type"], new["series_name"],
-                 new["library_id"], old_id))
-            if table == "playback":
-                moved = int(cursor.rowcount or 0)
-        conn.execute("DELETE FROM item_streams WHERE item_id = ?", (old_id,))
-        conn.execute("DELETE FROM item_versions WHERE item_id = ?", (old_id,))
-        conn.execute("DELETE FROM items WHERE id = ?", (old_id,))
-        conn.commit()
-
+    old, new = check_assignment(old_id, new_id)
+    moved = same_title.take_over({old_id: new_id})
     log.info("archived item %s assigned to %s (%s playbacks)",
              old_id, new_id, moved)
     return {"status": "ok", "z": item_label(dict(old)),
             "to": item_label(dict(new)), "playbacks": moved,
             "new_id": new["id"]}
+
+
+# --- merging the archive into another library ------------------------------------------------------------------------
+
+_TITLE = ", ".join(f"i.{column}" for column in same_title.COLUMNS)
+
+
+def _in_other_libraries(library_id: str, target_id: str | None = None) -> tuple[int, dict[str, dict[str, tuple[Any, Any]]]]:
+    """How many files are in the library's archive, and which of them other libraries have too:
+    {library: {archived id: (the archived row, the live one)}}. Of several copies there the main one, then the most watched."""
+    gone = db.query_all(
+        f"SELECT {_TITLE}, COALESCE(p.plays, 0) AS plays FROM items i LEFT JOIN ({_ALL_PLAYS}) p ON p.item_id = i.id"
+        " WHERE i.is_missing = 1 AND i.library_id = ?", (library_id,))
+    if not gone:
+        return 0, {}
+    only, params = (" AND i.library_id = ?", (target_id,)) if target_id else ("", ())
+    live = same_title.titles(db.query_all(
+        f"SELECT {_TITLE} FROM items i JOIN libraries l ON l.id = i.library_id LEFT JOIN ({_ALL_PLAYS}) p ON p.item_id = i.id"
+        f" WHERE i.is_missing = 0 AND i.library_id <> ? AND l.missing_runs < {REMOVED_AFTER_RUNS}{only}"
+        " ORDER BY CASE WHEN i.main_id IS NULL THEN 0 ELSE 1 END, COALESCE(p.plays, 0) DESC, i.id", (library_id, *params)))
+    found: dict[str, dict[str, tuple[Any, Any]]] = {}
+    for old in gone:
+        for new in same_title.same(old, live):
+            found.setdefault(new["library_id"], {}).setdefault(old["id"], (old, new))
+    return len(gone), found
+
+
+def merge_targets(library_id: str) -> list[dict[str, Any]]:
+    """The libraries this library's archive can be merged into, the one with the most of its titles first:
+    `files` and `plays` that would move, the files that have no counterpart there (`left`), and `titles` to look over -
+    a series as one, the most played first."""
+    total, found = _in_other_libraries(library_id)
+    names = {row["id"]: row["name"] for row in db.query_all("SELECT id, name FROM libraries")}
+    targets = []
+    for target_id, pairs in found.items():
+        titles: dict[str, dict[str, Any]] = {}
+        for old, _new in pairs.values():
+            series = old["series_name"] if old["type"] == "Episode" else None
+            title = titles.setdefault(f"series {series}" if series else old["id"], {
+                "name": series or item_label(old), "files": 0, "plays": 0})
+            title["files"] += 1
+            title["plays"] += int(old["plays"])
+        targets.append({"id": target_id, "name": names.get(target_id) or "?", "files": len(pairs), "left": total - len(pairs),
+                        "plays": sum(title["plays"] for title in titles.values()),
+                        "titles": sorted(titles.values(), key=lambda title: (-title["plays"], title["name"]))})
+    return sorted(targets, key=lambda target: (-target["files"], target["name"]))
+
+
+def merge_archive_into(library_id: str, target_id: str) -> dict[str, int]:
+    """Merges the library's archive into another library (the owner, 22 Dec 2026: whoever removes the 4K library does not
+    want to lose its data): every archived title that is there too gives it its history and is deleted, at once or not
+    at all. What has no counterpart stays - for assigning by hand (assign_to_other)."""
+    total, found = _in_other_libraries(library_id, target_id or "-")
+    pairs = found.get(target_id, {})
+    if not pairs:
+        raise AssignmentError("No title of this archive is in that library.")
+    plays = same_title.take_over({old_id: new["id"] for old_id, (_old, new) in pairs.items()})
+    log.info("the archive of library %s merged into %s: %s titles, %s playbacks", library_id, target_id, len(pairs), plays)
+    return {"files": len(pairs), "plays": plays, "left": total - len(pairs)}
+
+
+def same_title_elsewhere(item_id: str) -> dict[str, Any] | None:
+    """The live title an archived one can be assigned to right away, as find_existing gives it; None = there is none."""
+    old = db.query_one(f"SELECT {_TITLE} FROM items i WHERE i.id = ? AND i.is_missing = 1", (item_id,))
+    if old is None:
+        return None
+    rows = db.query_all(
+        f"SELECT {_TITLE}, i.image_tag, i.series_image_tag, l.name AS library_name FROM items i"
+        f" LEFT JOIN libraries l ON l.id = i.library_id LEFT JOIN ({_ALL_PLAYS}) p ON p.item_id = i.id"
+        " WHERE i.is_missing = 0 AND i.type = ? AND (i.tmdb_id = ? OR i.name = ? OR i.series_name = ?)"
+        " ORDER BY CASE WHEN i.main_id IS NULL THEN 0 ELSE 1 END, COALESCE(p.plays, 0) DESC, i.id",
+        (old["type"], old["tmdb_id"], old["name"], old["series_name"]))
+    found = same_title.same(old, same_title.titles(rows))
+    return _choice(found[0]) if found else None
+
+
+def delete_removed_library(library_id: str) -> dict[str, Any]:
+    """Deletes a library that is no longer in Jellyfin: its titles with their whole history, at once. For a music or a
+    books library, which have no archive to delete from, the only way to empty it. AssignmentError for one Jellyfin has."""
+    row, left = library(library_id), left_in(library_id)
+    if row is None or left is None:
+        raise AssignmentError("Only a library that is no longer in Jellyfin can be deleted.")
+    table = titles_table(row)
+    titles = f"(SELECT id FROM {table} WHERE library_id = ?)"
+    with db.connect() as conn:
+        for name in ("playback", db.PLAYBACK_BIN):
+            conn.execute(f"DELETE FROM {name} WHERE item_id IN {titles}", (library_id,))
+        for name in ((table, "music_album") if table == "music_track" else (table,)):
+            conn.execute(f"DELETE FROM {name} WHERE library_id = ?", (library_id,))
+        if table == "music_track":
+            # An artist has no library of their own: one nothing is left of.
+            conn.execute("DELETE FROM music_artist WHERE missing = 1"
+                         " AND NOT EXISTS (SELECT 1 FROM music_track t WHERE t.artist_id = music_artist.id)"
+                         " AND NOT EXISTS (SELECT 1 FROM music_album a WHERE a.artist_id = music_artist.id)")
+        conn.execute("DELETE FROM libraries WHERE id = ?", (library_id,))
+    if left["plays"]:
+        db.note_plays_rewritten()
+    log.info("library %s deleted: %s titles, %s playbacks", row["name"], left["files"], left["plays"])
+    return {"name": row["name"], **left}

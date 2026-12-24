@@ -12,7 +12,8 @@ request to Jellyfin is made here:
   may be the one the library's album carries (`music_album.musicbrainz_id`, Jellyfin's release id);
 * an album without a shared id pairs by its **name and its artist's name**, case and diacritics
   do not matter (the library has the names the files are tagged with). The name alone is not
-  enough: two artists have an album called "Greatest Hits";
+  enough: two artists have an album called "Greatest Hits". Nor are both when an artist has several albums of
+  one name (the six "Weezer"): then the year decides, and an album paired by an id is nobody else's;
 * an artist pairs by the MusicBrainz artist id, else by its name.
 
 An album or an artist that is not in the library (or went missing from it) has an empty
@@ -31,14 +32,15 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
-import unicodedata
+from collections import Counter
 from collections.abc import Iterable
 from datetime import datetime, timedelta
 from typing import Any
 
-from ... import db
-from ...services import utc_time, integer
+from ... import db, images
+from ...services import as_dict, integer, numbers_below_zero, utc_time
 from .client import NAME, SETTINGS_PREFIX, LidarrClient, LidarrError
+from .posters import MEDIA_TYPE
 
 log = logging.getLogger("jellyscope.arr")
 
@@ -87,12 +89,6 @@ def _needed(seen: set[int]) -> bool:
     return bool(seen - known)
 
 
-def _folded(text: Any) -> str:
-    """A name for comparing: case and diacritics do not matter ("Kryštof" = "KRYSTOF")."""
-    decomposed = unicodedata.normalize("NFKD", str(text or "").casefold())
-    return "".join(char for char in decomposed if not unicodedata.combining(char))
-
-
 def _mbid(value: Any) -> str:
     """A MusicBrainz id in lowercase, else empty."""
     text = str(value if value is not None else "").strip().lower()
@@ -105,10 +101,6 @@ def _release_date(value: Any) -> str | None:
     if released and not OLDEST_YEAR <= int(released.split("-", 1)[0]) <= 9000:
         return None
     return released
-
-
-def _dict(value: Any) -> dict[str, Any]:
-    return value if isinstance(value, dict) else {}
 
 
 def title_rows(records: Any, artists: Any = None) -> list[dict[str, Any]]:
@@ -128,7 +120,7 @@ def title_rows(records: Any, artists: Any = None) -> list[dict[str, Any]]:
         if album_id is None:
             continue
         artist_id = integer(record.get("artistId"), None)
-        artist = _dict(by_artist.get(artist_id)) or _dict(record.get("artist"))
+        artist = as_dict(by_artist.get(artist_id)) or as_dict(record.get("artist"))
         releases = record.get("releases")
         release_ids = [_mbid(r.get("foreignReleaseId")) for r in releases if isinstance(r, dict)] if isinstance(releases, list) else []
         added = _release_date(artist.get("added"))        # an empty .NET date (year 1) is no time here either
@@ -136,17 +128,30 @@ def title_rows(records: Any, artists: Any = None) -> list[dict[str, Any]]:
                      "artist_id": artist_id, "mb_release_group": _mbid(record.get("foreignAlbumId")),
                      "mb_releases": SEPARATOR.join(dict.fromkeys(i for i in release_ids if i)),
                      "mb_artist": _mbid(artist.get("foreignArtistId")),
-                     "track_count": integer(_dict(record.get("statistics")).get("trackCount")),
+                     "track_count": integer(as_dict(record.get("statistics")).get("trackCount")),
                      "released_at": _release_date(record.get("releaseDate")), "added_at": added})
     return rows
 
 
 def _store(rows: list[dict[str, Any]]) -> None:
-    """Upsert the albums. An album Lidarr no longer has stays in the table - the history still points at it."""
+    """Upsert the albums. An album Lidarr no longer has stays in the table - the history still points at it.
+
+    Another album under a known number (another `mb_release_group`): Lidarr was installed anew, or restored from
+    its older backup, and counts from a smaller number again. The old album gets a number below zero and takes along
+    the history from before its artist came to Lidarr - its rows would otherwise lead to the new one.
+    """
     now = db.utcnow()
+    stored = {r["title_id"]: r["mb_release_group"] for r in db.query_all(
+        "SELECT title_id, mb_release_group FROM lidarr_title WHERE mb_release_group <> ''")}
+    others = {r["title_id"]: r["added_at"] for r in rows
+              if r["mb_release_group"] and r["added_at"] and stored.get(r["title_id"], r["mb_release_group"]) != r["mb_release_group"]}
     with db.connect() as conn:
+        for number, old in numbers_below_zero(conn, "lidarr_title", "title_id", list(others)):
+            conn.execute("UPDATE lidarr_title SET title_id = ? WHERE title_id = ?", (number, old))
+            conn.execute("UPDATE lidarr_event SET title_id = ? WHERE title_id = ? AND happened_at < ?", (number, old, others[old]))
         conn.executemany(UPSERT, [tuple({**r, "synced_at": now}[s] for s in COLUMNS) for r in rows])
-        conn.commit()
+    for old in others:                  # the provisional cover is kept under the number too
+        images.forget_title(MEDIA_TYPE, str(old))
 
 
 def _pair_albums() -> int:
@@ -158,32 +163,41 @@ def _pair_albums() -> int:
     every run).
     """
     by_mbid: dict[str, str] = {}
-    by_name: dict[tuple[str, str], str] = {}
-    for r in db.query_all("SELECT id, name, artist, musicbrainz_id FROM music_album WHERE missing = 0 ORDER BY id"):
+    by_name: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    for r in db.query_all("SELECT id, name, artist, year, musicbrainz_id FROM music_album WHERE missing = 0 ORDER BY id"):
         if _mbid(r["musicbrainz_id"]):
             by_mbid.setdefault(_mbid(r["musicbrainz_id"]), r["id"])
         if r["name"] and r["artist"]:
-            by_name.setdefault((_folded(r["name"]), _folded(r["artist"])), r["id"])
+            by_name.setdefault((db.folded(r["name"]), db.folded(r["artist"])), []).append(r)
     artists_by_mbid: dict[str, str] = {}
     artists_by_name: dict[str, str] = {}
     for r in db.query_all("SELECT id, name, musicbrainz_id FROM music_artist WHERE missing = 0 ORDER BY id"):
         if _mbid(r["musicbrainz_id"]):
             artists_by_mbid.setdefault(_mbid(r["musicbrainz_id"]), r["id"])
         if r["name"]:
-            artists_by_name.setdefault(_folded(r["name"]), r["id"])
+            artists_by_name.setdefault(db.folded(r["name"]), r["id"])
     changes, paired = [], 0
-    for r in db.query_all("SELECT title_id, name, artist, mb_releases, mb_artist, jellyfin_id, jellyfin_artist_id FROM lidarr_title"):
-        album = next((by_mbid[i] for i in str(r["mb_releases"]).split(SEPARATOR) if i in by_mbid), "")
+    titles = db.query_all("SELECT title_id, name, artist, mb_release_group, mb_releases, mb_artist, released_at, jellyfin_id,"
+                          " jellyfin_artist_id FROM lidarr_title ORDER BY title_id")
+    by_id = {r["title_id"]: next((by_mbid[i] for i in str(r["mb_releases"]).split(SEPARATOR) if i in by_mbid), "") for r in titles}
+    taken = set(by_id.values())
+    # How many albums share a name. One that was removed from Lidarr and added again has two rows and is still one.
+    namesakes = Counter(key[:2] for key in {(db.folded(r["name"]), db.folded(r["artist"]), r["mb_release_group"] or r["title_id"])
+                                            for r in titles})
+    for r in titles:
+        album = by_id[r["title_id"]]
         if not album and r["name"] and r["artist"]:
-            album = by_name.get((_folded(r["name"]), _folded(r["artist"])), "")
-        artist = artists_by_mbid.get(r["mb_artist"], "") or (artists_by_name.get(_folded(r["artist"]), "") if r["artist"] else "")
+            key = (db.folded(r["name"]), db.folded(r["artist"]))
+            found = [a for a in by_name.get(key, ()) if a["id"] not in taken]
+            of_year = [a for a in found if a["year"] and str(a["year"]) == str(r["released_at"] or "")[:4]]
+            album = next((a["id"] for a in of_year or (found if namesakes[key] == 1 else ())), "")
+        artist = artists_by_mbid.get(r["mb_artist"], "") or (artists_by_name.get(db.folded(r["artist"]), "") if r["artist"] else "")
         paired += bool(album)
         if (album, artist) != (r["jellyfin_id"] or "", r["jellyfin_artist_id"] or ""):
             changes.append((album, artist, r["title_id"]))
     if changes:
         with db.connect() as conn:
             conn.executemany("UPDATE lidarr_title SET jellyfin_id = ?, jellyfin_artist_id = ? WHERE title_id = ?", changes)
-            conn.commit()
     return paired
 
 
@@ -208,8 +222,7 @@ async def _fetch_list(client: LidarrClient) -> int | None:
     rows = await asyncio.to_thread(title_rows, records, artists)
     del records
     await asyncio.to_thread(_store, rows)
-    db.set_setting(MARK_KEY, db.utcnow())
-    db.set_setting(MARK_KEY + "_version", LIST_VERSION)
+    await asyncio.to_thread(db.set_settings, {MARK_KEY: db.utcnow(), MARK_KEY + "_version": LIST_VERSION})
     return len(rows)
 
 
@@ -231,8 +244,6 @@ async def sync_titles(client: LidarrClient, seen: Iterable[Any] = ()) -> int:
 
 def delete_titles() -> None:
     """Delete Lidarr's stored albums (together with the downloaded history)."""
+    db.set_settings({MARK_KEY: "", MARK_KEY + "_version": ""})
     with db.connect() as conn:
         conn.execute("DELETE FROM lidarr_title")
-        conn.commit()
-    db.set_setting(MARK_KEY, "")
-    db.set_setting(MARK_KEY + "_version", "")

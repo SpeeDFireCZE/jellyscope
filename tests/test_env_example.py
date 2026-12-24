@@ -69,5 +69,27 @@ check(not active, f"no active line ({active})")
 check("JELLYSCOPE_DOCKER" in example, "but it is mentioned there")
 
 print()
+print("--- the file copied as it is: no nonsense key is stored ---")
+# README and DEPLOY say `cp .env.example .env`. The placeholder in place of the key was stored as the Jellyfin key: the
+# collector asked with it at once, the field showed that a key is saved, and whoever filled in only the address read
+# "Fill in the API key again" about a key they never entered (the audit of 22 Dec 2026, A2-08).
+import os  # noqa: E402
+import subprocess  # noqa: E402
+import tempfile  # noqa: E402
+
+placeholder = re.search(r"^JELLYFIN_API_KEY=(.*)$", example, re.M).group(1).strip()
+check(bool(placeholder), f"the file has a placeholder in place of the key ({placeholder!r})")
+CODE = ("from jellyscope import db; db.init_db(); first = db.jellyfin_connection();"
+        " db.set_setting('jellyfin_api_key', {stored!r}); db.init_db(); db.forget_settings(); print(first, db.jellyfin_connection())")
+for env_key, stored, expected in ((placeholder, placeholder, "('http://localhost:8096', '') ('http://localhost:8096', '')"),
+                                  ("a-real-key", "another-key", "('http://localhost:8096', 'a-real-key') ('http://localhost:8096', 'another-key')")):
+    home = Path(tempfile.mkdtemp())
+    (home / ".env").write_text(example.replace(placeholder, env_key), encoding="utf-8")
+    environment = {k: v for k, v in os.environ.items() if k not in read and k not in ("JELLYFIN_URL", "JELLYFIN_API_KEY", "TZ")}
+    done = subprocess.run([sys.executable, "-c", CODE.format(stored=stored)], cwd=PROJECT, env={**environment, "JELLYSCOPE_HOME": str(home)},
+                          capture_output=True, text=True, check=False)
+    check(done.stdout.strip() == expected, f"{env_key}: {done.stdout.strip()} {done.stderr[-300:]}")
+
+print()
 print("DONE - failures:", failures)
 sys.exit(1 if failures else 0)

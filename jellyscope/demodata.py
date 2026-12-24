@@ -15,8 +15,10 @@ import json
 import logging
 import random
 from datetime import date, datetime, timedelta, UTC
+from pathlib import Path
 
-from . import accounts, db, demo_world, languages
+from . import accounts, db, demo_world, languages, web_sessions
+from .config import BASE_DIR
 
 log = logging.getLogger(__name__)
 
@@ -188,7 +190,36 @@ def is_demo_database() -> bool:
         return True
     if already_seeded() or int(db.query_value("SELECT COUNT(*) FROM playback")):
         return False
-    return not int(db.query_value("SELECT COUNT(*) FROM accounts WHERE username <> ?", (DEMO_USERNAME,)))
+    return not _somebodys_accounts()
+
+
+def _somebodys_accounts() -> int:
+    return int(db.query_value("SELECT COUNT(*) FROM accounts WHERE username <> ?", (DEMO_USERNAME,)))
+
+
+def put_aside_when_switched_off() -> Path | None:
+    """The demo's database out of the way of a real installation started over it. Returns where it is now, None = it is none.
+
+    Whoever tried the container as a demo (JELLYSCOPE_DEMO=1) and then switched the demo off had the made-up library,
+    history and apps, and could not get in: the demo's account does not sign in outside the demo mode, and because it
+    exists, no page offered the first administrator. A database with the demo's marks and no account but the demo's was
+    never used for anything else, so it is renamed beside itself and the application starts with an empty one. As soon as
+    there is another account, or the demo's has a password of its own (both by manage.py), it is somebody's and stays.
+    """
+    config = db.database_config()
+    if config.is_postgres or not db.get_setting(SEED_KEY, "").strip() or _somebodys_accounts():
+        return None
+    demo = accounts.get_by_name(DEMO_USERNAME)
+    if demo is not None and not accounts.verify_password(DEMO_PASSWORD, str(demo["password_hash"])):
+        return None
+    path = BASE_DIR / config.path
+    aside = path.with_name(f"{path.stem}-demo-{datetime.now():%Y%m%d-%H%M%S}{path.suffix}")
+    for suffix in ("-wal", "-shm", ""):
+        file = path.with_name(path.name + suffix)
+        if file.exists():
+            file.rename(aside.with_name(aside.name + suffix))
+    db.forget_settings()
+    return aside
 
 
 def _refuse_unless_demo() -> None:
@@ -228,6 +259,8 @@ def ensure_demo_account() -> None:
 
 SEED_KEY = "demo_seeded_at"
 REFRESH_AFTER_HOURS = 24
+# How many of the visitors' sign-in sessions a public demo keeps, the ones used last.
+MAX_SESSIONS = 20_000
 
 # The tables the seed fills - in the order in which they can be deleted (foreign
 # keys: first what refers, then what is referred to). Accounts and settings
@@ -255,30 +288,10 @@ def is_stale() -> bool:
     return age is None or age >= REFRESH_AFTER_HOURS
 
 
-# What the seed makes - raised by one whenever the made-up content changes (a new
-# kind of content, a new app). 1 = the content up to 1.9.1, without music and
-# books; 3 = the ids in Jellyfin's shape (demo_world); 4 = two more albums and the
-# made-up Jellyfin connected (demo_jellyfin); 5 = the made-up Sonarr connected
-# (arr/sonarr/demo.py); 6 = series airing now (demo_world.AIRING): their latest
-# episodes in the library and in Sonarr; 7 = the made-up Radarr connected
-# (arr/radarr/demo.py), the movies of the last weeks in the library (NEW_MOVIES)
-# and those coming out (COMING_MOVIES); 8 = the made-up Lidarr connected
-# (arr/lidarr/demo.py), the albums of the last weeks in the library (NEW_ALBUMS)
-# and those coming out (COMING_ALBUMS); 9 = the made-up Readarr connected
-# (arr/readarr/demo.py), the books of the last weeks in the books libraries
-# (NEW_BOOKS) and those coming out (COMING_BOOKS); 10 = the made-up Bazarr connected
-# (arr/bazarr/demo.py): subtitles for the series and movies; 11 = the made-up
-# Prowlarr connected (arr/prowlarr/demo.py): the indexers' queries and grabs, and
-# the samples of their status over the past; 12 = the made-up Seerr connected
-# (seerr/demo.py): the viewers' requests for the demo's titles and a few others,
-# with the approvals Jellyscope caught; 13 = the flaky indexer's outages are
-# demo_world's schedule (Prowlarr's history and samples follow it, Sonarr's and
-# Radarr's health warn by it); 14 = the storage (_seed_storage): a capacity
-# entered by hand and the daily snapshots of the last weeks. The seed stores the version it made;
-# prepare() makes the data again at once when the stored one differs, fresh or
-# not. Without it an updated public demo would show the old content for up to a
-# day - or for ever, for a database its owner keeps.
-DEMO_CONTENT_VERSION = 14
+# What the seed makes - raised by one whenever the made-up content changes (a new kind of content, a new app). The seed
+# stores the version it made; prepare() makes the data again at once when the stored one differs, fresh or not. Without
+# it an updated public demo would show the old content for up to a day - or for ever, for a database its owner keeps.
+DEMO_CONTENT_VERSION = 15
 CONTENT_KEY = "demo_content_version"
 
 
@@ -293,12 +306,7 @@ def wipe() -> None:
     _refuse_unless_demo()
     with db.connect() as conn:
         for table in MADE_UP_TABLES:
-            # The bin comes about only with the first forgetting, so it need not
-            # exist. Ask in advance, do not catch the error: on PostgreSQL a failing
-            # statement would bring down the whole transaction with everything deleted so far.
-            if db.columns_of(conn, table):
-                conn.execute(f"DELETE FROM {table}")
-        conn.commit()
+            conn.execute(f"DELETE FROM {table}")
 
 
 def refresh() -> dict[str, int]:
@@ -334,6 +342,8 @@ async def keep_refreshing() -> None:
     while True:
         await asyncio.sleep(3600)
         try:
+            # No scheduler tidies the sessions here, and anybody may sign in as often as they like: a loop left 2 GB a day.
+            await asyncio.to_thread(web_sessions.clean_up, MAX_SESSIONS)
             if is_stale():
                 await asyncio.to_thread(refresh)
         except Exception:                          # noqa: BLE001
@@ -377,7 +387,6 @@ def keep_live(now: datetime | None = None) -> None:
             " paused_seconds = 0, position_ticks = ? WHERE session_key = ?",
             (_ts(now - timedelta(seconds=position)), _ts(now), position,
              position * 10_000_000, LIVE_KEY))
-        conn.commit()
 
 
 async def keep_live_forever() -> None:
@@ -390,31 +399,19 @@ async def keep_live_forever() -> None:
         await asyncio.sleep(LIVE_INTERVAL)
 
 
-def prepare(quiet: bool = False) -> dict[str, int]:
+def prepare() -> dict[str, int]:
     """Prepares the demo, if it is not prepared yet - or if it is old or of other content.
 
-    It is called from two places: from `demo.py` (a demo on your own machine)
-    and from `run.py`, when the demo mode is on (a demo in a container - that
-    runs run.py and does not get to demo.py). Without this a public demo in
-    Docker would come up empty and locked: nothing is stored in the demo mode,
-    so not even the admin could create it.
+    `run.py` calls it when the demo mode is on - on your own machine (demo.py)
+    or in a container. Without this a demo would come up empty and locked:
+    nothing is stored in the demo mode, so not even the admin could create it.
 
-    `quiet` only shuts it up - run.py prints its own. A database with real data (not made by the demo) is refused
-    with NotADemoDatabase before anything changes.
+    A database with real data (not made by the demo) is refused with NotADemoDatabase before anything changes.
     """
     _refuse_unless_demo()
-    done = already_seeded()
-    if not done:
-        if not quiet:
-            print("Preparing the made-up data...")
+    if not already_seeded():
         counts = seed()
-    elif content_changed():
-        if not quiet:
-            print("The made-up content has changed with the update, making it again...")
-        counts = refresh()
-    elif is_stale():
-        if not quiet:
-            print("The made-up data has grown old, making it again...")
+    elif content_changed() or is_stale():
         counts = refresh()
     else:
         counts = {"items": 0, "plays": 0, "users": 0}
@@ -929,7 +926,6 @@ def _seed_storage(now: datetime) -> None:
                 " written_at, kinds) VALUES (?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT (day, disk) DO NOTHING",
                 (day, disk["key"], disk["name"], disk["kind"], disk["source"], STORAGE_CAPACITY, free, size, None,
                  disk["fingerprint"], written, json.dumps(parts, sort_keys=True)))
-        conn.commit()
     scanner.write_daily_snapshots()
 
 
@@ -944,7 +940,7 @@ def seed() -> dict[str, int]:
     items: list[tuple] = []
     plays: list[tuple] = []
     # The key each title's TMDB id is made from, in the order of `items`: a movie its own, an episode its
-    # series' - Jellyfin gives an episode the TMDB id of its series (scanner.tmdb_id_of).
+    # series' (scanner.tmdb_id_of).
     tmdb_keys: list[str] = []
     movies_library, tv_library = _jellyfin_id("demo-movies"), _jellyfin_id("demo-tv")
     language_in_name = _jellyfin_id(LANGUAGE_IN_NAME)

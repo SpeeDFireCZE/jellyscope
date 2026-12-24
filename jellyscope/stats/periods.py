@@ -65,6 +65,16 @@ NO_LIMIT = 1_000_000_000
 OLDEST_HISTORY = "2000-01-01 00:00:00"
 
 
+def _in_utc(local: datetime) -> str:
+    """A time of the app's zone as the database keeps it."""
+    return local.replace(tzinfo=formatting.zone()).astimezone(UTC).strftime(db.TIME_FORMAT)
+
+
+def _in_zone(stored: str) -> datetime:
+    """The opposite: a time from the database in the app's zone."""
+    return datetime.strptime(stored, db.TIME_FORMAT).replace(tzinfo=UTC).astimezone(formatting.zone()).replace(tzinfo=None)
+
+
 def period_of_days(days: int) -> Period:
     """The last N days: today and the N - 1 days before it, whole calendar days in the app's zone.
 
@@ -75,11 +85,9 @@ def period_of_days(days: int) -> Period:
     END_OF_TIME.
     """
     day_count = max(1, int(days))
-    zone = formatting.zone()
-    today = datetime.now(zone).replace(tzinfo=None, hour=0, minute=0, second=0, microsecond=0)
+    today = datetime.now(formatting.zone()).replace(tzinfo=None, hour=0, minute=0, second=0, microsecond=0)
     first = today - timedelta(days=day_count - 1)
-    return Period(since=first.replace(tzinfo=zone).astimezone(UTC).strftime(db.TIME_FORMAT),
-                  until=END_OF_TIME, days=day_count,
+    return Period(since=_in_utc(first), until=END_OF_TIME, days=day_count,
                   since_local=first.strftime(db.TIME_FORMAT),
                   until_local=(today + timedelta(days=1)).strftime(db.TIME_FORMAT))
 
@@ -95,21 +103,18 @@ def whole_history_period(first: str | None = None) -> Period:
     converted to the zone and a remembered choice would bring down every page.
 
     `first` is the start of another history than plays (the *Arr page: Sonarr's first event, which tends to be
-    long before the first play in Jellyscope).
+    long before the first play in Jellyscope; the library: its oldest title, a time as Jellyfin writes it).
     """
-    zone = formatting.zone()
-    today = datetime.now(zone).replace(tzinfo=None)
+    today = datetime.now(formatting.zone()).replace(tzinfo=None)
     first = first_record() if first is None else first
     try:
-        start = (datetime.strptime(str(first)[:19], db.TIME_FORMAT)
-                 .replace(tzinfo=UTC).astimezone(zone).replace(tzinfo=None))
+        start = _in_zone(str(first)[:19].replace("T", " "))
     except (TypeError, ValueError):
         start = today
     day = min(start, today).replace(hour=0, minute=0, second=0, microsecond=0)
     tomorrow = today.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1)
     return Period(
-        since=day.replace(tzinfo=zone).astimezone(UTC).strftime(db.TIME_FORMAT),
-        until=END_OF_TIME, days=(today.date() - day.date()).days + 1,
+        since=_in_utc(day), until=END_OF_TIME, days=(today.date() - day.date()).days + 1,
         since_local=day.strftime(db.TIME_FORMAT), until_local=tomorrow.strftime(db.TIME_FORMAT),
         whole_history=True)
 
@@ -149,24 +154,20 @@ def period_between(start_text: Any, end_text: Any) -> Period | None:
 
     start_time, _ = start
     end_time, end_is_date = end
-    zone = formatting.zone()
     # Nothing is stored before OLDEST_HISTORY and nothing ahead of now. A wider window only adds work - every
     # daily chart builds a point per day, and 2000..9000 is millions of them, replayed from the session on every
     # page - and dates the calendar cannot shift or write back (31.12.9999 plus a day overflows, %Y does not pad
     # a year below 1000). The end may reach the end of next year, so a whole year typed in ahead stays as it is.
     start_time = max(start_time, datetime.strptime(OLDEST_HISTORY, db.TIME_FORMAT))
-    latest = datetime(datetime.now(zone).year + 2, 1, 1)
+    latest = datetime(datetime.now(formatting.zone()).year + 2, 1, 1)
     if end_is_date:
         end_time = min(end_time, latest - timedelta(days=1)) + timedelta(days=1)
     end_time = min(end_time, latest)
     if end_time <= start_time:
         return None
 
-    def _utc(moment: datetime) -> str:
-        return moment.replace(tzinfo=zone).astimezone(UTC).strftime(db.TIME_FORMAT)
-
-    return Period(since=_utc(start_time),
-                  until=_utc(end_time),
+    return Period(since=_in_utc(start_time),
+                  until=_in_utc(end_time),
                   days=max(1, round((end_time - start_time).total_seconds() / 86400)),
                   relative=False,
                   since_local=start_time.strftime(db.TIME_FORMAT),
@@ -215,14 +216,12 @@ def _from_day_before(spec: Any) -> Period:
     end of the day before them: measured from the first day's own snapshot, what was added during that day fell out.
     """
     period = _as_period(spec)
-    zone = formatting.zone()
     first = datetime.combine(_local_day(period.since_local, period.since), datetime.min.time()) - timedelta(days=1)
-    return replace(period, since=first.replace(tzinfo=zone).astimezone(UTC).strftime(db.TIME_FORMAT),
-                   since_local=first.strftime(db.TIME_FORMAT), days=period.days + 1)
+    return replace(period, since=_in_utc(first), since_local=first.strftime(db.TIME_FORMAT), days=period.days + 1)
 
 
 def _bounds(spec: Any) -> tuple[str, str]:
-    """A pair for a query: (od, do). Unpacked into the parameters with a star."""
+    """The pair (since, until) for a query. Unpacked into the parameters with a star."""
     period = _as_period(spec)
     return period.since, period.until
 
@@ -230,46 +229,46 @@ def _bounds(spec: Any) -> tuple[str, str]:
 def previous_period(spec: Any) -> Period:
     """An equally long window right before the chosen one - for comparing.
 
-    "Equally long" is measured from the window's bounds, not from the count of days. For whole days both come
-    out the same, for a stretch picked by dragging in a chart no more: a two-hour pick has `days == 1`, so it
-    would be compared with a whole previous day - and every arrow "compared with the previous period" would
-    show a drop that never happened.
+    Whole days are shifted by their count, in the zone: N x 24 hours in UTC would move both ends an hour off across a
+    change of the clocks (a week from Monday 30 March was compared with one from Sunday 22 March, 23:00).
 
-    "The last N days" hold only the part of today that has passed, so their previous window is the same span
-    shifted back by N days (the owner's decision, 25. 11. 2026): from the midnight N days before their first day
-    to this clock time N days ago. N whole days made every morning look like a drop.
+    A window that is not over yet - "the last N days", this month typed in - holds only the part that has passed, so
+    the previous one is the same span shifted back (the owner's decision, 25. 11. 2026): from the midnight N days before
+    its first day to this clock time N days ago. N whole days made every morning look like a drop.
+
+    A stretch picked by dragging in a chart has its length measured from the bounds, not from the count of days: a
+    two-hour pick has `days == 1`, so it would be compared with a whole previous day - and every arrow "compared with
+    the previous period" would show a drop that never happened.
     """
     period = _as_period(spec)
-    zone = formatting.zone()
 
-    def _utc(local: datetime) -> datetime:
-        return local.replace(tzinfo=zone).astimezone(UTC).replace(tzinfo=None)
+    def _read(text: str) -> datetime:
+        return datetime.strptime(text, db.TIME_FORMAT)
 
-    try:
-        end = datetime.strptime(period.since, db.TIME_FORMAT)
-        if period.relative and period.since_local:
-            # The open end (END_OF_TIME) has no length to measure: both ends are shifted by the count of days, in
-            # the zone - N x 24 hours in UTC would move them an hour off across a change of the clocks.
-            shift = timedelta(days=period.days)
-            start = _utc(datetime.strptime(period.since_local, db.TIME_FORMAT) - shift)
-            end = _utc(datetime.now(zone).replace(tzinfo=None, microsecond=0) - shift)
-        else:
-            length = (timedelta(days=period.days) if period.relative
-                      else datetime.strptime(period.until, db.TIME_FORMAT) - end)
-            start = end - length
-    except ValueError:
-        return period
-    # `relative=False`: the previous window has a fixed end (the start of the chosen one, for "the last N days"
-    # this clock time N days ago), so it is no longer "the last N days".
-
-    def _local(moment: datetime) -> str:
-        return (moment.replace(tzinfo=UTC).astimezone(zone)
-                .strftime(db.TIME_FORMAT))
-
-    return Period(since=start.strftime(db.TIME_FORMAT), until=end.strftime(db.TIME_FORMAT),
-                  days=period.days, relative=False,
-                  since_local=_local(start), until_local=_local(end),
+    if period.since_local and (period.relative or period.whole_day):
+        shift, now = timedelta(days=period.days), datetime.now(formatting.zone()).replace(tzinfo=None, microsecond=0)
+        since = _in_utc(_read(period.since_local) - shift)
+        until = _in_utc((now if period.relative else min(now, _read(period.until_local))) - shift)
+    else:
+        until, end = period.since, _read(period.since)
+        since = (end - (timedelta(days=period.days) if period.relative else _read(period.until) - end)).strftime(db.TIME_FORMAT)
+    # `relative=False`: the previous window has a fixed end, so it is no longer "the last N days".
+    return Period(since=since, until=until, days=period.days, relative=False,
+                  since_local=_in_zone(since).strftime(db.TIME_FORMAT), until_local=_in_zone(until).strftime(db.TIME_FORMAT),
                   whole_day=period.whole_day)
+
+
+def length_seconds(spec: Any) -> float:
+    """How long the period really is so far - in seconds. For daily averages.
+
+    It is measured from the bounds, not from the count of days: a stretch picked by dragging in a chart has `days == 1`
+    even for two hours, and the daily average would come out twelve times smaller than it is. And only up to now: "the last
+    N days" have an open end, and a range by hand may reach ahead (the whole of December on the 10th) - its average divided
+    by days that have not come yet said a drop to a third.
+    """
+    period = _as_period(spec)
+    start, end = (datetime.strptime(text, db.TIME_FORMAT) for text in (period.since, min(period.until, datetime.now(UTC).strftime(db.TIME_FORMAT))))
+    return max(1.0, (end - start).total_seconds())
 
 
 def first_record() -> str:
@@ -315,33 +314,34 @@ def _local_day(local_text: str, utc: str, end: bool = False):
     The upper bound is always exclusive (the midnight of the day after the last), so for the end a second back
     is returned - otherwise the calendar would have a day extra.
     """
-    if local_text:
-        moment = datetime.strptime(local_text, db.TIME_FORMAT)
-    else:
-        moment = (datetime.strptime(utc, db.TIME_FORMAT)
-                  .replace(tzinfo=UTC).astimezone(formatting.zone())
-                  .replace(tzinfo=None))
+    moment = datetime.strptime(local_text, db.TIME_FORMAT) if local_text else _in_zone(utc)
     return (moment - timedelta(seconds=1)).date() if end else moment.date()
+
+
+def local_days(spec: Any, today: date | None = None) -> tuple[date, date]:
+    """The period's first and last day in the app's zone - the calendar of the charts by day. Nothing has happened after
+    today, so it ends there at the latest (a range wholly ahead ends before it starts)."""
+    period = _as_period(spec)
+    today = today or datetime.now(formatting.zone()).date()
+    return (_local_day(period.since_local, period.since),
+            today if period.relative else min(today, _local_day(period.until_local, period.until, end=True)))
 
 
 def chart_days(by_day: list[dict[str, Any]], days: Any, keys: tuple[str, ...]) -> list[dict[str, Any]]:
     """The points of a chart by days, with the days when nothing happened too (zero, not a gap).
 
     `by_day` are rows only for the days when something was (`day` = YYYY-MM-DD in the app's zone, with the
-    numbers under `keys`). The chart starts at the period's start (for the whole history at the first day with
-    data) and ends at its end, for "the last N days" today. Shared by the *Arr and Seerr cards
-    (sekce_<app>.py) - hence here, not with the pages in web/.
+    numbers under `keys`). The chart has the period's days (local_days; the whole history starts at the first day with
+    data). Shared by the cards of music, books, the *Arr apps and Seerr (cards_<app>.py) - hence here, not with the
+    pages in web/.
     """
     if not by_day:
         return []
-    period = _as_period(days)
-    first = date.fromisoformat(by_day[0]["day"])
-    start = first if period.whole_history else min(first, _local_day(period.since_local, period.since))
-    end = datetime.now(formatting.zone()).date() if period.relative \
-        else _local_day(period.until_local, period.until, end=True)
-    end = max(end, date.fromisoformat(by_day[-1]["day"]))
+    first, last = date.fromisoformat(by_day[0]["day"]), date.fromisoformat(by_day[-1]["day"])
+    start, end = local_days(days)
+    day, end = first if _as_period(days).whole_history else min(first, start), max(last, end)
     by_date = {r["day"]: r for r in by_day}
-    points, day = [], start
+    points = []
     while day <= end:
         row = by_date.get(day.isoformat(), {})
         points.append({"day": day.isoformat(), **{k: row.get(k, 0) for k in keys}})

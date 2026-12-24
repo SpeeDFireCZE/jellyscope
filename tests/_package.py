@@ -37,23 +37,31 @@ def substitute(package: ModuleType, name: str, value: object) -> Callable[[], No
     the name itself, so it must be substituted in every one that has it - exactly what this does.
     Returns a function that puts everything back (a test that does not restore drops it).
 
+    An object of the package that was given the value (an *Arr app's `HISTORY` holds its client for the shared sync)
+    gets the substitute too.
+
     Takes only submodules loaded already (`sys.modules`) - the package loads them itself as soon as
     its `__init__` is imported.
     """
-    originals: list[tuple[ModuleType, object]] = []
+    originals: list[tuple[object, str, object]] = []
     for module_name, module in list(sys.modules.items()):
-        if module is not None and (module_name == package.__name__ or module_name.startswith(package.__name__ + ".")) \
-                and hasattr(module, name):
-            originals.append((module, getattr(module, name)))
-            setattr(module, name, value)
+        if module is None or not (module_name == package.__name__ or module_name.startswith(package.__name__ + ".")):
+            continue
+        if hasattr(module, name):
+            original = getattr(module, name)
+            originals.append((module, name, original))
+            originals += [(thing, attribute, original) for thing in vars(module).values() if type(thing).__module__ == module_name
+                          for attribute in vars(type(thing)) if getattr(thing, attribute) is original]
     if not originals:
         # A typo in the name would otherwise substitute nothing quietly and the test would run
         # with the real code (the real Jellyfin client, say).
         raise AttributeError(f"neither {package.__name__} nor its submodules have {name!r}")
+    for holder, attribute, _before in originals:
+        setattr(holder, attribute, value)
 
     def restore() -> None:
-        for module, value_before in originals:
-            setattr(module, name, value_before)
+        for holder, attribute, value_before in originals:
+            setattr(holder, attribute, value_before)
     return restore
 
 

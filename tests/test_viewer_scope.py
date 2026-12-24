@@ -188,7 +188,7 @@ ALLOWED = ("/users/u-mirek", "/history", "/history/new", "/video/insights", "/li
            "/item/i-0", "/video/partials/top-items", "/partials/recently-added")
 FORBIDDEN = ("/users", "/users/" + OTHER_ID, "/network", "/settings",
              "/dashboard", "/video/languages", "/video/compare", "/partials/now-playing",
-             "/partials/network-live", "/api/now-playing")
+             "/partials/network-live")
 
 for path in ALLOWED:
     status = k_viewer.get(path, follow_redirects=False).status_code

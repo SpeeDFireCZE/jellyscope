@@ -98,10 +98,43 @@ cd /opt/jellyscope
 bash deploy/update.sh
 ```
 
-It pulls the new version, reinstalls the dependencies from
+It copies the database into `data/before-update/` (the last ten copies
+stay), pulls the newest release, installs the dependencies from
 `requirements.txt` and restarts the service. It installs no system
-packages, and `.env` and `data/` are untouched. Back the database up first;
-see [Backups](#backups).
+packages, and `.env` and `data/` are otherwise untouched. When the files
+cannot be written or the packages installed, the old version comes back by
+itself and keeps running.
+
+Only released versions are taken, with the translations that came after
+them - the same as the button in the app does. When the branch has code
+that is not released yet, the script says so and leaves it there. To test
+it before its release, take the branch as it is:
+
+```bash
+UNRELEASED=1 bash deploy/update.sh
+```
+
+A folder that is past the last release stays where it is until the next
+one. On a branch without a single release (a fork, say) the script follows
+the branch.
+
+Run it as the account that owns the installation. A dedicated account
+(`sudo -u jellyscope bash deploy/update.sh`) usually may not restart a
+system service: the script then says so and the last step is yours,
+`sudo systemctl restart jellyscope`.
+
+**Going back.** When the new version does not work, put back the code and
+its packages, by the number of the version you had, and restart:
+
+```bash
+git reset --hard 1.10.2
+.venv/bin/python -m pip install -r requirements.txt
+sudo systemctl restart jellyscope      # or the way you run it
+```
+
+An older version runs on a newer database (columns it does not know stay
+unused), with one exception, 1.8.x below. The next update goes forward
+again.
 
 **Updating from 1.8.x to 1.9.0** renames the tables, columns and settings of
 the database to English at the first start. A backup named
@@ -126,9 +159,11 @@ service made from `deploy/jellyscope.service`, which may write only into
 The button also stops before it downloads anything when the folder is not
 as git left it, and the message names what is in the way: files that differ
 from the running version (a file whose only change is its permissions is
-marked `(chmod)`), own commits the new version does not contain, or files the
-new version brings that already lie in the folder outside git. When git
-itself fails, the message quotes it. The app's log gets the same, with up
+marked `(chmod)`), own commits the new version does not contain, folders the
+app may not write into, or files the new version brings that already lie in
+the folder outside git. When git
+itself fails, the message quotes it. An update that fails later (a full
+disk) puts the files and the packages back. The app's log gets the same, with up
 to 50 names. `deploy/update.sh` lists the changed files too and stops.
 
 ---
@@ -187,12 +222,12 @@ with three differences:
 | `BIND` | which address on the host publishes it. `127.0.0.1` behind a reverse proxy (the default), `0.0.0.0` without one. |
 | `DATA_DIR` | where the data folder lives on the host. Default `./data`. |
 | `SECRET_KEY` | signs the login cookie. **Required**: an empty one would be a hole, so the container will not start without it. |
-| `TZ` | the container's time zone. Without it the container runs in UTC and the evening peak in the charts moves by a couple of hours. |
+| `TZ` | the container's time zone, `Europe/Prague` unless you set it. With a wrong one the evening peak in the charts moves by hours. A zone chosen in *Settings → General* wins over it. |
 | `FFPROBE` | `0` builds an image without ffmpeg. It is about 250 MB smaller, and the technical data is limited to what Jellyfin reports. |
 | `PGDUMP` | `0` builds an image without `pg_dump`, about 30 MB smaller. It only affects PostgreSQL backups, which then use the app's own export. |
 | `PSYCOPG` | `0` builds an image without the PostgreSQL driver, about 20 MB smaller. Only for SQLite: without it a database switched to PostgreSQL cannot be opened. |
 | `SECURE_COOKIES`, `FORWARDED_ALLOW_IPS` | behind HTTPS; see [Reverse proxy](#reverse-proxy). In a container `FORWARDED_ALLOW_IPS` is not `127.0.0.1`: the proxy's connection comes from the Docker network, so put that in, e.g. `172.16.0.0/12`. |
-| `JELLYSCOPE_DEMO` | `1` runs the container as a public demo: everything can be looked at, nothing can be saved. Off unless set. It does not replace the login on a normal installation. A demo fills its database with made-up data, so give it its own empty `DATA_DIR`: on a real installation's data it refuses to start. Its account `demo` / `demodemo` signs in only in the demo mode, and there with no brake on wrong passwords, so no visitor can lock it for the others. |
+| `JELLYSCOPE_DEMO` | `1` runs the container as a public demo: everything can be looked at, nothing can be saved. Off unless set. It does not replace the login on a normal installation. A demo fills its database with made-up data, so give it its own empty `DATA_DIR`: on a real installation's data it refuses to start. Switched off again, its database is put aside (`jellyscope-demo-….db`) and Jellyscope starts with an empty one. Its account `demo` / `demodemo` signs in only in the demo mode, and there with no brake on wrong passwords, so no visitor can lock it for the others. |
 
 **Data.** Everything worth keeping (the database, the log, the image
 cache, backups) is in the folder mounted at `/app/data`. `docker compose
@@ -283,8 +318,9 @@ leaves it out and the app falls back to its own export, which works;
 `pg_dump` is just better at it. SQLite backs itself up and needs nothing.
 
 **Updates.** `git pull && docker compose up -d --build`; with the image
-from Docker Hub `docker compose pull && docker compose up -d`. Missing database
-columns are added at startup, the same as anywhere else (and so is the
+from Docker Hub `docker compose pull && docker compose up -d`. The image is
+always a release, `git pull` also brings what is not released yet. Missing
+database columns are added at startup, the same as anywhere else (and so is the
 renaming of the database to English names on the first start of 1.9.0, with
 its backup). The **Update and
 restart** button in the app is for installations from git. In a container
@@ -387,7 +423,17 @@ way.
 In **Settings → Tasks and backups**, pick a folder and a time. The backup
 runs daily and keeps as many copies as you set. Each one can be
 downloaded, deleted or restored from the same page, and restoring saves the
-current state first.
+current state first. The rotation deletes only files named the way
+Jellyscope names them (`jellyscope-<date>-<time>…`): a copy renamed to
+something else stays.
+
+Every SQLite backup is checked. When the database file is damaged (a dying
+disk, a power cut), the backup fails with that reason and no older one is
+deleted, so watch the task's last run, or have it reported by a
+[webhook](README.md#webhooks) (`jellyscope.task.failed`).
+
+On PostgreSQL a backup holds Jellyscope's own tables and the views made over
+them, nothing of another application in the same database.
 
 Two files belong in your own backups next to the database:
 
@@ -404,7 +450,7 @@ Without them everyone has to sign in again after a restore.
 systemctl --user status jellyscope       # or: sudo systemctl status jellyscope
 journalctl --user -u jellyscope -n 50
 # supervisord:
-sudo supervisorctl status jellyscope && sudo tail -n 50 /var/log/supervisor/jellyscope.log
+sudo supervisorctl status jellyscope && sudo tail -n 50 /opt/jellyscope/data/logs/err.log
 ```
 
 The app's own log is `data/logs/jellyscope.log`, readable from
@@ -412,8 +458,9 @@ The app's own log is `data/logs/jellyscope.log`, readable from
 
 | Symptom | Cause |
 |---|---|
-| `ModuleNotFoundError` | The process manager runs the system Python. Use the full path to `.venv/bin/python`. |
+| `ModuleNotFoundError` | The process manager runs the system Python: use the full path to `.venv/bin/python`. Or the system was upgraded and its Python with it: `bash deploy/install.sh` puts the packages into `.venv` again. |
 | Nothing on `:8097` | `HOST=127.0.0.1` and you are connecting from elsewhere. |
+| The page says the database file is damaged | Stop the app, move the file away with its `-wal` and `-shm`, copy a backup under its name and start again. |
 | Signed out after every restart | No `SECRET_KEY` and `data/` is not writable. |
 | Nobody can sign in | `SECURE_COOKIES=1` without working HTTPS. |
 | Daily totals off by hours | Wrong `TZ` in the service config. |
@@ -427,7 +474,7 @@ The script does not install supervisord either way. Add `supervisor` to
 the line below only if you have no systemd.
 
 ```bash
-sudo apt update && sudo apt install python3 python3-venv ffmpeg
+sudo apt update && sudo apt install git python3 python3-venv ffmpeg
 sudo mkdir -p /opt/jellyscope && sudo chown "$USER" /opt/jellyscope
 git clone https://github.com/SpeeDFireCZE/jellyscope.git /opt/jellyscope && cd /opt/jellyscope
 
@@ -439,13 +486,23 @@ cp .env.example .env
 # than adding a second one, or the empty one wins.
 sed -i "s|^SECRET_KEY=.*|SECRET_KEY=$(python3 -c 'import secrets; print(secrets.token_hex(32))')|" .env
 
+# the account the templates below run it as, and the folders it writes into:
+# without data/logs neither systemd nor supervisord starts it
+mkdir -p data/logs
+sudo useradd --system --home /opt/jellyscope --shell /usr/sbin/nologin jellyscope
+sudo chown -R jellyscope:jellyscope /opt/jellyscope
+
 # one of the two, not both
 sudo cp deploy/jellyscope.service /etc/systemd/system/
+sudo systemctl daemon-reload && sudo systemctl enable --now jellyscope
+
 sudo cp deploy/jellyscope.conf /etc/supervisor/conf.d/
+sudo supervisorctl reread && sudo supervisorctl update
 ```
 
 Both templates assume `/opt/jellyscope` and a `jellyscope` user. Adjust
-the paths, `user=` and supervisord's `HOME` if you installed elsewhere.
+the paths, `User=` and `Group=` (`user=` and `HOME` in supervisord's) if you
+installed elsewhere or run it as yourself.
 Five settings in them are not obvious:
 
 | Setting | Why |
@@ -460,7 +517,7 @@ Five settings in them are not obvious:
 
 ## Three notes
 
-**The Restart button** in Settings replaces the process (`execv`), so it
+**The Restart button** in Settings replaces the process (`execve`), so it
 works without a process manager. It restarts Jellyscope, never Jellyfin.
 
 **One process only.** The scheduler, the collector and the "a task is

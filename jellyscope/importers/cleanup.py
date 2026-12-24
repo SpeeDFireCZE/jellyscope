@@ -1,4 +1,4 @@
-"""Cleaning duplicates in our own history and capping nonsense lengths.
+"""Cleaning duplicates in our own history, capping nonsense lengths and one code for every stored language.
 
 Part of the package importers (see jellyscope/importers/__init__.py)."""
 from __future__ import annotations
@@ -6,9 +6,9 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from .. import db
-from .base import _normalize_id
-from .matching import _epoch
+from .. import db, languages
+from ..jellyfin import id_without_dashes
+from .matching import _span, merged_keys
 
 log = logging.getLogger("jellyscope.importers")
 
@@ -77,19 +77,14 @@ def cap_nonsense_durations() -> dict[str, int]:
                         int(row["id"])))
 
     if not changed:
-        return {"rows": 0, "seconds": 0}
+        return {"rows": 0}
 
     with db.connect() as conn:
-        for cap, paused, row_id in changed:
-            conn.execute(
-                "UPDATE playback SET watched_seconds = ?, paused_seconds = ? "
-                " WHERE id = ?",
-                (cap, paused, row_id))
+        conn.executemany("UPDATE playback SET watched_seconds = ?, paused_seconds = ? WHERE id = ?", changed)
 
-    moved = sum(paused for _, paused, _ in changed)
     log.info("shortened %s imported records that ran longer than the title",
              len(changed))
-    return {"rows": len(changed), "seconds": moved}
+    return {"rows": len(changed)}
 
 
 def duplicate_playback_groups() -> list[list[dict[str, Any]]]:
@@ -121,7 +116,7 @@ def duplicate_playback_groups() -> list[list[dict[str, Any]]]:
     rows = db.query_all(
         """
         SELECT id, user_id, item_id, session_key, device_id, started_at,
-               ended_at, watched_seconds, paused_seconds, is_active
+               ended_at, watched_seconds, paused_seconds, is_active, merged_keys
           FROM playback
          WHERE user_id IS NOT NULL AND user_id != ''
            AND item_id IS NOT NULL AND item_id != ''
@@ -132,14 +127,11 @@ def duplicate_playback_groups() -> list[list[dict[str, Any]]]:
 
     by_item: dict[tuple[str, str], list[dict[str, Any]]] = {}
     for row in rows:
-        start = _epoch(row["started_at"])
-        if start is None:
+        span = _span(row)
+        if span is None:
             continue
-        end = _epoch(row["ended_at"])
-        if end is None or end <= start:
-            end = start + max(int(row["watched_seconds"] or 0), 1)
-        row["_since"], row["_until"] = start, end
-        key = (_normalize_id(row["user_id"]), _normalize_id(row["item_id"]))
+        row["_since"], row["_until"] = span
+        key = (id_without_dashes(row["user_id"]), id_without_dashes(row["item_id"]))
         by_item.setdefault(key, []).append(row)
 
     def same_device(a: dict[str, Any], b: dict[str, Any]) -> bool:
@@ -198,6 +190,11 @@ def merge_duplicate_playback() -> dict[str, Any]:
             group.sort(key=lambda r: (-int(r["watched_seconds"] or 0), int(r["id"])))
             main, others = group[0], group[1:]
 
+            # The others go first: a running one may have the main record's session key (a clock put back), and only
+            # one record of a key may be active (idx_playback_session_active).
+            for record in others:
+                conn.execute("DELETE FROM playback WHERE id = ?", (record["id"],))
+                deleted += 1
             starts = [r["started_at"] for r in group if r["started_at"]]
             ends = [r["ended_at"] for r in group if r["ended_at"]]
             conn.execute(
@@ -205,19 +202,18 @@ def merge_duplicate_playback() -> dict[str, Any]:
                       SET started_at = ?,
                           ended_at = ?,
                           paused_seconds = ?,
+                          merged_keys = ?,
                           is_active = ?
                     WHERE id = ?""",
                 (min(starts) if starts else main["started_at"],
                  max(ends) if ends else main["ended_at"],
                  max(int(r["paused_seconds"] or 0) for r in group),
+                 "\n".join(key for r in group for key in merged_keys(r)) or None,
                  # When any of the records was still running, the merged one runs too - otherwise the movie
-                 # playing right now would disappear from "Prave se hraje".
+                 # playing right now would disappear from "Now playing".
                  1 if any(int(r["is_active"] or 0) for r in group) else 0,
                  main["id"]),
             )
-            for record in others:
-                conn.execute("DELETE FROM playback WHERE id = ?", (record["id"],))
-                deleted += 1
 
     log.info("merged %d duplicate groups in history, deleted %d rows",
              len(groups), deleted)
@@ -227,3 +223,36 @@ def merge_duplicate_playback() -> dict[str, Any]:
 def duplicate_playback_count() -> int:
     """How many rows the clean-up would delete - so that one can tell beforehand whether it makes sense."""
     return sum(len(group) - 1 for group in duplicate_playback_groups())
+
+
+# Where a language is stored: one code, or a list of them ("cs,en" - languages.pack).
+_LANGUAGE_COLUMNS = (("playback", "audio_language"), ("playback", "subtitle_language"),
+                     (db.PLAYBACK_BIN, "audio_language"), (db.PLAYBACK_BIN, "subtitle_language"),
+                     ("items", "audio_languages"), ("items", "subtitle_languages"), ("items", "default_audio_language"),
+                     ("item_streams", "language"))
+
+
+def unify_languages() -> int:
+    """A language stored under a notation languages.py did not know then ("ice") gets the code it has today ("is"):
+    otherwise it is two languages in every chart. Returns how many values changed.
+
+    The titles hold lists, on a big library thousands of different ones, so each title is written by its id: a statement
+    for every list went through all the titles again, and the database was locked for a minute and a half in the night of
+    the update - the plays of that time were lost. Elsewhere it is one code out of a few dozen: a statement for each.
+    """
+    changed = 0
+    for table, column in _LANGUAGE_COLUMNS:
+        stored = [str(row["value"]) for row in db.query_all(f"SELECT DISTINCT {column} AS value FROM {table} WHERE {column} <> ''")]
+        today = {value: languages.pack(languages.unpack(value)) for value in stored}
+        rewritten = [(code, value) for value, code in today.items() if code != value]
+        where = f"{column} = ?"
+        if table == "items" and rewritten:
+            rewritten = [(today[row["value"]], row["value"], row["id"]) for row in db.query_all(
+                f"SELECT id, {column} AS value FROM {table} WHERE {column} <> ''") if today.get(row["value"], row["value"]) != row["value"]]
+            where += " AND id = ?"
+        if rewritten:
+            with db.connect() as conn:
+                changed += conn.executemany(f"UPDATE {table} SET {column} = ? WHERE {where}", rewritten).rowcount
+    if changed:
+        log.info("languages stored under another code: %s values unified", changed)
+    return changed

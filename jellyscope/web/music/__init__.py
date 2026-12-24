@@ -4,7 +4,6 @@
 * `compare` - two periods of listening side by side (like /video/compare).
 * `insights` - the charts and what nobody listens to (registry cards).
 * `artist` - an artist's page.
-* `details` - helpers shared with the album page (web/album.py).
 
 The album page belongs to the Library (/album/<id>).
 """
@@ -19,7 +18,6 @@ from . import insights as _insights_module
 from . import overview as _overview_module
 from .artist import artist
 from .compare import compare
-from .details import check_id, load_detail, split_genres
 from .insights import insights
 from .overview import overview
 
@@ -35,4 +33,4 @@ router = APIRouter()
 router.include_router(_guarded)
 router.include_router(_artist_module.router)
 
-__all__ = ["artist", "check_id", "compare", "insights", "load_detail", "overview", "router", "split_genres"]
+__all__ = ["artist", "compare", "insights", "overview", "router"]

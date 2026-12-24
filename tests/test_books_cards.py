@@ -176,7 +176,7 @@ for html in (card_html(admin.get("/books/overview?days=30").text, "books_numbers
 print()
 print("--- F) tables ---")
 bad = [t.name for t in sorted(TEMPLATES.glob("_card_books_*.html"))
-       if re.search(r'(?:row_class|whole_table_button)\([^)]*"(?:music|arr|seerr)"', t.read_text(encoding="utf-8"))]
+       if re.search(r'where="(?:music|arr|seerr)"', t.read_text(encoding="utf-8"))]
 check(not bad, f"no books table takes the rows of another section ({bad})")
 
 print()

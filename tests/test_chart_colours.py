@@ -101,8 +101,6 @@ charts_drawn = {
     "hbar_chart": charts.hbar_chart(rows, "label", "value"),
     "hbar_chart with a link": charts.hbar_chart(
         rows, "label", "value", link_prefix="/users/", link_key="user_id"),
-    "hbar_chart as a ranking": charts.hbar_chart(
-        rows, "label", "value", ranked=True),
     "legend": charts.legend(rows),
     "legend with roles": charts.legend(roles),
     "stacked_bar": charts.stacked_bar(rows),

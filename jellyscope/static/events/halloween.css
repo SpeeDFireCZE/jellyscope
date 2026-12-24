@@ -93,14 +93,6 @@
     100% { transform: translateY(-40px); }
 }
 
-/* Without motion: the system says "reduce motion", or the account switched it off. */
-@media (prefers-reduced-motion: reduce) {
-    :root[data-event="halloween"] .brand-logo *,
-    :root[data-event="halloween"] .brand-ornaments * { animation: none !important; }
-}
-:root[data-event="halloween"][data-event-motion="0"] .brand-logo *,
-:root[data-event="halloween"][data-event-motion="0"] .brand-ornaments * { animation: none !important; }
-
 /* The game: a pumpkin (games/halloween.js). A cut-out is darkness with a band of flesh
    at the edge; a lit pumpkin has a flame in the cut-outs and yellower flesh. */
 .event-scene .pumpkin-canvas { cursor: crosshair; }

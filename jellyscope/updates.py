@@ -11,30 +11,34 @@ at all. It is turned on in Settings.
 links to the release page. Updating stays with `deploy/update.sh`, which can
 download the new version and restart the service.
 
-**It asks once a day**, not on every page load. The result is stored in the
-settings, so the pages only read it from the database. GitHub's public API
-has a limit of 60 queries an hour per address; one a day fits into it even
-if more applications were running.
+**It asks when its task runs** (once a day by default) or by the button, not on
+every page load. The result is stored in the settings, so the pages only read
+it from the database. GitHub's public API has a limit of 60 queries an hour
+per address; one a day fits into it even if more applications were running.
 """
 from __future__ import annotations
 
 import asyncio
 import contextlib
-import fcntl
 import json
 import logging
 import os
 import pathlib
 import re
+import shutil
 import signal
 import sys
 import sysconfig
 import tempfile
-from collections.abc import Iterator
-from datetime import datetime, timedelta, UTC
+from collections.abc import AsyncIterator, Iterator
 from typing import Any
 
 from . import config, db, i18n
+
+try:
+    import fcntl
+except ImportError:         # Windows has none: without this the whole app did not start there (1.9.5 to 1.10.2)
+    fcntl = None            # type: ignore[assignment]
 
 # The application's folder - it is updated from here and requirements.txt lies here.
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -60,7 +64,7 @@ FOUND_URL_KEY = "update_latest_url"
 # {"releases": [{"version", "url", "published_at", "body"}], "more": the newest version left out or ""} - see
 # skipped_releases. They are
 # shown in the window that opens by clicking the new version's marker: a person is to see what they install
-# before they click it. A version before 1.9.0 stored the markdown of the newest release here.
+# before they click it.
 FOUND_NOTES_KEY = "update_latest_notes"
 # How many translation files changed on `main` since the commit that runs.
 # Translations from Weblate come by merging, not by releases, so the check by
@@ -77,8 +81,6 @@ TRANSLATIONS_FOLDER = "jellyscope/translations/"
 MAX_NOTES = 20000
 # More releases than that are on the release page; the window says so.
 MAX_RELEASES = 20
-
-INTERVAL_HOURS = 24
 
 
 def is_enabled() -> bool:
@@ -102,35 +104,12 @@ def is_newer(found: Any, own: Any) -> bool:
     return _version_number(found) > _version_number(own)
 
 
-def _now() -> datetime:
-    return datetime.now(UTC)
-
-
-def _due() -> bool:
-    """Has a day passed since the last check?"""
-    last = db.get_setting(LAST_CHECK_KEY, "")
-    if not last:
-        return True
-    try:
-        when = datetime.strptime(last, db.TIME_FORMAT).replace(tzinfo=UTC)
-    except ValueError:
-        return True
-    return _now() - when >= timedelta(hours=INTERVAL_HOURS)
-
-
-async def check(forced: bool = False) -> dict[str, Any]:
+async def check() -> dict[str, Any]:
     """Asks GitHub for the releases: the newest one, and the notes of every one newer than the running version.
 
-    `forced` goes around the daily interval - that is the button
-    "Zkontrolovat teď". Without it the network is asked only when a day has
-    passed since last time.
+    When to ask is decided by the task's schedule and by the button.
     """
     from . import __version__
-
-    # When to ask is decided by the task's schedule - from here only a check
-    # that nobody sends queries more often than is decent.
-    if not forced and (not is_enabled() or not _due()):
-        return state()
 
     import httpx
 
@@ -149,23 +128,22 @@ async def check(forced: bool = False) -> dict[str, Any]:
 
     version = newest[0]["version"]
     skipped, left_out = skipped_releases(listed, __version__)
-    db.set_setting(LAST_CHECK_KEY, _now().strftime(db.TIME_FORMAT))
-    db.set_setting(FOUND_VERSION_KEY, version)
-    db.set_setting(FOUND_URL_KEY, newest[0]["url"])
-    db.set_setting(FOUND_NOTES_KEY, json.dumps({"releases": skipped, "more": left_out}, ensure_ascii=False))
+    await asyncio.to_thread(db.set_settings, {
+        LAST_CHECK_KEY: db.utcnow(), FOUND_VERSION_KEY: version, FOUND_URL_KEY: newest[0]["url"],
+        FOUND_NOTES_KEY: json.dumps({"releases": skipped, "more": left_out}, ensure_ascii=False)})
 
     if is_newer(version, __version__):
         log.info("a new version %s is available (running %s)", version, __version__)
         from .webhooks import sources as webhook_sources
 
-        webhook_sources.update_found(version, __version__)
+        await asyncio.to_thread(webhook_sources.update_found, version, __version__)
 
     # Translations apart: they have no version number to tell them by.
     # When it fails, what was there stays - better than throwing away the
     # last known state because of one network outage.
     count = await _new_translations(client_factory=httpx.AsyncClient)
     if count is not None:
-        db.set_setting(NEW_TRANSLATIONS_KEY, str(count) if count else "")
+        await asyncio.to_thread(db.set_setting, NEW_TRANSLATIONS_KEY, str(count) if count else "")
         if count:
             log.info("new translations on GitHub: %s files", count)
     return {**state(), "status": "ok"}
@@ -217,7 +195,7 @@ async def _new_translations(client_factory: Any) -> int | None:
 def _translation_only_count(files: list[str]) -> int:
     """How many of them are translations - but only when nothing else is there.
 
-    The update is a `git pull` of the whole `main`. Were code lying there
+    Without a newer release the update takes `main` to its end. Were code lying there
     next to the translations (a release that has not come out yet - the tag
     is there, CI failed, the Release was not created), we would report "new
     translations" and a click would download that code too. So: anything
@@ -239,6 +217,7 @@ def state() -> dict[str, Any]:
 
     found = db.get_setting(FOUND_VERSION_KEY, "")
     releases, left_out = stored_releases()
+    no_update_reason = why_no_update()
     return {
         "enabled": is_enabled(),
         "version": __version__,
@@ -259,14 +238,9 @@ def state() -> dict[str, Any]:
         # Updating from the browser works only where there is something to
         # update from and where it makes sense. When not, instead of the
         # button it is said why - see why_no_update().
-        "can_update": can_update(),
-        "no_update_reason": why_no_update(),
+        "can_update": not no_update_reason,
+        "no_update_reason": no_update_reason,
     }
-
-
-def can_update() -> bool:
-    """Can it be updated right from the application?"""
-    return why_no_update() == ""
 
 
 def why_no_update() -> str:
@@ -302,6 +276,10 @@ def why_no_update() -> str:
     if not (ROOT / ".git").is_dir():
         return ("Updating from the browser only works where the app came "
                 "from git. Otherwise deploy/update.sh is the way.")
+
+    if shutil.which("git") is None:
+        return ("There is no git where the app runs (a container over a folder cloned on the host, say), so it cannot "
+                "update itself. Update it with deploy/update.sh where git is.")
 
     # An update writes the code (git) and the packages (pip). The systemd service of deploy/ may write only
     # into data/ (ProtectSystem=strict) - there git could not even fetch, and every click ended in "try again
@@ -343,21 +321,11 @@ def skipped_releases(found: Any, running: str) -> tuple[list[dict[str, Any]], st
 
 
 def stored_releases() -> tuple[list[dict[str, Any]], str]:
-    """The releases the last check stored, and the newest version left out ("" when none was). Markdown stored
-    by a version before 1.9.0 is one release (the found version) until the next check - even one that starts
-    with a link ([…](…)): only an object is ours. Broken JSON is none, never an error (state() runs on every
-    page)."""
-    text = db.get_setting(FOUND_NOTES_KEY, "") or ""
-    if not text.strip():
-        return [], ""
-    if not text.lstrip().startswith("{"):
-        return [{"version": db.get_setting(FOUND_VERSION_KEY, ""), "url": db.get_setting(FOUND_URL_KEY, "") or PAGE,
-                 "published_at": "", "body": text}], ""
-    try:
-        data = json.loads(text)
-    except (ValueError, RecursionError):
-        return [], ""
-    if not isinstance(data, dict) or not isinstance(data.get("releases"), list):
+    """The releases the last check stored, and the newest version left out ("" when none was). Anything that is not
+    ours (nothing yet, broken JSON, the markdown a version before 1.9.0 stored) is none until the next check, never an
+    error (state() runs on every page)."""
+    data = db.get_json(FOUND_NOTES_KEY, {})
+    if not isinstance(data.get("releases"), list):
         return [], ""
     releases = [{key: str(r.get(key) or "") for key in ("version", "url", "published_at", "body")}
                 for r in data["releases"] if isinstance(r, dict)]
@@ -383,6 +351,9 @@ LOCK_FILE = config.BASE_DIR / "data" / "update.lock"
 @contextlib.contextmanager
 def _held_by_nobody_else() -> Iterator[bool]:
     """Takes LOCK_FILE for the block: True = taken, False = deploy/update.sh (or another process) holds it."""
+    if fcntl is None:                 # Windows: no such locks, and no update.sh to meet
+        yield True
+        return
     try:
         LOCK_FILE.parent.mkdir(parents=True, exist_ok=True)
         handle = open(LOCK_FILE, "a")
@@ -396,6 +367,22 @@ def _held_by_nobody_else() -> Iterator[bool]:
             yield False
             return
         yield True
+
+
+def is_running() -> bool:
+    """Is an update running, here or in deploy/update.sh? A restart in the middle of it would start the app over
+    half-installed packages (see web.settings.updates)."""
+    if _updating.locked():
+        return True
+    with _held_by_nobody_else() as taken:
+        return not taken
+
+
+@contextlib.asynccontextmanager
+async def not_during_an_update() -> AsyncIterator[None]:
+    """Waits for a running update to end and lets none start meanwhile - for what replaces the process."""
+    async with _updating:
+        yield
 
 
 async def update() -> dict[str, Any]:
@@ -419,6 +406,14 @@ OWN_COMMITS = ("The app folder has commits the new version does not contain: {co
 FILES_IN_THE_WAY = ("Files the new version brings already lie in the app folder outside git: {files}. Move them away "
                     "and update again.")
 GIT_FAILED = "Git could not check the app folder, so I did not run the update. Git says: {error}"
+FETCH_FAILED = "The new version could not be downloaded, so nothing changed. Git says: {error}"
+NO_SUCH_RELEASE = ("Release {version} is not in the repository this folder was cloned from, so there is nothing to update "
+                   'to. See where it comes from: git -C "{folder}" remote -v')
+NOT_WRITABLE = ("The app may not write into folders the new version changes: {files}. They belong to another account (an "
+                "update run as root once, say). Give them back to the account the app runs as and update again.")
+PACKAGES_LEFT = ("The update failed ({error}) and some packages may be the new version's already. Start the update again "
+                 "once the cause is gone, before the app is restarted - or put the packages back on the server: "
+                 '"{python}" -m pip install -r "{requirements}"')
 NAMED_AT_MOST = 5       # names in a message; the rest is a count
 NAME_AT_MOST = 120      # characters of one name in a message: it rides in the session cookie, which has about 4 KB
 NAMES_JSON_AT_MOST = 1000   # bytes of all the names as JSON writes them into that cookie
@@ -457,7 +452,7 @@ def _named(names: list[str], at_most: int = NAMED_AT_MOST, separator: str = ", "
     return f"{text} +{rest}" if rest else text
 
 
-def _git_failed(answer: dict[str, Any]) -> dict[str, Any]:
+def _git_failed(answer: dict[str, Any], message: str = GIT_FAILED) -> dict[str, Any]:
     """A git that could not work in the folder, in its own words, not as local changes. The message gets the line
     that says why - git's fatal: or error:, else the first that is no warning - and the log all git said."""
     said = (answer.get("errors") or answer.get("output") or "").strip()
@@ -465,7 +460,7 @@ def _git_failed(answer: dict[str, Any]) -> dict[str, Any]:
     lines = [line.strip() for line in said.splitlines() if line.strip()]
     reason = next((line for line in lines if line.startswith(("fatal:", "error:"))),
                   next((line for line in lines if not line.startswith("warning:")), lines[0] if lines else ""))
-    return {"status": "error", "message": GIT_FAILED,
+    return {"status": "error", "message": message,
             "parameters": {"error": reason[:300] or f"exit code {answer.get('code')}"}}
 
 
@@ -542,14 +537,12 @@ async def _update() -> dict[str, Any]:
     # packages are checked and exactly that one is then downloaded
     # (`merge --ff-only <commit>`) - `git pull` would fetch again, and what
     # appeared on GitHub meanwhile would pass without the trial.
-    unavailable = {"status": "error",
-                   "message": "Could not find out what the update would fetch. Try again in "
-                              "a moment."}
-    if (await _git("fetch", "--quiet"))["code"] != 0:
-        return unavailable
+    fetched = await _git("fetch", "--quiet")
+    if fetched["code"] != 0:
+        return _git_failed(fetched, FETCH_FAILED)
     verified = await _target_commit()
-    if not re.fullmatch(r"[0-9a-f]{7,64}", verified):
-        return unavailable
+    if isinstance(verified, dict):
+        return verified
 
     # Without a new release out only translations may be downloaded. The
     # check guarded it already when comparing, but between the check (in the
@@ -583,25 +576,56 @@ async def _update() -> dict[str, Any]:
     # running.
     failed = await _install_packages(verified)
     if failed:
-        return failed
+        return await _packages_back(failed)
 
     pull = await _git("merge", "--ff-only", verified)
     if pull["code"] != 0:
-        return {"status": "error", "message": (pull.get("errors") or pull["output"]).strip()[-400:]}
+        # Git writes the files one by one: a full disk leaves a half of the new version over the old one. Refused
+        # ("Aborting"), it wrote nothing - and what it refused to write over is somebody's edit from the last minutes.
+        if "aborting" not in pull.get("errors", "").lower():
+            await _files_back(verified)
+        return await _packages_back({"status": "error", "message": (pull.get("errors") or pull["output"]).strip()[-400:]})
 
     log.info("update downloaded: %s", pull["output"].strip().splitlines()[-1:])
     # What was just downloaded is no longer "new". Without this the message
     # about new translations would hang until the next check, even though
     # they are in the application already.
-    db.set_setting(NEW_TRANSLATIONS_KEY, "")
+    await asyncio.to_thread(db.set_setting, NEW_TRANSLATIONS_KEY, "")
     return {"status": "ok", "output": pull["output"]}
+
+
+async def _files_back(verified: str) -> None:
+    """The folder as the running version has it, after a merge that failed half-way. Nothing of the person's can be
+    lost: git looks for local changes and files in the way before it writes the first one, so what differs is its own."""
+    added = await _git("diff", "--name-only", "--diff-filter=A", "-z", "HEAD", verified)
+    for path in filter(None, added["output"].split("\0")) if added["code"] == 0 else ():
+        with contextlib.suppress(OSError):
+            (ROOT / path).unlink()
+    back = await _git("reset", "--quiet", "--hard", "HEAD")
+    if back["code"] != 0:
+        log.warning("the app folder %s could not be put back after the failed update: %s", ROOT, back["errors"].strip()[:2000])
+
+
+async def _packages_back(failed: dict[str, Any]) -> dict[str, Any]:
+    """The running version's packages again, after an update that failed once pip had begun. pip replaces them one by
+    one and a failure takes back only the last: the app went on, but its next start - a week later, with the machine -
+    was over a mix nobody tested. Returns `failed`, or what the administrator has to do when they stay mixed."""
+    requirements = ROOT / "requirements.txt"
+    back = await _pip("-r", str(requirements))
+    if back["code"] == 0:
+        return failed
+    log.warning("the packages could not be put back after the failed update: %s", back["output"].strip()[-2000:])
+    cause = i18n.translate_with(failed["message"], None, **failed.get("parameters", {}))
+    return {"status": "error", "message": PACKAGES_LEFT,
+            "parameters": {"error": cause[-400:], "python": sys.executable, "requirements": str(requirements)}}
 
 
 async def _merge_blocked(verified: str) -> dict[str, Any] | None:
     """Why `merge --ff-only <verified>` would fail, as the error naming it. None = it goes through.
 
-    Own commits in the folder (not a fast-forward), or untracked files where the new version adds files - git refuses
-    to overwrite them. Only git's answer counts: a warning beside it is no file in the way (see _git).
+    Own commits in the folder (not a fast-forward), folders the app may not write into, or untracked files where the
+    new version adds files - git refuses to overwrite them. Only git's answer counts: a warning beside it is no file
+    in the way (see _git).
     """
     ancestor = await _git("merge-base", "--is-ancestor", "HEAD", verified)
     if ancestor["code"] == 1:
@@ -615,6 +639,14 @@ async def _merge_blocked(verified: str) -> dict[str, Any] | None:
                 "parameters": {"commits": _named(commits, at_most=3, separator="; ")}}
     if ancestor["code"] != 0:
         return _git_failed(ancestor)
+    changed = await _git("diff", "--name-only", "--no-renames", "-z", "HEAD", verified)
+    if changed["code"] != 0:
+        return _git_failed(changed)
+    closed = _not_writable(changed["output"].split("\0"))
+    if closed:
+        log.warning("update refused, the app may not write into %d folder(s) of %s: %s",
+                    len(closed), ROOT, ", ".join(map(_printable, closed[:LOGGED_AT_MOST])))
+        return {"status": "error", "message": NOT_WRITABLE, "parameters": {"files": _named(closed)}}
     added = await _git("diff", "--name-only", "--diff-filter=A", "-z", "HEAD", verified)
     if added["code"] != 0:
         return _git_failed(added)
@@ -633,13 +665,25 @@ async def _merge_blocked(verified: str) -> dict[str, Any] | None:
     return {"status": "error", "message": FILES_IN_THE_WAY, "parameters": {"files": _named(in_the_way)}}
 
 
+def _not_writable(paths: list[str]) -> list[str]:
+    """The folders of the paths the app may not write into. Git replaces a file by a new one, so its folder decides, not
+    the file; one that does not exist yet is made in the nearest one that does."""
+    folders: dict[str, bool] = {}
+    for path in filter(None, paths):
+        folder = (ROOT / path).parent
+        while not folder.is_dir():
+            folder = folder.parent
+        folders.setdefault(str(folder.relative_to(ROOT)), os.access(folder, os.W_OK | os.X_OK))
+    return sorted(name for name, writable in folders.items() if not writable)
+
+
 async def _install_packages(verified: str) -> dict[str, Any] | None:
     """Installs the verified commit's packages (requirements.txt, and the PostgreSQL driver where it is installed) -
     before its code is downloaded. None = done."""
     with tempfile.TemporaryDirectory() as folder:
         root = pathlib.Path(folder)
         source = root if await _materialise(verified, "requirements.txt", root) else ROOT
-        pip = await _pip("-r", str(source / "requirements.txt"), limit=PIP_TIMEOUT_SECONDS)
+        pip = await _pip("-r", str(source / "requirements.txt"))
         if pip["code"] != 0:
             return _packages_error(pip["output"])
         # The PostgreSQL driver is not in requirements.txt (a platform without its packages must not fail every
@@ -647,29 +691,33 @@ async def _install_packages(verified: str) -> dict[str, Any] | None:
         # or it would stay at the one of the day of the installation for good. A failure leaves the installed one.
         if db.psycopg_available():
             driver_source = root if await _materialise(verified, "requirements-postgres.txt", root) else ROOT
-            driver = await _pip("-r", str(driver_source / "requirements-postgres.txt"), limit=PIP_TIMEOUT_SECONDS)
+            driver = await _pip("-r", str(driver_source / "requirements-postgres.txt"))
             if driver["code"] != 0:
                 log.warning("the PostgreSQL driver could not be updated, the installed one keeps working")
     return None
 
 
-async def _target_commit() -> str:
+async def _target_commit() -> str | dict[str, Any]:
     """The commit the update installs: the found release's tag when a newer release is out (audit 14 Dec 2026,
     A5-05 - @{u} is whatever main is now, possibly with code not released), otherwise @{u} (translations only,
-    checked by the caller). "" = it cannot be found."""
+    checked by the caller). An error saying why when it cannot be found: "try again in a moment" helps neither a
+    folder standing on a tag nor one cloned from somewhere the release is not."""
     found = db.get_setting(FOUND_VERSION_KEY, "").strip()
     if state()["is_newer"] and re.fullmatch(r"[0-9]+(\.[0-9]+){1,3}", found):
         # --force: a release tag re-created upstream (to fix its subject) is taken over, a plain fetch refused to
         # clobber the local one and every update failed (the final review of 14 Dec 2026).
-        if (await _git("fetch", "--tags", "--force", "--quiet"))["code"] != 0:
-            return ""
+        fetched = await _git("fetch", "--tags", "--force", "--quiet")
+        if fetched["code"] != 0:
+            return _git_failed(fetched, FETCH_FAILED)
         for tag in (found, f"v{found}"):
             answer = await _git("rev-parse", "--verify", "--quiet", f"refs/tags/{tag}^{{commit}}")
             commit = answer["output"].strip()
             if answer["code"] == 0 and re.fullmatch(r"[0-9a-f]{7,64}", commit):
                 return commit
-        return ""
-    return (await _git("rev-parse", "@{u}"))["output"].strip()
+        return {"status": "error", "message": NO_SUCH_RELEASE, "parameters": {"version": found, "folder": str(ROOT)}}
+    followed = await _git("rev-parse", "@{u}")
+    commit = followed["output"].strip()
+    return commit if followed["code"] == 0 and re.fullmatch(r"[0-9a-f]{7,64}", commit) else _git_failed(followed)
 
 
 def _python_error(required: str) -> dict[str, Any]:
@@ -701,7 +749,7 @@ async def _materialise(verified: str, name: str, root: pathlib.Path) -> bool:
     """Writes `name` of the verified commit into the folder, with the files it refers to (-r base.txt,
     -c constraints.txt) - those from the new version too, otherwise pip would not find them there. False = the
     commit has no such file."""
-    new = await _git_content("show", f"{verified}:{name}")
+    new = await _git("show", f"{verified}:{name}")
     if new["code"] != 0:
         return False
     (root / name).write_text(new["output"], encoding="utf-8")
@@ -715,7 +763,7 @@ async def _materialise(verified: str, name: str, root: pathlib.Path) -> bool:
                     or "://" in path):
                 continue
             fetched.add(path)
-            embedded = await _git_content("show", f"{verified}:{path}")
+            embedded = await _git("show", f"{verified}:{path}")
             if embedded["code"] != 0:
                 continue
             target = root / path
@@ -745,10 +793,9 @@ async def _package_check(verified: str) -> dict[str, Any] | None:
     a clear message without deciphering pip's output. Everything is taken
     from the verified commit.
     """
-    minimum = await _git_content("show", f"{verified}:deploy/python-minimum")
+    minimum = await _git("show", f"{verified}:deploy/python-minimum")
     required = minimum["output"].strip() if minimum["code"] == 0 else ""
-    if re.fullmatch(r"3\.[0-9]{1,2}", required) and tuple(
-            int(x) for x in required.split(".")) > sys.version_info[:2]:
+    if re.fullmatch(r"3\.[0-9]{1,2}", required) and _version_number(required) > sys.version_info[:2]:
         return _python_error(required)
     if (await _git("diff", "--quiet", "HEAD", verified, "--", "requirements.txt", "constraints.txt"))["code"] == 0:
         return None
@@ -756,7 +803,7 @@ async def _package_check(verified: str) -> dict[str, Any] | None:
         root = pathlib.Path(folder)
         if not await _materialise(verified, "requirements.txt", root):
             return None
-        trial = await _pip("--dry-run", "-r", str(root / "requirements.txt"), limit=PIP_TIMEOUT_SECONDS)
+        trial = await _pip("--dry-run", "-r", str(root / "requirements.txt"))
     output = trial["output"]
     if trial["code"] == 0 or "no such option: --dry-run" in output:
         return None
@@ -776,16 +823,11 @@ def _required_python(output: str) -> str:
     Python than the one running - otherwise the message would advise
     installing something that is already here.
     """
-    highest = ""
-    for _, version in re.findall(r"No matching distribution found for ([\w.\-\[\]]+)==(\S+)",
-                                 output):
-        for requirement in re.findall(r"(?<![\w.])" + re.escape(version)
-                                      + r" Requires-Python\s*>=\s*(3\.\d+)", output):
-            number = tuple(int(x) for x in requirement.split("."))
-            if number > sys.version_info[:2] and (not highest or number > tuple(
-                    int(x) for x in highest.split("."))):
-                highest = requirement
-    return highest
+    wanted = [requirement
+              for version in re.findall(r"No matching distribution found for [\w.\-\[\]]+==(\S+)", output)
+              for requirement in re.findall(r"(?<![\w.])" + re.escape(version) + r" Requires-Python\s*>=\s*(3\.\d+)", output)
+              if _version_number(requirement) > sys.version_info[:2]]
+    return max(wanted, key=_version_number, default="")
 
 
 async def _incoming_beyond_translations(verified: str) -> list[str] | None:
@@ -811,26 +853,7 @@ async def _git(*args: str) -> dict[str, Any]:
     leaves at /root for a program with user= - read as part of the answer made a file in the way of it, and the update
     refused "local changes" over a clean folder (the owner's server, 20. 12. 2026).
     """
-    process = await asyncio.create_subprocess_exec(
-        "git", "-C", str(ROOT), *args,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
-        cwd=str(ROOT),
-        env={**_environment(), "LC_ALL": "C"},      # English words: _git_failed looks for fatal: and error:
-        start_new_session=True,
-    )
-    finished = await _finish(process, GIT_TIMEOUT_SECONDS)
-    if finished is None:
-        return {"code": process.returncode or -1, "output": "",
-                "errors": f"git did not finish within {GIT_TIMEOUT_SECONDS:g} s and was stopped."}
-    output, errors = finished
-    return {"code": process.returncode, "output": output.decode("utf-8", "replace"),
-            "errors": errors.decode("utf-8", "replace")}
-
-
-def _environment() -> dict[str, str]:
-    """The application's environment, with git never asking for a password: nobody is at a terminal to type it."""
-    return {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
+    return await _run("git", "-C", str(ROOT), *args, apart=True)
 
 
 async def _finish(process: asyncio.subprocess.Process, limit: float) -> tuple[bytes, bytes] | None:
@@ -858,23 +881,15 @@ async def _finish(process: asyncio.subprocess.Process, limit: float) -> tuple[by
     return output or b"", errors or b""
 
 
-async def _git_content(*args: str) -> dict[str, Any]:
-    """Git of which a file's content is read (`git show`) - a seam of its own for the tests.
-
-    Like every _git call it keeps the warnings apart: one (say "unable to access ...") written into
-    requirements.txt as a requirement would fail the package trial on something unrelated to them.
-    """
-    return await _git(*args)
-
-
-async def _pip(*args: str, limit: float | None = None) -> dict[str, Any]:
+async def _pip(*args: str) -> dict[str, Any]:
     """`pip install` with the Python the application runs on - one place for
     the dry run and for the real installation, so they check the same."""
-    return await _run(sys.executable, "-m", "pip", "install", "--quiet", *args, limit=limit)
+    return await _run(sys.executable, "-m", "pip", "install", "--quiet", *args, limit=PIP_TIMEOUT_SECONDS)
 
 
-async def _run(*command: str, limit: float | None = None) -> dict[str, Any]:
-    """Runs a command and returns the exit code and the output together.
+async def _run(*command: str, limit: float | None = None, apart: bool = False) -> dict[str, Any]:
+    """Runs a command in the app folder: {code, output, errors}. `output` is both its streams together, or with `apart`
+    only its answer and `errors` the rest - in English then: _git_failed looks for fatal: and error:.
 
     At most `limit` seconds (GIT_TIMEOUT_SECONDS when not given); a command that takes longer is killed and
     ends as a failure.
@@ -883,14 +898,15 @@ async def _run(*command: str, limit: float | None = None) -> dict[str, Any]:
     process = await asyncio.create_subprocess_exec(
         *command,
         stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.STDOUT,
+        stderr=asyncio.subprocess.PIPE if apart else asyncio.subprocess.STDOUT,
         cwd=str(ROOT),
-        env=_environment(),
+        # git never asks for a password: nobody is at a terminal to type it.
+        env={**os.environ, "GIT_TERMINAL_PROMPT": "0", **({"LC_ALL": "C"} if apart else {})},
         start_new_session=True,
     )
     finished = await _finish(process, wait)
     if finished is None:
-        return {"code": process.returncode or -1,
-                "output": f"{pathlib.Path(command[0]).name} did not finish within {wait:g} s and was stopped."}
-    return {"code": process.returncode,
-            "output": finished[0].decode("utf-8", "replace")}
+        stopped = f"{pathlib.Path(command[0]).name} did not finish within {wait:g} s and was stopped."
+        return {"code": process.returncode or -1, "output": "" if apart else stopped, "errors": stopped}
+    output, errors = (stream.decode("utf-8", "replace") for stream in finished)
+    return {"code": process.returncode, "output": output, "errors": errors}

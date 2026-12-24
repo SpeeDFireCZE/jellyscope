@@ -78,9 +78,10 @@ def check(condition: bool, label: str) -> None:
 EPISODES = recorded_response(BAZARR_RESPONSES, "episodes_history")["data"]
 MOVIES = recorded_response(BAZARR_RESPONSES, "movies_history")["data"]
 ACQUIRED = [z for z in [*EPISODES, *MOVIES] if z["action"] in bazarr.ACQUIRED]
-BADGES = recorded_response(BAZARR_RESPONSES, "badges")
 PROVIDERS = recorded_response(BAZARR_RESPONSES, "providers")["data"]
 MISSING = [*recorded_response(BAZARR_RESPONSES, "episodes_wanted")["data"], *recorded_response(BAZARR_RESPONSES, "movies_wanted")["data"]]
+WANTED = {kind: recorded_response(BAZARR_RESPONSES, f"{kind}_wanted")["total"] for kind in ("episodes", "movies")}
+LIVE_QUERIES = ["episodes/wanted", "movies/wanted", "providers", "system/health"]
 THROTTLED = sorted(p["name"] for p in PROVIDERS if p["status"] != "Good")
 
 accounts.create("admin", "longpassword", is_admin=True)
@@ -162,8 +163,9 @@ def data(account: dict[str, Any] | None = None, period: Any = None) -> dict[str,
 
 d = data()
 z = d["bazarr_live_numbers"]
-check((z["available"], z["episode_count"], z["movie_count"], z["limited_count"], z["warnings"]) == (True, BADGES["episodes"], BADGES["movies"], len(THROTTLED), 0)
+check((z["available"], z["episode_count"], z["movie_count"], z["limited_count"], z["warnings"]) == (True, WANTED["episodes"], WANTED["movies"], len(THROTTLED), 0)
       and z["partly_loaded"] is False, f"the numbers now: episodes and movies without subtitles, throttled providers, warnings ({z['episode_count']}, {z['movie_count']}, {z['limited_count']})")
+check(sum(len(item["missing_subtitles"]) for item in MISSING) > sum(WANTED.values()), "a movie without subtitles in two languages is one movie")
 expected_languages = Counter(j["code2"] for item in MISSING for j in item["missing_subtitles"])
 languages_now = d["bazarr_missing_languages"]
 check({r["language"]: r["count"] for r in languages_now["rows"]} == dict(expected_languages) and languages_now["incomplete_list"] is False
@@ -219,13 +221,13 @@ queries.clear()
 limits.clear()
 everything = admin.get("/dashboard?days=0")
 check(everything.status_code == 200 and len(re.findall(r"<!-- card: bazarr_\w+ -->", everything.text)) == 13, "thirteen cards at once (the speed waits for Sonarr)")
-check(tile(everything.text, "Dílů bez titulků") == str(BADGES["episodes"]) and tile(everything.text, "Získané titulky") == str(len(ACQUIRED)),
+check(tile(everything.text, "Dílů bez titulků") == str(WANTED["episodes"]) and tile(everything.text, "Získané titulky") == str(len(ACQUIRED)),
       f"the tiles of the live state and the period ({tile(everything.text, 'Dílů bez titulků')}, {tile(everything.text, 'Získané titulky')})")
 check('class="heatmap"' in card_html(everything.text, "bazarr_when") and THROTTLED[0] in card_html(everything.text, "bazarr_providers_now"),
       "the heatmap and the providers in their cards")
 admin.get("/dashboard?days=30")
-check(sum(q.startswith("badges?") for q in queries) == 1 and len(queries) == 3,
-      f"two pages within a minute = one read of the live state, three cheap queries ({queries})")
+check(sorted(q.split("?")[0] for q in queries) == LIVE_QUERIES,
+      f"two pages within a minute = one read of the live state, four cheap queries ({queries})")
 check(limits and max(limits) <= 3, f"the live state reads with the short limit, 3 s ({sorted(set(limits))})")
 check(KEY not in everything.text and 'id="table-window"' in everything.text, "the key nowhere; the dashboard has the window for the whole table")
 # The missing subtitles by language are the most expensive part (up to 2,000 episodes and 2,000 movies) and change
@@ -233,15 +235,15 @@ check(KEY not in everything.text and 'id="table-window"' in everything.text, "th
 bazarr.live.CACHE.pop("bazarr")
 queries.clear()
 after_a_minute = data()
-check(sorted(q.split("?")[0] for q in queries) == ["badges", "providers", "system/health"]
+check(sorted(q.split("?")[0] for q in queries) == LIVE_QUERIES
       and after_a_minute["bazarr_missing_languages"]["rows"] and after_a_minute["bazarr_missing_languages"]["counted_at"]
-      and after_a_minute["bazarr_live_numbers"]["episode_count"] == BADGES["episodes"],
-      f"after a minute only the three cheap queries, the languages from the sync with their time ({queries})")
+      and after_a_minute["bazarr_live_numbers"]["episode_count"] == WANTED["episodes"],
+      f"after a minute only the four cheap queries, the languages from the sync with their time ({queries})")
 bazarr.live.CACHE.pop("bazarr")
-space["badges"] = {**BADGES, "episodes": BADGES["episodes"] + 1}
+space["episodes/wanted"] = {**recorded_response(BAZARR_RESPONSES, "episodes_wanted"), "total": WANTED["episodes"] + 1}
 queries.clear()
 after_change = data()
-check(len(queries) == 3 and after_change["bazarr_live_numbers"]["episode_count"] == BADGES["episodes"] + 1
+check(len(queries) == len(LIVE_QUERIES) and after_change["bazarr_live_numbers"]["episode_count"] == WANTED["episodes"] + 1
       and after_change["bazarr_missing_languages"]["rows"],
       f"a changed count is not read live from the lists: the languages wait for the next sync ({sorted(q.split('?')[0] for q in queries)})")
 space.clear()
@@ -296,19 +298,16 @@ space.clear()
 space["providers"] = httpx.Response(500)
 partial = data()
 check(partial["bazarr_live_numbers"]["available"] and partial["bazarr_live_numbers"]["partly_loaded"]
-      and partial["bazarr_live_numbers"]["limited_count"] == BADGES["providers"] and partial["bazarr_providers_now"]["rows"] is None,
-      "the providers do not load: the number of throttled from the badges, the list unknown (None, not empty)")
+      and partial["bazarr_live_numbers"]["limited_count"] is None and partial["bazarr_providers_now"]["rows"] is None,
+      "the providers do not load: the number of throttled and the list are unknown (None, not zero nor empty)")
 r = admin.get("/dashboard?days=0").text
 check("Poskytovatele se z aplikace nepodařilo načíst." in card_html(r, "bazarr_providers_now")
       and "Část údajů se z aplikace nepodařilo načíst" in card_html(r, "bazarr_live_numbers"), "and the cards say so")
 space.clear()
-# The warnings do not load, but the badges know their number: the administrator must not be told "the administrator sees the details".
 bazarr.live.CACHE.clear()
 space["system/health"] = httpx.Response(500)
-space["badges"] = {**BADGES, "status": 2}
 health = card_html(admin.get("/dashboard?days=0").text, "bazarr_health")
-check("Aplikace hlásí varování: 2. Podrobnosti se z ní nepodařilo načíst." in health and "vidí správce" not in health,
-      "warnings whose texts did not load: the card says the number and that the details are missing")
+check("Varování se z aplikace nepodařilo načíst." in health and "vidí správce" not in health, "warnings that did not load: the card says so")
 space.clear()
 
 print()

@@ -13,7 +13,9 @@ Jellyfin is made here:
   read as the ISBN-13 it stands for);
 * a book without a shared ISBN pairs by its **title and its author**, folded the way the books
   section folds them (`books.book_title_key`, stored as `book.title_key`): case and diacritics do not
-  matter. The title alone is not enough: two authors have a book called "Mort".
+  matter. The title alone is not enough: two authors have a book called "Mort". Nor are both when Readarr has
+  several books of one title by one author (a novel and its illustrated edition as a work of its own): then the
+  year decides, and a book paired by an ISBN is nobody else's.
 
 A book that is not in the library (or went missing from it) has an empty counterpart: its card shows
 the title without a link. Pairing is recomputed on every sync - a local query, and a book that left
@@ -32,14 +34,16 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+from collections import Counter
 from collections.abc import Iterable
 from datetime import datetime, timedelta
 from typing import Any
 
-from ... import db
+from ... import db, images
 from ...books import book_title_key
-from ...services import utc_time, integer
+from ...services import as_dict, integer, numbers_below_zero, utc_time
 from .client import NAME, SETTINGS_PREFIX, ReadarrClient, ReadarrError
+from .posters import MEDIA_TYPE
 
 log = logging.getLogger("jellyscope.arr")
 
@@ -78,9 +82,6 @@ def _needed(seen: set[int]) -> bool:
     history: a book Readarr no longer has would be missing from the list for ever and the list would
     be fetched on every sync because of it.
     """
-    # On the very first sync the history is read page by page and `seen` is empty (the pages are written
-    # as they come), so the unknown-book check below could not tell anything: this version check is
-    # what forces the first fetch (nothing is stored, so the version never matches).
     if (db.get_setting(MARK_KEY + "_version", "") or "") != LIST_VERSION:
         return True
     last = db.get_setting(MARK_KEY, "") or ""
@@ -123,10 +124,6 @@ def _date(value: Any) -> str | None:
     return released
 
 
-def _dict(value: Any) -> dict[str, Any]:
-    return value if isinstance(value, dict) else {}
-
-
 def title_rows(records: Any, authors: Any = None) -> list[dict[str, Any]]:
     """Readarr's list of books as rows of the table. A broken record is skipped.
 
@@ -144,7 +141,7 @@ def title_rows(records: Any, authors: Any = None) -> list[dict[str, Any]]:
         if book_id is None:
             continue
         author_id = integer(record.get("authorId"), None)
-        author = _dict(by_author.get(author_id)) or _dict(record.get("author"))
+        author = as_dict(by_author.get(author_id)) or as_dict(record.get("author"))
         editions = [e for e in record.get("editions") or [] if isinstance(e, dict)] if isinstance(record.get("editions"), list) else []
         rows.append({"title_id": book_id, "name": str(record.get("title") or ""), "author": str(author.get("authorName") or ""),
                      "author_id": author_id, "foreign_book_id": str(record.get("foreignBookId") or "").strip(),
@@ -156,11 +153,24 @@ def title_rows(records: Any, authors: Any = None) -> list[dict[str, Any]]:
 
 
 def _store(rows: list[dict[str, Any]]) -> None:
-    """Upsert the books. A book Readarr no longer has stays in the table - the history still points at it."""
+    """Upsert the books. A book Readarr no longer has stays in the table - the history still points at it.
+
+    Another book under a known number (another `foreign_book_id`): Readarr was installed anew, or restored from
+    its older backup, and counts from a smaller number again. The old book gets a number below zero and takes along
+    the history from before the book came to Readarr - its rows would otherwise lead to the new one.
+    """
     now = db.utcnow()
+    stored = {r["title_id"]: r["foreign_book_id"] for r in db.query_all(
+        "SELECT title_id, foreign_book_id FROM readarr_title WHERE foreign_book_id <> ''")}
+    others = {r["title_id"]: r["added_at"] for r in rows
+              if r["foreign_book_id"] and r["added_at"] and stored.get(r["title_id"], r["foreign_book_id"]) != r["foreign_book_id"]}
     with db.connect() as conn:
+        for number, old in numbers_below_zero(conn, "readarr_title", "title_id", list(others)):
+            conn.execute("UPDATE readarr_title SET title_id = ? WHERE title_id = ?", (number, old))
+            conn.execute("UPDATE readarr_event SET title_id = ? WHERE title_id = ? AND happened_at < ?", (number, old, others[old]))
         conn.executemany(UPSERT, [tuple({**r, "synced_at": now}[s] for s in COLUMNS) for r in rows])
-        conn.commit()
+    for old in others:                  # the provisional cover is kept under the number too
+        images.forget_title(MEDIA_TYPE, str(old))
 
 
 def _pair_books() -> int:
@@ -171,24 +181,31 @@ def _pair_books() -> int:
     Where several library books fit, the first by id holds (the choice is the same on every run).
     """
     by_isbn: dict[str, str] = {}
-    by_key: dict[str, str] = {}
-    for r in db.query_all("SELECT id, isbn, title_key FROM book WHERE missing = 0 ORDER BY id"):
+    by_key: dict[str, list[dict[str, Any]]] = {}
+    for r in db.query_all("SELECT id, isbn, title_key, year FROM book WHERE missing = 0 ORDER BY id"):
         if _isbn13(r["isbn"]):
             by_isbn.setdefault(_isbn13(r["isbn"]), r["id"])
         if r["title_key"]:
-            by_key.setdefault(r["title_key"], r["id"])
+            by_key.setdefault(r["title_key"], []).append(r)
     changes, paired = [], 0
-    for r in db.query_all("SELECT title_id, name, author, isbns, jellyfin_id FROM readarr_title"):
-        book = next((by_isbn[i] for i in str(r["isbns"]).split(SEPARATOR) if i in by_isbn), "")
+    titles = db.query_all("SELECT title_id, name, author, foreign_book_id, isbns, released_at, jellyfin_id FROM readarr_title ORDER BY title_id")
+    by_id = {r["title_id"]: next((by_isbn[i] for i in str(r["isbns"]).split(SEPARATOR) if i in by_isbn), "") for r in titles}
+    taken = set(by_id.values())
+    # How many books share a title. One that was removed from Readarr and added again has two rows and is still one.
+    namesakes = Counter(key for key, _ in {(book_title_key(r["name"], r["author"]), r["foreign_book_id"] or r["title_id"]) for r in titles})
+    for r in titles:
+        book = by_id[r["title_id"]]
         if not book and r["name"] and r["author"]:
-            book = by_key.get(book_title_key(r["name"], r["author"]), "")
+            key = book_title_key(r["name"], r["author"])
+            found = [b for b in by_key.get(key, ()) if b["id"] not in taken]
+            of_year = [b for b in found if b["year"] and str(b["year"]) == str(r["released_at"] or "")[:4]]
+            book = next((b["id"] for b in of_year or (found if namesakes[key] == 1 else ())), "")
         paired += bool(book)
         if book != (r["jellyfin_id"] or ""):
             changes.append((book, r["title_id"]))
     if changes:
         with db.connect() as conn:
             conn.executemany("UPDATE readarr_title SET jellyfin_id = ? WHERE title_id = ?", changes)
-            conn.commit()
     return paired
 
 
@@ -224,8 +241,7 @@ async def _fetch_list(client: ReadarrClient) -> int | None:
     rows = await asyncio.to_thread(title_rows, records, authors)
     del records
     await asyncio.to_thread(_store, rows)
-    db.set_setting(MARK_KEY, db.utcnow())
-    db.set_setting(MARK_KEY + "_version", LIST_VERSION)
+    await asyncio.to_thread(db.set_settings, {MARK_KEY: db.utcnow(), MARK_KEY + "_version": LIST_VERSION})
     return len(rows)
 
 
@@ -247,8 +263,6 @@ async def sync_titles(client: ReadarrClient, seen: Iterable[Any] = ()) -> int:
 
 def delete_titles() -> None:
     """Delete Readarr's stored books (together with the downloaded history)."""
+    db.set_settings({MARK_KEY: "", MARK_KEY + "_version": ""})
     with db.connect() as conn:
         conn.execute("DELETE FROM readarr_title")
-        conn.commit()
-    db.set_setting(MARK_KEY, "")
-    db.set_setting(MARK_KEY + "_version", "")

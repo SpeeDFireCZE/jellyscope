@@ -74,7 +74,7 @@ ROUTES = [
     # Dates at the calendar's edge: the index bounds two days around them overflowed (500).
     "/history?day=0001-01-01", "/history?day=9999-12-31", "/history?since=0001-01-01&until=2026-11-24",
     "/history?period=custom&since=1.1.2026&until=31.12.9999",
-    "/settings", "/health", "/api/now-playing",
+    "/settings", "/health",
 ]
 
 with TestClient(app) as client:

@@ -42,7 +42,7 @@ from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from typing import Any
 
-from . import i18n
+from . import formatting, i18n
 from .config import BASE_DIR, load_config
 
 log = logging.getLogger("jellyscope.applog")
@@ -67,8 +67,21 @@ MAX_LINES = 2000
 DEFAULT_LINES = 200
 
 FORMAT = "%(asctime)s %(levelname)-7s %(name)s: %(message)s"
+# What would break a line, for a file or for whoever reads it: control characters (a line break, a terminal's escape
+# sequence) and Unicode's own line ends.
+_LINE_BREAKERS = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]+")
 
 _handler: RotatingFileHandler | None = None
+
+
+class _OneLine(logging.Formatter):
+    """One message = one line. A value (a title, another application's error of several lines) with a line break in it
+    made lines of its own: one that looks like the application's could be forged by it, and neither the translation of
+    the Log page nor its filter by level knew what to do with the rest. A traceback under the message keeps its lines."""
+
+    def formatMessage(self, record: logging.LogRecord) -> str:
+        record.message = _LINE_BREAKERS.sub(" ", record.message)
+        return super().formatMessage(record)
 
 
 # The application's own file. The others (out.log, err.log) are created by
@@ -79,7 +92,6 @@ OWN_NAME = "jellyscope.log"
 # Grafana asks every few seconds and everything else would get lost in it.
 API_NAME = "api.log"
 # Both are rotated by the task Log rotation; out.log and err.log belong to the process manager.
-OWN_FILES = (OWN_NAME, API_NAME)
 
 # Labels, so the interface tells whose file is which. Whoever deployed with
 # supervisord would not know otherwise why there are three files.
@@ -179,8 +191,7 @@ def backups(name: str) -> list[dict[str, Any]]:
             continue
         found.append({"name": path.name, "number": int(match.group(1)),
                       "size_bytes": stat.st_size,
-                      "changed": datetime.fromtimestamp(stat.st_mtime)
-                      .strftime("%d.%m.%Y %H:%M")})
+                      "changed": formatting.local_datetime_human(datetime.fromtimestamp(stat.st_mtime))})
     return sorted(found, key=lambda z: z["number"])
 
 
@@ -204,7 +215,7 @@ def masked_lines(path: Path):
 
 
 # What stands in for an IP address in the public demo. Its sign-in details are on the sign-in page, so anybody reads
-# the Log and Blocked addresses - and in them the address of a stranger who mistyped the password: personal data.
+# the Log and Blocked logins - and in them the address of a stranger who mistyped the password: personal data.
 HIDDEN_ADDRESS = "•••"
 # A run of the characters an address is written with: one class, so a line is read once, without backtracking.
 _ADDRESS_RUN = re.compile(r"[0-9A-Fa-f:.]+")
@@ -254,12 +265,9 @@ ERROR_VALUES: dict[str, tuple[int, ...]] = {
     '%s sync failed: %s': (1,),
     '%s: the counts were not updated: %s': (1,),
     'address %s could not be located: %s': (1,),
-    'no free connection to the database for %s %s: %s (%s more not logged)': (2,),
-    'the database cannot be reached for %s %s: %s (%s more not logged)': (2,),
     'aligning the imported history failed: %s': (0,),
     'backup %s could not be deleted: %s': (1,),
     'backup %s skipped by the pruning, its time cannot be read: %s': (1,),
-    'books sync failed: %s': (0,),
     'the genres of %s series could not be read: %s': (1,),
     'the genres of the series in library %s could not be read: %s': (1,),
     'collector: %s': (0,),
@@ -281,7 +289,6 @@ ERROR_VALUES: dict[str, tuple[int, ...]] = {
     'languages could not be filled in from Jellyfin: %s': (0,),
     'lookup by tmdb failed: %s': (0,),
     'marking the copies of movies failed: %s': (0,),
-    'music sync failed: %s': (0,),
     'pg_dump cannot be used (%s), falling back to the built-in export': (0,),
     "prowlarr: could not store a sample of the indexers' status: %s": (0,),
     "prowlarr: measuring the indexers' status failed: %s": (0,),
@@ -507,12 +514,11 @@ def setup() -> Path | None:
         log.warning("the log file could not be created (%s): %s", path, exc)
         return None
 
-    handler.setFormatter(logging.Formatter(FORMAT))
+    handler.setFormatter(_OneLine(FORMAT))
     handler.setLevel(logging.INFO)
 
-    # We hang on the root logger, not just on "jellyscope". Thanks to that the
-    # messages of uvicorn get into the file too - and those are the ones that
-    # say why the server did not come up.
+    # On the root logger, so the warnings of the libraries get into the file too. The server's own messages do not
+    # come this way - see follow_the_server().
     logging.getLogger().addHandler(handler)
 
     # Without this the file would hold only warnings and errors. The default
@@ -535,6 +541,20 @@ def setup() -> Path | None:
 
     _handler = handler
     return path
+
+
+def follow_the_server() -> None:
+    """What the server itself says goes into the file too: the traceback of a page that ended in an error, a port taken
+    by another program.
+
+    uvicorn keeps its messages to itself (its logger does not propagate to the root one), so until 1.10.2 an "Internal
+    Server Error" was only on the standard output - and the file is what an administrator without a console opens and
+    what the bug report asks for. Called at the application's start: uvicorn sets its loggers up just before that and
+    throws away what hung on them.
+    """
+    server = logging.getLogger("uvicorn.error")
+    if _handler is not None and _handler not in server.handlers:
+        server.addHandler(_handler)
 
 
 # ---------------------------------------------------------------------------
@@ -565,6 +585,11 @@ def _api_ready() -> RotatingFileHandler | None:
     return _api_handler
 
 
+# A key of ours (api.PREFIX and api.create_token's forty-three characters). It belongs in a header; whoever writes it into
+# the address as well is not to find it in the log.
+_OWN_KEY = r"js_[A-Za-z0-9_-]{20,}"
+
+
 def _field(value: Any) -> str:
     """A value for a line of the API log: without the separator and without line ends."""
     text = "".join(z if z.isprintable() else " " for z in str(value or ""))
@@ -584,7 +609,7 @@ def write_api(key_id: int, key: str, owner: str, path: str, ip: str,
     when = datetime.now().astimezone().strftime("%Y-%m-%d %H:%M:%S")
     line = " | ".join((when, str(int(result)), _field(ip),
                        f"#{int(key_id)} {_field(key)}", _field(owner),
-                       _field(path)[:PATH_CHARS]))
+                       re.sub(_OWN_KEY, "js_***", _field(path))[:PATH_CHARS]))
     # handle(): the lock, the safety rotation by size and the write - without
     # the logger and its levels.
     handler.handle(logging.LogRecord("jellyscope.api_log", logging.INFO, __file__,
@@ -732,6 +757,8 @@ _PATTERNS = [
     re.compile(r"(api[_-]?key\s*[=:]\s*)(\S+)", re.I),
     re.compile(r"(token\s*[=:\"']+\s*)([^\s\"'&]+)", re.I),
     re.compile(r"(password\s*[=:]\s*)(\S+)", re.I),
+    # A key of ours in an address (the server's own output has the addresses whole): "js_" stays, so it is plain what it was.
+    re.compile(r"(\bjs_)([A-Za-z0-9_-]{20,})"),
     # A password inside a connection string: postgres://user:password@host. Possessive, with the "@" optional: a run
     # with no "@" after it is taken whole and left as it is (_mask), so a long line full of "://x:" is read once - the
     # pattern used to start over from every "://" up to the end of the line (80 KB took seconds).
@@ -820,18 +847,23 @@ def _tail(path: Path, limit: int) -> list[str]:
     memory just to take the last bit of it.
     """
     block = 8192
+    # The blocks from the end, joined once: with every block put before what was read so far, the last 20 000 lines of
+    # the API's log were copied a thousand times over (two seconds of a page).
+    blocks: list[bytes] = []
+    found = 0
     with path.open("rb") as file:
         file.seek(0, 2)
         end = file.tell()
-        data = b""
-        while end > 0 and data.count(b"\n") <= limit:
+        while end > 0 and found <= limit:
             step = min(block, end)
             end -= step
             file.seek(end)
-            data = file.read(step) + data
+            blocks.append(file.read(step))
+            found += blocks[-1].count(b"\n")
 
-    text = data.decode("utf-8", errors="replace")
-    lines = text.splitlines()
+    text = b"".join(reversed(blocks)).decode("utf-8", errors="replace")
+    # By "\n" alone: splitlines() ends a line at a form feed or U+2028 of some value too.
+    lines = [line.rstrip("\r") for line in text.removesuffix("\n").split("\n")] if text else []
 
     # When we read from the end and did not get to the start of the file, the
     # first line is torn in the middle - the block ended where it ended. Such a

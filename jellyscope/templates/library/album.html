@@ -8,7 +8,7 @@
    they point to is highlighted. A track that vanished from Jellyfin stays with a
    note; size and length count only the present ones. #}
 {% extends "base.html" %}
-{% from "_macros.html" import tile, poster, link, table_window, row_class, whole_table_button with context %}
+{% from "_macros.html" import tile, poster, link, table_window with context %}
 {% block title %}{{ d.album.name }} · Jellyscope{% endblock %}
 
 {% block content %}
@@ -109,30 +109,7 @@
 {# Who listened, over the whole history - only with "...including who listened" (the route
    sends no names otherwise). Names are guarded by anonymisation; a viewer is a link only for
    whoever may open their page (the link macro). #}
-{% if d.listeners is not none %}
-<div class="card">
-    <div class="card-head"><h2>{{ _("Who listened") }}</h2><p class="card-note">{{ _("over the whole history") }}</p></div>
-    {% if d.listeners %}
-    <div class="table-wrap"><table class="table-dense">
-        <thead><tr>
-            <th>{{ _("Listener") }}</th>
-            <th class="num">{{ _("Listening") }}</th>
-            <th class="num">{{ _("Plays") }}</th>
-        </tr></thead>
-        <tbody>
-        {% for p in d.listeners %}
-            <tr class="{{ row_class(loop.index, "music") }}">
-                <td class="strong break-anywhere">{% call link("/users/" ~ p.user_id if p.user_id else "") %}{{ p.user_name or "–" }}{% endcall %}</td>
-                <td class="num strong">{{ p.seconds | seconds }}</td>
-                <td class="num">{{ p.plays | number }}</td>
-            </tr>
-        {% endfor %}
-        </tbody>
-    </table></div>
-    {{ whole_table_button(d.listeners | length, "music") }}
-    {% else %}<p class="chart-empty">{{ _("Nobody has listened to it yet.") }}</p>{% endif %}
-</div>
-{% endif %}
+{% if d.listeners is not none %}{% with whole_history = true %}{% include "music/_listeners.html" %}{% endwith %}{% endif %}
 
 {{ table_window() }}
 {% endblock %}

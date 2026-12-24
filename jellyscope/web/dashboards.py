@@ -6,13 +6,15 @@ Insights and the chart moved to the section web/video/ on 16. 11. 2026;
 context of a page drawn from the card registry, and /partials/cards, any of its cards drawn again."""
 from __future__ import annotations
 
+import functools
+import time
 from collections.abc import Mapping, Sequence
 from typing import Any
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 
-from .. import access, cards, stats
+from .. import access, cards, formatting, stats
 from ..i18n import translate as _t
 from .base import (
     _context,
@@ -37,8 +39,7 @@ router = APIRouter()
 # Pages
 # ---------------------------------------------------------------------------
 
-def _card_choices(request: Request, kind: str | None = None,
-                  top_kind: str | None = None) -> dict[str, str]:
+def _card_choices(request: Request) -> dict[str, str]:
     """The choices of the Movies/Series cards from the address, otherwise from the session (see _kind).
 
     For the Overview and a custom dashboard - it is the same card, so the choice
@@ -46,10 +47,8 @@ def _card_choices(request: Request, kind: str | None = None,
     """
     # The chips of the cards link to "?kind=…" on the page they are on (16. 11. 2026), so a
     # dashboard reads the choice from its own address too, not only the overview's parameters.
-    kind = kind if kind is not None else request.query_params.get("kind")
-    top_kind = top_kind if top_kind is not None else request.query_params.get("top_kind")
-    return {"kind": _kind(request, kind),
-            "top_kind": _kind(request, top_kind, TOP_KIND_SESSION_KEY),
+    return {"kind": _kind(request, request.query_params.get("kind")),
+            "top_kind": _kind(request, request.query_params.get("top_kind"), TOP_KIND_SESSION_KEY),
             "genres_kind": _kind(request, request.query_params.get("genres_kind"), GENRES_KIND_SESSION_KEY),
             # The disk above the Library growth chart - from the address of every page
             # with a dashboard (Overview, custom, My dashboard), otherwise from the session.
@@ -130,6 +129,14 @@ def recently_added_partial(
     ))
 
 
+@functools.lru_cache(maxsize=8)
+def _curve_of_minute(period: Any, minute: int, _notation: Any) -> list[dict[str, Any]]:
+    """The live curve of a long period, computed once a minute: one point of it stands for an hour and more, and over the
+    whole history of a big server it takes a second - for a card that asks every few seconds. Its labels are dates, so
+    each notation of them has a curve of its own."""
+    return stats.bandwidth_live(period)
+
+
 @router.get("/partials/network-live", response_class=HTMLResponse)
 def network_live_partial(
     request: Request,
@@ -151,11 +158,12 @@ def network_live_partial(
     # "the last one chosen": what the session remembers is put back.
     with session_untouched(request):
         days = _days(request, days, since, until)
+    long = getattr(days, "days", days) > 7
     return templates.TemplateResponse(request, "_network_live.html", _context(
         request, account,
         days=days,
         now=stats.flow_now(),
-        live=stats.bandwidth_live(days),
+        live=_curve_of_minute(days, int(time.monotonic() // 60), formatting.date_notation()) if long else stats.bandwidth_live(days),
     ))
 
 

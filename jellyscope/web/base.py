@@ -24,12 +24,14 @@ from pathlib import Path
 from typing import Any, Iterator
 from urllib.parse import urlencode
 
+import anyio.from_thread
 from fastapi import HTTPException, Request, Response
 from fastapi.templating import Jinja2Templates
+from starlette.datastructures import FormData
 from starlette.middleware.sessions import Session
 
 from .. import (access, accounts, cards, cards_base, collector, conversion, db, detailed_map, formatting, i18n,
-                navigation, scanner, seasonal, seerr, stats, updates, web_sessions)
+                navigation, scanner, seasonal, seerr, stats, tasks, updates, web_sessions)
 from ..arr import registry
 from ..config import load_config
 
@@ -40,6 +42,21 @@ log = logging.getLogger("jellyscope.web")
 # Background tasks started from a request (spawn). The loop holds a task only by a weak reference: one nobody
 # else holds could be collected in the middle of its work.
 _BACKGROUND: set[asyncio.Task[Any]] = set()
+
+
+async def sent_form(request: Request) -> FormData:
+    """The form as it came, read for a plain route (Depends). A cleared field is in it as "" - a parameter Form() gives
+    it the default, the same as a field the form does not have at all."""
+    return await request.form()
+
+
+def on_loop(work: Callable[..., Coroutine[Any, Any, Any]], *args: Any) -> Any:
+    """Runs an async function on the server's loop from a plain route and waits for it (a backup, a connection test).
+
+    A plain route (`def`) runs in a worker thread, so what it asks the database stops nobody else - an async one asked it
+    on the loop, and a locked database stopped every page meanwhile.
+    """
+    return anyio.from_thread.run(work, *args)
 
 
 def spawn(work: Coroutine[Any, Any, Any], name: str) -> asyncio.Task[Any]:
@@ -77,6 +94,22 @@ config = load_config()
 templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
 
 
+def asked_by_the_page(request: Request) -> bool:
+    """Is this a request the page sends by itself - its scripts', the clock's /health, a picture - not a page a person
+    opens? Such an answer must not touch the session cookie: the browser keeps the one that came last, and this one may
+    have left before another tab got a newer one."""
+    return ("x-requested-with" in request.headers or request.url.path == "/health"
+            or request.headers.get("accept", "").startswith("image/"))
+
+
+def _drop_session(request: Request) -> None:
+    """The sign-in in the cookie holds no more. The cookie is deleted with a page a person opens only."""
+    if asked_by_the_page(request):
+        request.scope["session"] = Session()        # nothing is sent back
+    else:
+        request.session.clear()
+
+
 def current_account(request: Request) -> dict[str, Any] | None:
     """Who is signed in. Returns None when nobody.
 
@@ -90,9 +123,8 @@ def current_account(request: Request) -> dict[str, Any] | None:
     if not account_id:
         return None
 
-    # One query per request, not three. The account is wanted by the language
-    # middleware, viewer_scope_middleware and require_login - and an image or a style is a
-    # request too. The session's fingerprint is part of the key: after a password
+    # One query per request, not two: account_middleware wants the account and so does
+    # require_login. The session's fingerprint is part of the key: after a password
     # change within the same request the account is read again.
     token = request.session.get(web_sessions.COOKIE_KEY)
     key = (account_id, request.session.get("fingerprint"), token)
@@ -105,7 +137,7 @@ def current_account(request: Request) -> dict[str, Any] | None:
     if account is None or str(account["id"]) != str(account_id):
         # No live record: signed out (maybe in another copy of this cookie), unused for too
         # long, the account deleted - or a cookie from before the records, which signs in once more.
-        request.session.clear()
+        _drop_session(request)
         account = None
     elif request.session.get("fingerprint") != accounts.session_fingerprint(account):
         # The password changed since the sign-in (by the owner, or by the administrator).
@@ -114,13 +146,13 @@ def current_account(request: Request) -> dict[str, Any] | None:
         # fingerprint (from before this check) ends too: after an update everybody
         # signs in once.
         web_sessions.end(token, best_effort=True)
-        request.session.clear()
+        _drop_session(request)
         account = None
     elif accounts.disabled_in_jellyfin(account) or access.viewer_shut_out(account):
         # Disabled in Jellyfin since the sign-in (the sign-in would refuse them now), or sign-in through
         # Jellyfin switched off since a viewer signed in: every session of the account ends.
         web_sessions.end_all(account["id"], best_effort=True)
-        request.session.clear()
+        _drop_session(request)
         account = None
     request.state.request_account = (key, account)
     return account
@@ -219,17 +251,37 @@ def forget_secret(handle: Any) -> None:
             _held_secrets.pop(handle, None)
 
 
+class StaleForm(Exception):
+    """A form of a page older than the upgrade: an old field name, a button that is no more (web/legacy.py answers)."""
+
+
+def sign_in_page(request: Request, error: str | None = None, status: int = 200, username: str = "") -> Response:
+    """The sign-in page, with what went wrong (web/login.py and the demo's web/demo_sign_in.py)."""
+    return templates.TemplateResponse(
+        request, "login.html", {"error": error, "username": username, "jellyfin_login": access.login_enabled()},
+        status_code=status)
+
+
 def require_login(request: Request) -> dict[str, Any]:
     """The guard in front of every page. Returns the signed-in account."""
-    if not accounts.any_exists():
-        # The very first run - no account exists yet.
-        raise HTTPException(status_code=307, headers={"Location": "/setup"})
-
     account = current_account(request)
     if account is None:
-        raise HTTPException(status_code=307, headers={"Location": "/login"})
+        # /setup on the very first run - no account exists yet.
+        raise HTTPException(status_code=307, headers={"Location": "/login" if accounts.any_exists() else "/setup"})
     _markers_at_start(request, account)
+    _renew_cookie(request)
     return account
+
+
+def _renew_cookie(request: Request) -> None:
+    """The cookie lives as long as the record on the server: sent again once a day, with a page a person opens.
+
+    SessionMiddleware sends it only with a changed session, so whoever only looked was signed out two weeks after the
+    last change of it, though they came every day (the audit of 22 Dec 2026).
+    """
+    today = date.today().isoformat()
+    if request.method == "GET" and not asked_by_the_page(request) and request.session.get("renewed") != today:
+        request.session["renewed"] = today
 
 
 def check_id(value: str) -> None:
@@ -261,32 +313,29 @@ own_viewer = access.own_viewer
 
 
 def require_admin(request: Request) -> dict[str, Any]:
-    """The guard for what only the administrator may do."""
+    """The guard for what only the administrator may do. Nothing is changed while a backup is being restored: it would
+    be lost with the old state, or land in the restored one (tasks.restore_alone)."""
     account = require_login(request)
     if not account["is_admin"]:
         raise HTTPException(status_code=403, detail="Only an administrator may do this.")
+    if request.method != "GET" and tasks.restoring():
+        raise HTTPException(status_code=503, detail="A backup is being restored. As soon as it is done, the application restarts.")
     return account
 
 
 def _quick_periods() -> list[tuple[str, str, str]]:
-    """The offer for the custom period window - (label, since, until) the Czech way.
+    """The offer for the custom period window - (label, since, until) as the fields write dates.
 
     They are no further buttons of the switch but values to fill the fields with:
     a month and a year are questions asked often, and working out the date of the
     first day of last month in one's head is a nuisance.
     """
     today = date.today()
-    first_of_this = today.replace(day=1)
-    last_of_previous = first_of_this - timedelta(days=1)
-    first_of_previous = last_of_previous.replace(day=1)
-    return [
-        ("this month", _czech_date(first_of_this.isoformat()),
-         _czech_date(today.isoformat())),
-        ("last month", _czech_date(first_of_previous.isoformat()),
-         _czech_date(last_of_previous.isoformat())),
-        ("this year", _czech_date(today.replace(month=1, day=1).isoformat()),
-         _czech_date(today.isoformat())),
-    ]
+    last_of_previous = today.replace(day=1) - timedelta(days=1)
+    return [(label, formatting.date_human(since), formatting.date_human(until)) for label, since, until in (
+        ("this month", today.replace(day=1), today),
+        ("last month", last_of_previous.replace(day=1), last_of_previous),
+        ("this year", today.replace(month=1, day=1), today))]
 
 
 def _period_for_template(value: Any) -> dict[str, Any]:
@@ -301,7 +350,7 @@ def _period_for_template(value: Any) -> dict[str, Any]:
         until = _last_day(value.until_local or value.until)
         return {"days": None, "since": since, "until": until,
                 # The form gets the date the way a person writes it.
-                "since_text": _czech_date(since), "until_text": _czech_date(until),
+                "since_text": formatting.date_human(since), "until_text": formatting.date_human(until),
                 # A selection dragged in a chart can be a part of a day. The form
                 # cannot express it (it has calendars), but the page has to say
                 # it - otherwise the selection "from 21:30 to 23:45" looks like a
@@ -341,8 +390,8 @@ def _period_label(period: stats.Period, local: str, day: str) -> str:
     looks like a whole day and the numbers under it make no sense.
     """
     if period.whole_day or not local:
-        return _czech_date(day)
-    return f"{_czech_date(local[:10])} {local[11:16]}"
+        return formatting.date_human(day)
+    return f"{formatting.date_human(local)} {local[11:16]}"
 
 
 def _last_day(until: str) -> str:
@@ -390,11 +439,6 @@ def _skin() -> str:
     """The chosen skin. Anything other than a known name is the new one."""
     value = db.get_setting("ui_skin", "new")
     return value if value in SKINS else "new"
-
-
-def _exact_time() -> bool:
-    """Is the time in charts written to the minute, or rounded?"""
-    return formatting.exact_time()
 
 
 # Do the cards of an open page refresh by themselves once their data change (the markers in /health, web/status.py)?
@@ -485,8 +529,8 @@ def _markers_at_start(request: Request, account: dict[str, Any]) -> None:
 # Long tables with a row count of their own in Settings → Interface → Long lists:
 # {whose tables: (the settings key, the default count, the default count on a phone)}. The
 # phone's key is the same with the suffix `_mobile`. Read from here (`_limits`) and saved
-# (web/settings/interface.py); the templates ask by name (the macros trida_radku
-# and tlacitko_cela_tabulka, `kde="arr"`). Another group of tables = a row here,
+# (web/settings/interface.py); the templates ask by name (the macros row_class
+# and whole_table_button, `where="arr"`). Another group of tables = a row here,
 # a field in the form and a parameter in the saving route.
 TABLE_LIMITS: dict[str, tuple[str, int, int]] = {
     "insights": ("ui_max_rows", 10, 5),
@@ -496,6 +540,13 @@ TABLE_LIMITS: dict[str, tuple[str, int, int]] = {
 }
 
 
+# Every limit of a long list: (the settings key, the default count, the default on a phone - its key has the suffix
+# `_mobile`). The streams and the viewers of a card, then the tables above. Less fits on a phone: a stream's card
+# takes the whole width there, and under ten viewers' bars the legend and the table would start past the second screen.
+STREAMS_LIMIT, VIEWERS_LIMIT = ("ui_max_streams", 10, 3), ("ui_max_viewers", 10, 5)
+LIMITS = (STREAMS_LIMIT, VIEWERS_LIMIT, *TABLE_LIMITS.values())
+
+
 def _limits() -> dict[str, Any]:
     """How many items a card lists straight away before it hides the rest in a window.
 
@@ -503,29 +554,15 @@ def _limits() -> dict[str, Any]:
     screen knows whoever looks at it - two for somebody, ten for somebody else.
     Changed in Settings → Interface.
     """
-    def limit(key: str, default: int) -> int:
-        return db.get_int_setting(key, minimum=LIMIT_MIN, maximum=LIMIT_MAX, fallback=default)
+    def pair(key: str, default: int, default_mobile: int) -> tuple[int, int]:
+        return (db.get_int_setting(key, minimum=LIMIT_MIN, maximum=LIMIT_MAX, fallback=default),
+                db.get_int_setting(key + "_mobile", minimum=LIMIT_MIN, maximum=LIMIT_MAX, fallback=default_mobile))
 
-    # Tables (Insights, *Arr, Seerr): how many rows straight away, the rest in a window.
-    # A pair (everywhere, on a phone) for every group of tables separately.
-    tables = {where: (limit(key, default), limit(key + "_mobile", default_mobile))
-              for where, (key, default, default_mobile) in TABLE_LIMITS.items()}
-    return {
-        "stream_limit": limit("ui_max_streams", 10),
-        # Less fits on a phone: a stream's card takes the whole width there
-        # and four under each other already mean the rest of the page is off
-        # the screen. CSS decides, not the server - it does not know what the
-        # person looks at, so it sends both and what applies is shown.
-        "stream_limit_mobile": limit("ui_max_streams_mobile", 3),
-        "people_limit": limit("ui_max_viewers", 10),
-        # A viewer's bar is lower than a stream's card, but still fewer belong
-        # on a phone - under ten bars the legend and the table below them would
-        # start only past the second screen.
-        "people_limit_mobile": limit("ui_max_viewers_mobile", 5),
-        "insights_row_limit": tables["insights"][0],
-        "insights_row_limit_mobile": tables["insights"][1],
-        "table_limits": tables,
-    }
+    # CSS decides which one applies, not the server - it does not know what the person looks at, so it sends both.
+    streams, people = pair(*STREAMS_LIMIT), pair(*VIEWERS_LIMIT)
+    return {"stream_limit": streams[0], "stream_limit_mobile": streams[1],
+            "people_limit": people[0], "people_limit_mobile": people[1],
+            "table_limits": {where: pair(*row) for where, row in TABLE_LIMITS.items()}}
 
 
 # The context keys that are documentation (names and types of API fields), not data
@@ -552,7 +589,7 @@ def csp(osm: bool = False, nonce: str | None = None) -> str:
     administrator switched them on. The basemap off = the header as always.
 
     `nonce` lets an inline script with this one-time code through - only for the
-    waiting room after an update (settings._update_page), which cannot
+    waiting room before a restart (settings._waiting_page), which cannot
     do without it. The route leaves it in `request.state.csp_nonce`.
     """
     return "; ".join((
@@ -673,7 +710,7 @@ def _flash(request: Request, message: str, level: str = "info", *, translated: b
     Messages with a number or a name are passed as **a template and the values
     separately**:
 
-        _flash(request, "Naimportováno {n} záznamů.", "success", n=42)
+        _flash(request, "Imported {n} records.", "success", n=42)
 
     The template is translated first, only then the values are put into it. The other
     way round does not work: a finished sentence with a number inside is not in the
@@ -702,6 +739,23 @@ def _flash(request: Request, message: str, level: str = "info", *, translated: b
                     message, sorted(values))
         text = message
     request.session["flash"] = {"message": text, "level": level}
+
+
+def _task_running(request: Request) -> bool:
+    """Says that another task runs - for what cannot go beside one: it is not started, and nobody waits for the end."""
+    if not scanner.is_scan_running():
+        return False
+    _flash(request, "Another task is already running, wait for it to finish.", "warning")
+    return True
+
+
+def _backup_failed(request: Request, backup: dict[str, Any], message: str) -> bool:
+    """Says why nothing was done when the backup right before it failed (tasks.backup_before_delete): what cannot be taken
+    back does not go on without one."""
+    if backup.get("status") == "ok":
+        return False
+    _flash(request, message, "error", reason=backup.get("message") or "?")
+    return True
 
 
 def _may_open_for(account: dict[str, Any] | None):
@@ -872,15 +926,15 @@ def _context(request: Request, account: dict[str, Any] | None = None,
         "own_viewer": own_viewer(account),
         "is_admin": bool(account and account.get("is_admin")),
         # The profile image from Jellyfin in the My account button, or empty
-        # (a letter). See web.my_image(). A function, not a value: the query to
-        # the database runs only when a template really draws the button - not
-        # for partials refreshed every few seconds.
+        # (a letter). See web.my_account.my_image(). A function, not a value: the
+        # query to the database runs only when a template really draws the button -
+        # not for partials refreshed every few seconds.
         "account_image": functools.cache(lambda: account_image_url(account)),
         # The window with the Year in review (templates/_year_greeting.html). A function, not a value: only a whole
         # page that draws the window asks - and so uses it up (year_greeting).
         "year_greeting": functools.cache(lambda: year_greeting(request, account)),
         # The menu is drawn only from what the person may open - the same
-        # question `viewer_scope_middleware` in web/__init__.py asks, with the rights
+        # question `account_middleware` in web/__init__.py asks, with the rights
         # of one account too. A link with "you have no access here" behind it
         # is worse than none.
         "may_open": may_open,
@@ -897,10 +951,8 @@ def _context(request: Request, account: dict[str, Any] | None = None,
         # with English of their own would set it for everybody with one save.
         "ui_language": i18n.current_language(),
         "server_language": i18n.server_language(),
-        # Today for the date fields - going further into the future makes
-        # no sense, the statistics would be empty.
-        "today": date.today().isoformat(),
-        "today_text": _czech_date(date.today().isoformat()),
+        # Today, for the date fields.
+        "today_text": formatting.date_human(date.today()),
         # The three most common answers to "which period". A click fills the
         # fields with them, it does not send the form - so that the choice shows.
         "quick_periods": _quick_periods(),
@@ -944,7 +996,8 @@ def _context(request: Request, account: dict[str, Any] | None = None,
         # on the server already, not by JavaScript: otherwise the page would
         # flash in one skin for a moment and switch to the other.
         "ui_skin": _skin(),
-        "ui_exact_time": _exact_time(),
+        "ui_exact_time": formatting.exact_time(),
+        "ui_dates_by_language": formatting.dates_by_language(),
         # Do the cards refresh by themselves? (Settings → Interface.) And the markers the page starts from,
         # taken before its data (_markers_at_start; none for a page not opened through the sign-in guard).
         "ui_self_refresh": _self_refresh(),
@@ -973,15 +1026,6 @@ def _context(request: Request, account: dict[str, Any] | None = None,
     # for all pages: were it handled in the templates, forgetting one would be
     # enough - and that would be the very one somebody opens.
     return {**access.anonymise_for(base, account), **documentation}
-
-
-def _czech_date(iso: str | None) -> str:
-    """The reverse: 2026-08-01 -> 1.8.2026, for writing back into the form.
-
-    `formatting.czech_date` does the work - a card of the custom dashboard needs
-    it too and two copies of the same conversion are one too many.
-    """
-    return formatting.czech_date(iso)
 
 
 # What the capacity of the storage is entered in. The key is what stands in the choice.
@@ -1040,16 +1084,32 @@ def _no_cache(response: Response) -> Response:
     return response
 
 
+def poster_response(poster: tuple[bytes, str] | None) -> Response:
+    """A provisional poster (content, media type) of an *Arr app or of Seerr; None = there is none.
+
+    Then it is a 404 without details and without saving in the browser: the image is to
+    show as soon as the app has it (or once "Enable Image Caching" is switched on in Seerr),
+    not only when its cache expires. A poster is `private` - it is behind the sign-in - and
+    kept for a day, not for a week as with /image/: it has no tag in its address that would
+    change with the image.
+    """
+    if poster is None:
+        return Response(status_code=404, headers={"Cache-Control": "no-store"})
+    content, media_type = poster
+    return Response(content, media_type=media_type, headers={"Cache-Control": "private, max-age=86400"})
+
+
 def _no_store_signed_in(request: Request, response: Response) -> Response:
     """A page or data of a signed-in session is not kept either (the last step of web.security_headers).
 
     On a shared computer the Back button after signing out would show it again from the browser's
     memory - the history with names and addresses, the accounts in Settings. Only HTML and JSON of a
     session with an account: the app's files (/static), the images and the sign-in page stay as they
-    were, and a route that sets its own header keeps it.
+    were, and a route that sets its own header keeps it. And the answers of the API: a proxy that stores
+    everything would hand one key's answer to whoever asks next.
     """
-    kind = response.headers.get("content-type", "")
-    if ((request.scope.get("session") or {}).get("account_id") and not request.url.path.startswith("/static/")
+    kind, path = response.headers.get("content-type", ""), request.url.path
+    if (((request.scope.get("session") or {}).get("account_id") or path.startswith("/api/")) and not path.startswith("/static/")
             and kind.startswith(("text/html", "application/json"))):
         response.headers.setdefault("Cache-Control", "no-store")
     return response
@@ -1075,19 +1135,19 @@ STARTED_AT = time.time()
 
 
 SETTINGS_SECTIONS = [
-    ("jellyfin", "Jellyfin", True),
-    ("seerr", "Seerr", True),          # requests
-    ("arr", "*Arr", True),             # Sonarr, Radarr - the connected apps are together, right under Jellyfin
-    ("data", "Data collection", True),
-    ("tasks", "Tasks and backups", True),
-    ("notifications", "Notifications", True),
-    ("webhooks", "Webhooks", True),     # events for automations (jellyscope/webhooks/)
-    ("import", "History import", True),
-    ("database", "Database", True),
-    ("accounts", "Accounts", False),      # False = a reader saw it too; the page is the administrator's now
-    ("api", "API", True),
-    ("blocks", "Blocked logins", True),
-    ("log", "Log", True),
-    ("interface", "Interface", True),   # the look of the pages
-    ("general", "General", True),
+    ("jellyfin", "Jellyfin"),
+    ("seerr", "Seerr"),          # requests
+    ("arr", "*Arr"),             # Sonarr, Radarr - the connected apps are together, right under Jellyfin
+    ("data", "Data collection"),
+    ("tasks", "Tasks and backups"),
+    ("notifications", "Notifications"),
+    ("webhooks", "Webhooks"),     # events for automations (jellyscope/webhooks/)
+    ("import", "History import"),
+    ("database", "Database"),
+    ("accounts", "Accounts"),
+    ("api", "API"),
+    ("blocks", "Blocked logins"),
+    ("log", "Log"),
+    ("interface", "Interface"),   # the look of the pages
+    ("general", "General"),
 ]

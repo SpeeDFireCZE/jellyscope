@@ -14,8 +14,8 @@ import hmac
 from fastapi import Request
 from fastapi.responses import RedirectResponse
 
-from .. import access, accounts, i18n, navigation
-from .base import config, start_session, templates
+from .. import accounts, i18n, navigation
+from .base import config, sign_in_page, start_session
 
 # Sign-ins under way (they run on the event loop: the count needs no lock). With no brake, a burst of sign-ins with the
 # public password queued up in the shared thread pool, ahead of every other task (the review of 1.10.2). Above the
@@ -42,23 +42,16 @@ async def sign_in(request: Request, username: str, password: str):
     from ..demodata import DEMO_PASSWORD
 
     if not hmac.compare_digest(password.encode("utf-8"), DEMO_PASSWORD.encode("utf-8")):
-        return _refused(request, username, i18n.translate("Wrong username or password."), 401)
+        return sign_in_page(request, i18n.translate("Wrong username or password."), 401, username)
     if _signing_in >= SIGN_INS_AT_ONCE:
-        return _refused(request, username,
-                        i18n.translate("Too many people are signing in right now. Try again in a moment."), 429)
+        return sign_in_page(
+            request, i18n.translate("Too many people are signing in right now. Try again in a moment."), 429, username)
     _signing_in += 1
     try:
         account = await asyncio.to_thread(accounts.authenticate, username, password)
     finally:
         _signing_in -= 1
     if account is None:
-        return _refused(request, username, i18n.translate("Wrong username or password."), 401)
-    start_session(request, account)
-    return RedirectResponse(navigation.default_page_url(account), status_code=303)
-
-
-def _refused(request: Request, username: str, error: str, status: int):
-    """The sign-in page again, with the error."""
-    return templates.TemplateResponse(
-        request, "login.html", {"error": error, "username": username, "jellyfin_login": access.login_enabled()},
-        status_code=status)
+        return sign_in_page(request, i18n.translate("Wrong username or password."), 401, username)
+    await asyncio.to_thread(start_session, request, account)
+    return RedirectResponse(await asyncio.to_thread(navigation.default_page_url, account), status_code=303)

@@ -91,9 +91,9 @@ def transcode_description(row: dict[str, Any]) -> list[dict[str, Any]]:
     Returns a list of facts, not a finished sentence: the translating belongs to the template, where the signed-in
     person's language is. Every fact is a dict:
 
-        {"what": "Obraz", "direct": False, "z": "hevc", "to": "h264"}
+        {"what": "Video#picture", "direct": False, "z": "hevc", "to": "h264"}
         {"what": "Frames", "fps": 96, "average": True, "video_fps": 24, ...}
-        {"what": "Titulky", "burn_in": True}
+        {"what": "Subtitles", "burn_in": True}
         {"what": "Hardware", "text": "qsv"}
 
     With older records (and with imported history) the flag is missing. Then it is derived from the codecs: the
@@ -126,20 +126,31 @@ def transcode_description(row: dict[str, Any]) -> list[dict[str, Any]]:
     if "subtitle" in reasons:
         facts.append({"what": "Subtitles", "burn_in": True})
 
-    if row.get("transcode_hw"):
+    if str(row.get("transcode_hw") or "none").lower() != "none":
         facts.append({"what": "Hardware", "text": str(row["transcode_hw"])})
 
     return facts
+
+
+# Where a play's title leads: a title from the library to its detail (/item/), a track to its row on the album's page, a
+# book to its page. What none of them knows - a TV channel, an episode not synced yet, a track without an album - is text:
+# a link to /item/ would end in 404. For a query with `items i`, `music_track hs` and `book bk` joined to the play.
+WHERE_IT_LEADS = """
+               CASE WHEN i.id IS NULL THEN 0 ELSE 1 END AS in_library,
+               hs.id AS music_track_id,
+               hs.album_id AS music_album_id,
+               bk.id AS book_id"""
 
 
 def active_sessions() -> list[dict[str, Any]]:
     """What is playing right now - including where in the show it is.
 
     We compute the play's progress here, not in the template: it is a calculation and that does not belong in the
-    template. The template only shows.
+    template. The template only shows. `in_library`, `music_track_id`, `music_album_id` and `book_id` say where the
+    title leads, as in the History (the macro title_href).
     """
     rows = db.query_all(
-        """
+        f"""
         SELECT p.*,
                -- The length from the session comes first: an item we have
                -- not synced yet has none in `items` - and without it the
@@ -157,9 +168,12 @@ def active_sessions() -> list[dict[str, Any]]:
                i.season_name,
                i.index_number,
                i.parent_index_number,
+               {WHERE_IT_LEADS},
                l.name AS library_name
         FROM playback p
         LEFT JOIN items i ON i.id = p.item_id
+        LEFT JOIN music_track hs ON hs.id = p.item_id
+        LEFT JOIN book bk ON bk.id = p.item_id
         LEFT JOIN libraries l ON l.id = p.library_id
         WHERE p.is_active = 1
         ORDER BY p.started_at

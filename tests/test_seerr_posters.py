@@ -193,6 +193,13 @@ def card_row(tmdb: int) -> dict:
     return next(r for r in stats.seerr_latest(3650) if r["tmdb_id"] == str(tmdb))
 
 
+def poster_path(media_type: str, tmdb_id: str) -> str:
+    """The path Seerr is asked for the poster with ("" = it is not asked)."""
+    from jellyscope.seerr import posters
+
+    return (posters._requested_title(media_type, tmdb_id) or {}).get("poster", "")
+
+
 def synchronize() -> None:
     asyncio.run(seerr.synchronize())
 
@@ -236,8 +243,8 @@ api_requests.clear()
 synchronize()
 check(not [r for r in api_requests if r.startswith(("movie/", "tv/"))] and row(10)["poster"] == f"/p{PENDING}.jpg" and row(12)["poster"] == "-",
       "the third sync does not ask about titles and leaves the stored paths")
-check(seerr.poster_path("movie", str(PENDING)) == f"/p{PENDING}.jpg" and seerr.poster_path("movie", str(NO_POSTER)) == ""
-      and seerr.poster_path("movie", "999999") == "", "poster_path: from the database; a dash and an unknown title nothing")
+check(poster_path("movie", str(PENDING)) == f"/p{PENDING}.jpg" and poster_path("movie", str(NO_POSTER)) == ""
+      and poster_path("movie", "999999") == "", "poster_path: from the database; a dash and an unknown title nothing")
 # A review (13. 11. 2026): the dash ("Seerr has no poster") held for ever. A title requested before
 # TMDB added its poster never got one while the request was pending or declined. Now the titles with
 # a dash are tried again once a day (the mark seerr_posters_retry).
@@ -383,7 +390,7 @@ for bad in ("/../x.jpg", "http://jinde.test/x.jpg", "/a/b.jpg", "/x.svg", "x.jpg
     with db.connect() as conn:
         conn.execute("UPDATE seerr_request SET poster = ? WHERE id = 14", (bad,))
         conn.commit()
-    check(seerr.poster_path("tv", str(DECLINED)) == "", f"the path {bad} is not used")
+    check(poster_path("tv", str(DECLINED)) == "", f"the path {bad} is not used")
 images.forget_title("tv", str(DECLINED))
 seerr.forget_missing()
 requests_seen.clear()
@@ -392,7 +399,7 @@ check(r.status_code == 404 and not any(p.startswith("/imageproxy/") for _, p in 
 with db.connect() as conn:
     conn.execute("UPDATE seerr_request SET poster = ? WHERE id = 14", (f"/p{DECLINED}.png",))
     conn.commit()
-check(seerr.poster_path("tv", str(DECLINED)) == f"/p{DECLINED}.png", "a valid path (.png too) goes through")
+check(poster_path("tv", str(DECLINED)) == f"/p{DECLINED}.png", "a valid path (.png too) goes through")
 
 print()
 print("--- F) permissions ---")
@@ -489,11 +496,11 @@ check(admin.get(f"/seerr/poster/movie/{FRESH}").status_code == 200
       and admin.get(f"/seerr/poster/movie/{PENDING}").status_code == 404 and "seerr" not in hosts(),
       "a disconnected Seerr: stored posters still show, new ones are not fetched from it")
 connect_seerr()
-check(len(images.titles_on_disk()) >= 3 and seerr.delete_data() >= 9 and images.titles_on_disk() == [],
+check(len(images.titles_on_disk()) >= 3 and asyncio.run(seerr.delete_downloaded_data()) >= 9 and images.titles_on_disk() == [],
       "deleting the stored requests deletes the provisional posters too")
 images.item_file("film-1", "Primary", 300).write_bytes(JPEG)
 images.save_title("movie", "5", JPEG)
-seerr.delete_data()
+asyncio.run(seerr.delete_downloaded_data())
 check(images.item_file("film-1", "Primary", 300).exists() and images.titles_on_disk() == [], "the images from Jellyfin stay")
 # Audit QA-5: the deletion took every provisional poster - the covers of Lidarr's albums and Readarr's books, and the
 # posters the card "Stahuje se" of Sonarr and Radarr shows (the same file as a request's: the kind and the TMDB id).
@@ -504,14 +511,15 @@ with db.connect() as conn:
     conn.commit()
 for kind, title_id in (("album", "31"), ("book", "22"), ("movie", "700"), ("tv", "800"), ("movie", "5"), ("tv", "6")):
     images.save_title(kind, title_id, JPEG)
-seerr.delete_data()
+asyncio.run(seerr.delete_downloaded_data())
 check(images.titles_on_disk() == [("album", "31"), ("book", "22"), ("movie", "700"), ("tv", "800")],
       f"the covers of albums and books and the posters of titles Radarr and Sonarr know stay ({images.titles_on_disk()})")
 with db.connect() as conn:
     conn.execute("DELETE FROM radarr_title WHERE title_id = 70")
     conn.execute("DELETE FROM sonarr_title WHERE title_id = 80")
     conn.commit()
-images.forget_titles()
+for poster in images.titles_on_disk():
+    images.forget_title(*poster)
 
 print()
 print("--- I) \"Enable Image Caching\": the state, filling in after switching on, the link to Seerr ---")

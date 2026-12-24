@@ -138,17 +138,27 @@ finally:
 check(saved().get("path") == running.path and "the target is full" in page, "the old settings stay, the reason is shown")
 check(len(restarts) == 2, f"...and nothing restarts ({restarts})")
 
+print("--- a button this version does not have: an older page's form does nothing ---")
+# "migrate" was the page's second button until 7 Dec 2026. An action the route does not know used to go on to "save
+# without copying": the application would have restarted on an empty database (the audit of 22 Dec 2026).
+for action in ("migrate", "something"):
+    older = Path(_tmp) / f"{action}.db"
+    page = post(action, str(older))
+    check(saved().get("path") == running.path and len(restarts) == 2 and not older.exists()
+          and "This page is from an older version of the app" in page,
+          f"{action}: nothing saved, copied nor restarted, the page says why ({saved().get('path')}, {restarts}, {older.exists()})")
+
 print("--- the real restart, scheduled from the route ---")
 # The route is a plain def: FastAPI runs it in a worker thread, where there is no event loop, and the restart's
 # asyncio.create_task raised RuntimeError - a 500, database.json already written, the process still on the old
-# database (the final review of 14 Dec 2026). Here only os.execv is stood in for; the client runs as a context
+# database (the final review of 14 Dec 2026). Here only os.execve is stood in for; the client runs as a context
 # manager, so its event loop lives on after the answer like the server's does.
 import time  # noqa: E402
 
 restore_restart()
 replaced: list[list[str]] = []
-real_execv = os.execv
-os.execv = lambda path, arguments: replaced.append(list(arguments))
+real_execve = os.execve
+os.execve = lambda path, arguments, environment: replaced.append(list(arguments))
 CONFIG.write_text(json.dumps({"kind": "sqlite", "path": running.path}), encoding="utf-8")
 try:
     with TestClient(web.app) as live:
@@ -161,7 +171,7 @@ try:
                 break
             time.sleep(0.1)
 finally:
-    os.execv = real_execv
+    os.execve = real_execve
 check(answer.status_code == 303 and len(replaced) == 1,
       f"the answer is the redirect and the process is replaced by itself a moment later ({answer.status_code}, {replaced})")
 CONFIG.write_text(json.dumps({"kind": "sqlite", "path": running.path}), encoding="utf-8")
@@ -197,31 +207,24 @@ else:
                 for name, value in _browser.sign_in(address, "boss", "longpassword"):
                     await page.command("Network.setCookie", name=name, value=value, url=address)
 
-                async def wait_for(expression: str) -> bool:
-                    for _ in range(40):
-                        if await page.js(expression):
-                            return True
-                        await asyncio.sleep(0.25)
-                    return False
-
                 async def save() -> None:
                     await page.js(f"document.querySelector('[name=sqlite_path]').value = {json.dumps(in_browser)}")
                     await page.click("button[name=action][value=save]", scroll=True)
 
                 await page.command("Page.navigate", url=address + "/settings?section=database")
-                await wait_for("!!document.querySelector('[name=sqlite_path]')")
+                await page.until("!!document.querySelector('[name=sqlite_path]')")
                 await save()
-                opened = await wait_for("!!document.querySelector('#modal-db-copy:modal')")
+                opened = await page.until("!!document.querySelector('#modal-db-copy:modal')")
                 inside = await page.js("!!(document.activeElement && document.activeElement.closest('#modal-db-copy'))")
                 check(opened and inside, "Save opens the window as a modal one, the focus in it",
                       "(base.js runs in the page's head: the window is not there yet)")
                 await page.click("#modal-db-copy [data-close-modal]")
-                closed = await wait_for("!document.querySelector('#modal-db-copy[open]')")
+                closed = await page.until("!document.querySelector('#modal-db-copy[open]')")
                 check(closed and saved().get("path") == running.path, "Cancel closes it, nothing saved")
                 await save()
-                await wait_for("!!document.querySelector('#modal-db-copy:modal')")
+                await page.until("!!document.querySelector('#modal-db-copy:modal')")
                 await page.click("#modal-db-copy button[value=copy_and_save]")
-                done = await wait_for("document.body.innerText.indexOf('Copied') >= 0")
+                done = await page.until("document.body.innerText.indexOf('Copied') >= 0", 10)
                 check(done and saved().get("path") == in_browser, "Copy the data and save: copied, saved, said")
                 check(not page.js_errors and not page.csp, f"no script errors ({page.js_errors} {page.csp})")
         finally:

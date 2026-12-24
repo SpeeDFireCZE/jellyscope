@@ -65,9 +65,9 @@ MAX_PAGES = 10_000         # a safeguard against endless paging
 MARK_KEY = "arr_bazarr_last_sync"
 STATE_KEY = "arr_bazarr_state"
 KINDS = ("episode", "movie")
-# The kind as it goes into the fingerprint: the Czech word of the code before 1.9.0. The fingerprint is the table's
-# primary key and nothing it is computed from can be computed again (it holds fields that are not stored) - a new
-# word here would store every event again at the next sync after the conversion to English names.
+# The kind as it goes into the fingerprint: the Czech word the code had when the table came. The fingerprint is the
+# table's primary key and nothing it is computed from can be computed again (it holds fields that are not stored) - a
+# new word here would store every event again at the next sync.
 FINGERPRINT_KIND = {"episode": "dil", "movie": "film"}
 SYNC_RUNNING = "{name} sync is running right now, the downloaded data cannot be deleted yet. Try again in a moment."
 COLUMNS = ("fingerprint", "kind", "title", "episode", "title_id", "item_id", "action", "language", "hi", "forced",
@@ -182,7 +182,6 @@ def _write(rows: list[dict[str, Any]], before_new: Callable[[], None] | None = N
         before_new()
     with db.connect() as conn:
         conn.executemany(UPSERT, [tuple(r[c] for c in COLUMNS) for r in rows])
-        conn.commit()
     return new
 
 
@@ -258,7 +257,7 @@ async def _store_missing_languages(client: BazarrClient, fingerprint: str) -> No
                     type(error).__name__)
         return
     languages, incomplete = _languages(list(pages))
-    db.set_setting(LANGUAGES_KEY, json.dumps({"fingerprint": fingerprint, "languages": languages,
+    await asyncio.to_thread(db.set_setting, LANGUAGES_KEY, json.dumps({"fingerprint": fingerprint, "languages": languages,
                                               "incomplete": incomplete, "at": db.utcnow()}, ensure_ascii=False))
 
 
@@ -289,8 +288,8 @@ async def _fetch(transport: httpx.AsyncBaseTransport | None) -> dict[str, int]:
     if not progress["recognised"]:
         # At least one record of this run stayed without an exact time (on a page with an inherited format too).
         log.warning("bazarr: the time format in the history was not recognised, records stay without an exact time")
-    db.set_setting(MARK_KEY, now)
-    write_state(STATE_KEY, "ok", progress["new_count"])
+    await asyncio.to_thread(db.set_setting, MARK_KEY, now)
+    await asyncio.to_thread(write_state, STATE_KEY, "ok", progress["new_count"])
     log.info("%s sync: %s new records of %s", NAME, progress["new_count"], progress["total"])
     return {"new_count": progress["new_count"], "total": progress["total"]}
 
@@ -308,10 +307,10 @@ async def synchronize(transport: httpx.AsyncBaseTransport | None = None) -> dict
     try:
         return await _fetch(transport)
     except BazarrError as error:
-        write_state(STATE_KEY, "error", 0, error)
+        await asyncio.to_thread(write_state, STATE_KEY, "error", 0, error)
         raise
     except Exception as error:
-        write_state(STATE_KEY, "error", 0, BazarrError("Sync failed: {reason}", reason=i18n.error_text(error)))
+        await asyncio.to_thread(write_state, STATE_KEY, "error", 0, BazarrError("Sync failed: {reason}", reason=i18n.error_text(error)))
         raise
     finally:
         _RUNNING.discard(NAME)
@@ -322,28 +321,19 @@ def _delete() -> int:
     count = event_count()
     with db.connect() as conn:
         conn.execute("DELETE FROM bazarr_event")
-        conn.commit()
     db.set_setting(MARK_KEY, "")
     db.set_setting(STATE_KEY, "")
     log.info("deleted the downloaded history of %s: %s records", NAME, count)
     return count
 
 
-def delete_data() -> int:
-    """Delete the downloaded subtitle history. Returns the count of deleted rows.
-
-    It deletes the mark and the state too: the next sync (if Bazarr is connected) fetches the whole
-    history again - it stayed in Bazarr, this was its copy. For calls outside the asyncio loop
-    (scripts, tests); the web calls `delete_downloaded_data`, which locks the sync for the time of the
-    deletion.
-    """
-    if NAME in _RUNNING:
-        raise BazarrError(SYNC_RUNNING, name=NAME)
-    return _delete()
-
-
 async def delete_downloaded_data() -> int:
-    """Delete the downloaded history in a thread and hold the sync lock meanwhile (as with *Arr)."""
+    """Delete the downloaded history in a thread and hold the sync lock meanwhile (as with *Arr). Returns the count of
+    deleted records. Refused while a sync runs.
+
+    The mark and the state go too: the next sync (if Bazarr is connected) fetches the whole history again -
+    it stayed in Bazarr, this was its copy.
+    """
     if NAME in _RUNNING:
         raise BazarrError(SYNC_RUNNING, name=NAME)
     _RUNNING.add(NAME)

@@ -11,23 +11,11 @@
    between apps (jellyscope/navigation.py). A disconnected app never
    gets here (404). #}
 {% extends "base.html" %}
-{% from "_macros.html" import period_filter, show_card, table_window with context %}
+{% from "_macros.html" import period_filter, show_card, table_window, page_section with context %}
 {% block title %}*Arr · {{ app_name }} · Jellyscope{% endblock %}
 
 {# A Readarr card by its name ("queue" -> arr_readarr_queue). #}
 {% macro c(card_name) %}{{ show_card("arr_readarr_" ~ card_name) }}{% endmacro %}
-
-{# A section heading - only when the account sees at least one of its cards (`sections_shown`). #}
-{% macro page_section(key_name, heading, subtitle) %}
-{% if key_name in sections_shown %}
-<div class="section-head">
-    <div>
-        <h2>{{ heading }}</h2>
-        <p class="subtitle">{{ subtitle }}</p>
-    </div>
-</div>
-{% endif %}
-{% endmacro %}
 
 {% block content %}
 <div class="page-head">
@@ -35,7 +23,7 @@
         {# The tab bar is gone (the *Arr submenu took over), so the heading names the app. #}
         <h1>{{ app_name }}</h1>
         <p class="subtitle">
-            {{ _("What was added to the library through {app} and when, where from and how fast.").format(app=detected_name) }}
+            {{ _("What was added to the library through {app} and when, where from and how fast.").format(app=app_name) }}
         </p>
     </div>
     {{ period_filter(period, '/arr/' ~ app) }}

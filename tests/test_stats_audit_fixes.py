@@ -73,8 +73,8 @@ print("--- A8-03 titles of one name ---")
 play("t1", "fargo-film", "Fargo", seconds=7200)
 play("t2", "fargo-e1", "Pilot", series="Fargo", seconds=3600)
 play("t3", "fargo-e2", "Second", series="Fargo", seconds=3600)
-top = {(r["label"], r.get("item_id")) for r in stats.user_detail("u1", 30)["top_items"] if r["label"] == "Fargo"}
-check(len(top) == 2 and ("Fargo", "fargo-film") in top, f"the film and the series called Fargo are two rows ({top})")
+top = {(r["label"], r["is_series"], r["plays"]) for r in stats.user_detail("u1", 30)["top_items"] if r["label"] == "Fargo"}
+check(top == {("Fargo", False, 1), ("Fargo", True, 2)}, f"the film and the series called Fargo are two rows ({top})")
 library_top = [r for r in stats.library_activity("lib-v", 30)["top_items"] if r["label"] == "Fargo"]
 check(len(library_top) == 2, f"and in the library's activity too ({len(library_top)})")
 

@@ -1,6 +1,6 @@
-"""Album covers from Lidarr: provisional ones for the card "Stahuje se".
+"""Album covers from Lidarr: provisional ones for the card "Downloading".
 
-The card "Stahuje se" (downloading) shows albums with a cover. An album from the music library has
+The card "Downloading" shows albums with a cover. An album from the music library has
 its cover from Jellyfin (the /image/ route, put together by the cards). An album still downloading is not in
 the library - Lidarr itself gives it a cover: it keeps the cover of each of its albums
 (`mediacover`). Jellyscope never connects anywhere outside for a cover.
@@ -45,7 +45,7 @@ def _connection() -> tuple[str, str]:
 def poster_missing(album_id: int | None) -> bool:
     """Is it known that the album has no cover (Lidarr did not serve it a moment ago)?
 
-    For the card "Stahuje se": its body changes every five seconds and with every swap the browser
+    For the card "Downloading": its body changes every five seconds and with every swap the browser
     would ask for the missing cover again - and the placeholder would flash in place of the cover
     every time. While the note holds, the card draws the placeholder right away; then it offers the
     cover again and it is tried once more.

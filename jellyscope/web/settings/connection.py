@@ -4,7 +4,6 @@ A part of the subpackage web/settings (see jellyscope/web/settings/__init__.py).
 from __future__ import annotations
 
 import dataclasses
-from pathlib import Path
 
 from fastapi import APIRouter, Depends, Form, Request
 from fastapi.responses import RedirectResponse
@@ -13,15 +12,20 @@ from typing import Any
 from ... import db, dbmigrate, dialect, i18n, jellyfin, services
 from ...config import BASE_DIR as PROJECT_DIR
 from ...jellyfin import JellyfinClient, JellyfinError, QUICK_TIMEOUT
-from ..base import _clamp, _flash, config as app_config, log, require_admin
+from ..base import StaleForm, _clamp, _flash, config as app_config, log, on_loop, require_admin
 from .common import _draft_clear, _draft_read, _draft_save
 from .updates import _schedule_restart
 
 router = APIRouter()
 
 
+async def _system_info(url: str, key: str, version: str | None = None) -> dict[str, Any]:
+    async with JellyfinClient(url, key, QUICK_TIMEOUT, version=version) as client:
+        return await client.system_info()
+
+
 @router.post("/settings/connection")
-async def settings_connection(
+def settings_connection(
     request: Request,
     jellyfin_url: str = Form(""),
     jellyfin_api_key: str = Form(""),
@@ -38,7 +42,7 @@ async def settings_connection(
     Testing is a part of **the same** form, not of a separate button
     beside it. It used to be apart and sent nothing, so it tested the saved
     settings instead of the filled-in ones: you filled in the address, clicked
-    "Otestovat spojeni" and got an error about a missing http:// - because
+    "Test connection" and got an error about a missing http:// - because
     the empty saved value was tested. And the filled-in values were thrown away
     on top, because sending one form throws away the content of the other.
     """
@@ -46,18 +50,8 @@ async def settings_connection(
     # httpx fail before anything is sent - said at the form instead of a page that falls with a 500.
     url, address_error = services.address(jellyfin_url.strip().rstrip("/"))
 
-    # The server's generation. Neither the address nor the key is thrown away - those are
-    # the same for both generations and only how the queries are sent differs.
-    #
-    # But **the detected version** is thrown away, and only at a real change of the choice:
-    # it belongs to what was chosen before, so two numbers that contradict each
-    # other would stay on the page. An empty one is detected again at the next
-    # connection test or synchronisation.
-    choice = jellyfin_generation if jellyfin_generation in ("auto", "12", "10") \
-        else "auto"
-    if choice != db.get_setting(jellyfin.GENERATION_KEY, "auto"):
-        db.set_setting(jellyfin.GENERATION_KEY, choice)
-        db.set_setting(jellyfin.VERSION_KEY, "")
+    # The server's generation: only how the queries are sent differs, the address and the key are the same for both.
+    choice = jellyfin_generation if jellyfin_generation in ("auto", *jellyfin.GENERATIONS) else "auto"
 
     # An empty key means "keep the existing one". At a test the draft one is taken too,
     # so that several attempts in a row can be tested without typing it again. Both only
@@ -72,20 +66,20 @@ async def settings_connection(
     # Jellyfin and every poster. The address stays in the draft, a key that does not pass does not (see settings_arr).
     error = address_error or refused or services.key_error(key)
     if error:
-        _draft_save(account, "jellyfin", {"url": url, "api_key": "" if services.key_error(key) else key})
+        _draft_save(account, "jellyfin", {"url": url, "api_key": "" if services.key_error(key) else key, "generation": choice})
         _flash(request, error, "error")
         return RedirectResponse("/settings?section=jellyfin", status_code=303)
 
     if action == "test":
         # The draft is held, so that the form does not empty itself after the test.
-        _draft_save(account, "jellyfin", {"url": url, "api_key": key})
+        _draft_save(account, "jellyfin", {"url": url, "api_key": key, "generation": choice})
 
         if not url:
             _flash(request, "Fill in the server address first.", "error")
         else:
             try:
-                async with JellyfinClient(url, key, QUICK_TIMEOUT) as client:
-                    info = await client.system_info()
+                # With the version said, a test changes nothing in the running connection (its own is remembered).
+                info = on_loop(_system_info, url, key, jellyfin.GENERATIONS.get(choice, ""))
                 _flash(
                     request,
                     "Connection works: {server} (Jellyfin {version})",
@@ -97,9 +91,12 @@ async def settings_connection(
                 _flash(request, "The connection failed: {reason}", "error", reason=i18n.error_text(exc))
         return RedirectResponse("/settings?section=jellyfin", status_code=303)
 
-    db.set_setting("jellyfin_url", url)
-    if key:
-        db.set_setting("jellyfin_api_key", key)
+    # Together: between two writes the collector or a poster would send the old server's key to the new address. The
+    # detected version belongs to the server and the choice it was detected with - for another one it is found anew.
+    values = {"jellyfin_url": url, jellyfin.GENERATION_KEY: choice, **({"jellyfin_api_key": key} if key else {})}
+    if (url, choice) != (saved_url, db.get_setting(jellyfin.GENERATION_KEY, "auto")):
+        values[jellyfin.VERSION_KEY] = ""
+    db.set_settings(values)
     _draft_clear(account, "jellyfin")
 
     # The version is detected right at the save, not only at a connection test or
@@ -112,8 +109,7 @@ async def settings_connection(
     # at the next occasion.
     if url and key:
         try:
-            async with JellyfinClient(url, key, QUICK_TIMEOUT) as client:
-                await client.system_info()
+            on_loop(_system_info, url, key)
         except JellyfinError as error:
             log.info("the Jellyfin version could not be detected while saving: %s",
                      error)
@@ -140,11 +136,13 @@ def settings_database(
     action: str = Form("save"),
     account: dict[str, Any] = Depends(require_admin),
 ):
-    """The database settings: save, test, or move the data.
+    """The database settings: test, save, or save and copy the data too.
 
     This one setting cannot be in the database - it is needed to connect
     to it at all. So it is saved into the file data/database.json.
     """
+    if action not in ("test", "save", "copy_and_save", "save_without_copy"):
+        raise StaleForm()       # a button of an older page: nothing here may take it for "save without copying"
     current = db.database_config()
     saved = dialect.load_config(PROJECT_DIR, str(app_config.database_path))
     # The password is never written into the form, so an empty field means
@@ -183,27 +181,11 @@ def settings_database(
             return RedirectResponse("/settings?section=database", status_code=303)
         candidate = dataclasses.replace(candidate, pool_max=pool_max)
 
-    # Neither the test nor the move saves anything, but the draft values are held -
-    # otherwise the user would fill them in again after every click.
-    if action in ("test", "migrate"):
-        _draft_save(account, "database", candidate)
-
     if action == "test":
+        # The test saves nothing, but the values are held - otherwise they would be filled in again after every click.
+        _draft_save(account, "database", candidate)
         ok, message = db.test_connection(candidate)
         _flash(request, message, "success" if ok else "error")
-        return RedirectResponse("/settings?section=database", status_code=303)
-
-    if action == "migrate":
-        # A page opened before the one Save button (7 Dec 2026) still sends it: copy only, as it did.
-        ok, message = db.test_connection(candidate)
-        if not ok:
-            _flash(request, "The target database is not reachable: {reason}", "error",
-                   reason=message)
-            return RedirectResponse("/settings?section=database", status_code=303)
-        result = dbmigrate.copy_all(current, candidate)
-        if not _copy_failed(request, result):
-            _flash(request, "Transferred {n} rows. Save the settings and restart "
-                   "so the application switches to the new database.", "success", n=result["total"])
         return RedirectResponse("/settings?section=database", status_code=303)
 
     ok, message = db.test_connection(candidate)
@@ -283,10 +265,7 @@ def _same_database(running: dialect.DatabaseConfig, saved: dialect.DatabaseConfi
     if running.is_postgres:
         return (running.host, running.port, running.database) == (saved.host, saved.port, saved.database)
     # A relative path lies in the app's home, as db opens it (not in the working folder).
-    def where(path: str) -> Path:
-        file = Path(path).expanduser()
-        return (file if file.is_absolute() else PROJECT_DIR / file).resolve()
-    return where(running.path) == where(saved.path)
+    return (PROJECT_DIR / running.path).resolve() == (PROJECT_DIR / saved.path).resolve()
 
 
 POOL_MAX_PROBLEM = "Enter a whole number from 1 to 100."

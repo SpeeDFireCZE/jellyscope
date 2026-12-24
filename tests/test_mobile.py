@@ -21,12 +21,17 @@ Run:
 """
 from __future__ import annotations
 
+import os
 import re
 import sys
+import tempfile
 from pathlib import Path
 
 PROJECT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT))
+
+# A chart asks the database for the language: not the one of this checkout (test_isolation.py).
+os.environ["JELLYSCOPE_HOME"] = tempfile.mkdtemp()
 
 TEMPLATES = PROJECT / "jellyscope" / "templates"
 STYLE = (PROJECT / "jellyscope" / "static" / "style.css").read_text(encoding="utf-8")

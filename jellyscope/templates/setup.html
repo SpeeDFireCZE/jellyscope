@@ -49,7 +49,7 @@
             <select id="ui_language" name="ui_language">
                 {% for code, name in ui_languages.items() %}
                     <option value="{{ code }}"
-                            {{ 'selected' if code == (ui_language or 'cs') }}>{{ name }}</option>
+                            {{ 'selected' if code == ui_language }}>{{ name }}</option>
                 {% endfor %}
             </select>
             <p class="hint">{{ _("Applies to the whole app. You can change it any time in Settings.") }}</p>

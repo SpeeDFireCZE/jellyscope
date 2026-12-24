@@ -1,4 +1,4 @@
-"""Calculations that know no app: time in the zone, the quantile, pairing grabs with imports, downloads.
+"""Calculations that know no app: time in the zone, the quantile, pairing grabs with imports, downloads, failures.
 
 Part of the statistics package (see jellyscope/stats/__init__.py). The statistics of the single apps
 (stats/<app>.py) take from here what they share. What knows names from some app's API, its table, or what is an
@@ -15,8 +15,12 @@ from typing import Any
 
 from .. import db, formatting
 
-# Within how many minutes of a file deleted with the reason "upgrade" the import that caused it is looked for.
-UPGRADE_PAIRING_WINDOW = timedelta(minutes=10)
+# How long after a file deleted with the reason "upgrade" the import that caused it is looked for. The app deletes the old
+# file, then moves or copies the new one and writes its import after that: 80 GB over a gigabit network are twelve minutes.
+# (It used to be ten minutes: such an upgrade was "new", from a quality to none - the audit of 22 Dec 2026.)
+UPGRADE_PAIRING_WINDOW = timedelta(hours=3)
+# And how long before it (clocks, the same second).
+UPGRADE_SLACK = timedelta(minutes=10)
 # How far before the period's start to look for the grab of an import in the period. A grab imported only after a
 # month is a fault, not a statistic.
 GRAB_WINDOW = timedelta(days=30)
@@ -26,20 +30,19 @@ UNKNOWN = "–"
 
 
 def _time(text: str) -> datetime:
-    return datetime.strptime(text, db.TIME_FORMAT)
+    """A time from the database (db.TIME_FORMAT). fromisoformat, not strptime: a page over the whole history of an app
+    reads half a million of them, and strptime (twenty times slower) was two thirds of its time."""
+    return datetime.fromisoformat(text)
+
+
+def local_fast(text: str, zone: Any) -> datetime:
+    """A time from the database (UTC) in the zone - for whoever converts many of them and has the zone ready."""
+    return _time(text).replace(tzinfo=UTC).astimezone(zone)
 
 
 def _local(text: str) -> datetime:
     """A time from the database (UTC) in the app's zone."""
-    return _time(text).replace(tzinfo=UTC).astimezone(formatting.zone())
-
-
-def local_fast(text: Any, zone: Any) -> datetime:
-    """Like `_local`, only faster: fromisoformat instead of strptime and the zone computed in advance."""
-    try:
-        return datetime.fromisoformat(text).replace(tzinfo=UTC).astimezone(zone)
-    except (TypeError, ValueError):
-        return _local(text)
+    return local_fast(text, formatting.zone())
 
 
 def _shift(text: str, by: timedelta) -> str:
@@ -59,6 +62,17 @@ def _quantile(values: list[float], q: float) -> int | None:
     low = int(position)
     high = min(low + 1, len(ordered) - 1)
     return round(ordered[low] + (position - low) * (ordered[high] - ordered[low]))
+
+
+def _people(rows: list[dict[str, Any]]) -> list[tuple[dict[str, Any], list[dict[str, Any]]]]:
+    """The plays by the person: [({"user_id", "user_name", "seconds"}, their plays)], who has the most time first."""
+    plays: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for x in rows:
+        plays[x["user_id"] or "name:" + str(x["user_name"])].append(x)
+    people = [({"user_id": theirs[0]["user_id"], "user_name": theirs[0]["user_name"],
+                "seconds": sum(x["watched_seconds"] for x in theirs)}, theirs) for theirs in plays.values()]
+    # Equal times by the viewer's id: the names' order would tell who is who where names are hidden.
+    return sorted(people, key=lambda p: (-p[0]["seconds"], str(p[0]["user_id"] or ""), str(p[0]["user_name"] or "").lower()))
 
 
 def _pair_grabs(grabs: list[dict[str, Any]], imports: list[dict[str, Any]]) -> dict[int, dict[str, Any]]:
@@ -126,8 +140,21 @@ def _downloads(grabs: list[dict[str, Any]], imported: set[int], failed: set[int]
     return sorted(downloads, key=lambda d: (d["grab"]["happened_at"], d["grab"]["arr_id"]))
 
 
+def _failed_downloads(grabs: list[dict[str, Any]], failures: list[dict[str, Any]]) -> int:
+    """How many downloads the failures are of. The app writes one per item of a release - a season pack of ten episodes
+    that failed is ten records - so those paired with one grab are one, and so are those of one `download_id` without a
+    grab in the history."""
+    paired = _pair_grabs(grabs, failures)
+    return len({("grab", paired[f["arr_id"]]["arr_id"]) if f["arr_id"] in paired else ("id", f["download_id"] or f["arr_id"])
+                for f in failures})
+
+
 def _pair_upgrades(upgrades: list[dict[str, Any]], imports: list[dict[str, Any]]) -> dict[int, dict[str, Any]]:
-    """For every upgrade (a file deleted) the import that caused it: {arr_id of the deletion: the import}."""
+    """For every upgrade (a file deleted) the import that caused it: {arr_id of the deletion: the import}.
+
+    It is the first import of the same item from the deletion on (UPGRADE_PAIRING_WINDOW), else the last one shortly
+    before it (UPGRADE_SLACK). `imports` are sorted by time.
+    """
     by_item: dict[Any, list[dict[str, Any]]] = defaultdict(list)
     for i in imports:
         by_item[i["item_id"]].append(i)
@@ -135,16 +162,17 @@ def _pair_upgrades(upgrades: list[dict[str, Any]], imports: list[dict[str, Any]]
     result: dict[int, dict[str, Any]] = {}
     for d in upgrades:
         moment = _time(d["happened_at"])
-        near = [(abs(_time(i["happened_at"]) - moment), i) for i in by_item.get(d["item_id"], [])
-                if i["arr_id"] not in used and abs(_time(i["happened_at"]) - moment) <= UPGRADE_PAIRING_WINDOW]
-        if near:
-            _, nearest = min(near, key=lambda pair: (pair[0], pair[1]["arr_id"]))
-            used.add(nearest["arr_id"])
-            result[d["arr_id"]] = nearest
+        near = [(_time(i["happened_at"]) - moment, i) for i in by_item.get(d["item_id"], []) if i["arr_id"] not in used]
+        after = [i for distance, i in near if timedelta(0) <= distance <= UPGRADE_PAIRING_WINDOW]
+        before = [i for distance, i in near if -UPGRADE_SLACK <= distance < timedelta(0)]
+        if after or before:
+            cause = after[0] if after else before[-1]
+            used.add(cause["arr_id"])
+            result[d["arr_id"]] = cause
     return result
 
 
 def _ranked(counts: Counter, sizes: Counter) -> list[dict[str, Any]]:
-    """[{name, pocet, size_bytes}] by count, on a tie by size (descending), then alphabetically."""
+    """[{name, count, size_bytes}] by count, on a tie by size (descending), then alphabetically."""
     return [{"name": n, "count": counts[n], "size_bytes": sizes[n]}
             for n in sorted(counts, key=lambda n: (-counts[n], -sizes[n], n))]

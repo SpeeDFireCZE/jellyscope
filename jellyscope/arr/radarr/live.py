@@ -8,7 +8,7 @@ Unlike the history (sync.py) this is not stored: it is "how it looks right now" 
 would not hold. The *Arr page asks when shown - but through a one-minute cache (`CACHE`), so
 reloading the page or switching the period does not flood Radarr with requests.
 
-An unavailable Radarr does not bring the page down: `live_state` returns `dostupna: False` and the
+An unavailable Radarr does not bring the page down: `live_state` returns `available: False` and the
 error (without the key, translated), the statistics from the database still show.
 """
 from __future__ import annotations
@@ -18,9 +18,7 @@ import time
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-import httpx
-
-from ... import db, i18n
+from ... import db, formatting, i18n
 from ...services import LIVE_TIMEOUT, integer, settings_fingerprint, stored_counts, utc_time
 from .client import SETTINGS_PREFIX, RadarrClient, RadarrError
 
@@ -39,7 +37,8 @@ def _title(record: dict[str, Any]) -> str:
 
 
 def _queue(answer: dict[str, Any]) -> dict[str, Any]:
-    """The count of items in the queue and those with an error or a warning (and why)."""
+    """The count of items in the queue, those with an error or a warning (and why), and how many were not looked at:
+    the live state reads the queue's first page, sorted by the time left - one stuck in the import comes last."""
     raw = answer.get("records")
     records = [r for r in raw if isinstance(r, dict)] if isinstance(raw, list) else []
     with_error = []
@@ -59,7 +58,8 @@ def _queue(answer: dict[str, Any]) -> dict[str, Any]:
             "state": str(r.get("trackedDownloadState") or r.get("status") or ""),
             "message": str(r.get("errorMessage") or "; ".join(str(m) for m in messages[:2])),
         })
-    return {"count": integer(answer.get("totalRecords"), None) or len(records), "with_error": with_error}
+    count = integer(answer.get("totalRecords"), None) or len(records)
+    return {"count": count, "with_error": with_error, "unchecked": max(0, count - len(records))}
 
 
 def _calendar(records: list[dict[str, Any]], start: str) -> list[dict[str, Any]]:
@@ -78,7 +78,14 @@ def _calendar(records: list[dict[str, Any]], start: str) -> list[dict[str, Any]]
         when, kind = min(in_window) if in_window else (None, "")
         result.append({"title": str(r.get("title") or "?"), "title_id": integer(r.get("id"), None),
                        "episode": "", "at": when, "kind": kind, "has_file": bool(r.get("hasFile"))})
-    return sorted(result, key=lambda r: (r["at"] or "", r["title"]))[:30]
+    return sorted(result, key=lambda r: (r["at"] or "", r["title"]))
+
+
+def _today() -> str:
+    """Where the calendar starts: today's date in the app's zone. A film comes out on a day, not at a moment:
+    Radarr writes it as midnight UTC. Asked from this very moment on, it left out the films of the whole day
+    (the audit of 22 Dec 2026)."""
+    return datetime.now(UTC).astimezone(formatting.zone()).strftime("%Y-%m-%dT00:00:00Z")
 
 
 def _empty() -> dict[str, Any]:
@@ -86,18 +93,16 @@ def _empty() -> dict[str, Any]:
             "calendar": None, "health": None}
 
 
-async def _load(url: str, key: str,
-                transport: httpx.AsyncBaseTransport | None) -> tuple[dict[str, Any], RadarrError | None]:
+async def _load(url: str, key: str) -> tuple[dict[str, Any], RadarrError | None]:
     """Three requests at once. What fails stays None (unknown); if everything fails, Radarr is unavailable.
 
     None, not zero: "0 in the queue" or "nothing airs" after a failed request would be a claim nobody
     checked. The returned error is the first one that happened - even when the rest loaded.
     """
     state = _empty()
-    now = datetime.now(UTC)
-    start, end = now.strftime("%Y-%m-%dT%H:%M:%SZ"), (now + timedelta(days=CALENDAR_DAYS)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    start, end = _today(), (datetime.now(UTC) + timedelta(days=CALENDAR_DAYS)).strftime("%Y-%m-%dT%H:%M:%SZ")
     try:
-        client = RadarrClient(url, key, transport=transport, timeout=LIVE_TIMEOUT)
+        client = RadarrClient(url, key, timeout=LIVE_TIMEOUT)
     except RadarrError as error:             # an invalid stored address
         return state, error
     async with client as c:
@@ -119,7 +124,7 @@ async def _load(url: str, key: str,
     return state, first
 
 
-async def live_state(transport: httpx.AsyncBaseTransport | None = None) -> dict[str, Any]:
+async def live_state() -> dict[str, Any]:
     """Radarr's state now (from the cache, if it is younger than a minute).
 
     The error is translated only here, on every read: the cache is shared by everyone and everyone is
@@ -131,6 +136,6 @@ async def live_state(transport: httpx.AsyncBaseTransport | None = None) -> dict[
     if cached and cached[1] == fingerprint and time.monotonic() - cached[0] < TTL:
         _, _, state, error = cached
     else:
-        state, error = await _load(url, key, transport)
+        state, error = await _load(url, key)
         CACHE["radarr"] = (time.monotonic(), fingerprint, state, error)
     return {**state, **stored_counts(SETTINGS_PREFIX, fingerprint), "error": error.translated() if error else ""}

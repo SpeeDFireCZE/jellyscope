@@ -49,6 +49,11 @@ def card_key(name: str) -> str:
     return f"books_{name}"
 
 
+def page_keys(page: str) -> tuple[str, ...]:
+    """The cards of one page (PAGES) as their keys in the registry, in the page's order."""
+    return tuple(card_key(name) for name in PAGES[page])
+
+
 def books_period(period: Any) -> Any:
     """The period of the books cards: "the whole history" starts with the first row of books, not the first playback."""
     if stats._as_period(period).whole_history:
@@ -68,11 +73,6 @@ def book_link(book_id: Any) -> str | None:
 
 def _analysis(period: Any) -> dict[str, Any]:
     return _once(stats.books_analysis, period)
-
-
-def _hours(rows: list[dict[str, Any]], label_key: str) -> list[dict[str, Any]]:
-    """Rows for a bar chart in hours (charts.hbar_chart)."""
-    return [{"label": r[label_key], "hours": r["seconds"] / 3600} for r in rows]
 
 
 def _with_links(works: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -116,7 +116,7 @@ def _d_authors(period: Any) -> dict[str, Any]:
 def _d_genres(period: Any) -> dict[str, Any]:
     genres = stats.books_genres(_analysis(period))
     # The chart shows the first twelve; the table in the window all of them (at most ROWS).
-    return {"rows": _hours(genres, "genre"), "table": genres[:ROWS]}
+    return {"rows": [{"label": g["genre"], "hours": g["seconds"] / 3600} for g in genres], "table": genres[:ROWS]}
 
 
 def _library_works() -> list[dict[str, Any]]:

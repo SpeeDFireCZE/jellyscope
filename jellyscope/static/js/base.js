@@ -95,12 +95,34 @@
     // A field changed: submit the form (a filter without a button), or show
     // the name of the chosen file (the file picker has its own look, the bare
     // field is hidden).
+    //
+    // A list walked through by the arrows is still being chosen from: it goes out with Enter or once the focus leaves
+    // it. Sent at the first arrow, the page loaded anew and the focus was gone - nobody got to the third choice.
+    var stepping = false;       // the change comes from a key pressed in a closed list
+    var waiting = null;         // the list changed like that
+    function send(field) {
+        waiting = null;
+        // requestSubmit, not submit(): it fires the submit event, so the confirmation
+        // below and the demo's guard (app.js) see the form too.
+        if (field.form.requestSubmit) { field.form.requestSubmit(); } else { field.form.submit(); }
+    }
+    document.addEventListener("keydown", function (event) {
+        if (!event.target.matches || !event.target.matches("select[data-submit-on-change]")) { return; }
+        if (event.key === "Enter" && waiting === event.target) {
+            event.preventDefault();
+            send(waiting);
+        } else {
+            stepping = event.key !== "Enter";
+            setTimeout(function () { stepping = false; }, 0);
+        }
+    });
+    document.addEventListener("focusout", function (event) {
+        if (waiting && waiting === event.target) { send(waiting); }
+    });
     document.addEventListener("change", function (event) {
         var field = event.target;
         if (field.hasAttribute("data-submit-on-change")) {
-            // requestSubmit, not submit(): it fires the submit event, so the confirmation
-            // below and the demo's guard (app.js) see the form too.
-            if (field.form.requestSubmit) { field.form.requestSubmit(); } else { field.form.submit(); }
+            if (stepping) { waiting = field; } else { send(field); }
         } else if (field.hasAttribute("data-file-name")) {
             field.parentNode.querySelector(".file-name").textContent =
                 field.files.length ? field.files[0].name : field.dataset.fileName;
@@ -110,10 +132,36 @@
     // Confirmation before an irreversible action (delete, restore, restart).
     // Registered in <head>, i.e. before the other submit listeners - the
     // same as onsubmit= in the tag used to be: the question first, then the rest.
+    //
+    // And a form that writes goes out once. Deleting a title takes seconds (a backup first) and nothing moved on the
+    // page meanwhile: the second press deleted nothing and its answer was what the person read ("Item not found.",
+    // "Titles: 0"). Its buttons are grey until the answer comes. They are free again when the Back button brings the
+    // page back, and after a minute - whoever stopped the loading is not left with a dead button.
+    // `aria-disabled`, not `disabled`: that one Firefox remembers for the Back button, and the keyboard loses its place.
+    var HOLD_MS = 60000;
+    function hold(form, on) {
+        if (on) { form.dataset.sent = "1"; } else { delete form.dataset.sent; }
+        Array.prototype.forEach.call(form.elements, function (field) {
+            if (field.type !== "submit") { return; }
+            if (on) { field.setAttribute("aria-disabled", "true"); } else { field.removeAttribute("aria-disabled"); }
+        });
+    }
     document.addEventListener("submit", function (event) {
         var form = event.target;
-        if (form.dataset && form.dataset.confirm && !window.confirm(form.dataset.confirm)) {
+        if (form.dataset.sent || (form.dataset.confirm && !window.confirm(form.dataset.confirm))) {
             event.preventDefault();
+            return;
+        }
+        // The attribute, not form.method: a field called "method" (the History's filter) would stand in for it.
+        if ((form.getAttribute("method") || "").toLowerCase() !== "post") { return; }
+        hold(form, true);
+        // The other listeners may still refuse it (the demo sends nothing).
+        setTimeout(function () { if (event.defaultPrevented) { hold(form, false); } }, 0);
+        setTimeout(hold, HOLD_MS, form, false);
+    });
+    window.addEventListener("pageshow", function (event) {
+        if (event.persisted) {
+            document.querySelectorAll("form[data-sent]").forEach(function (form) { hold(form, false); });
         }
     });
 })();

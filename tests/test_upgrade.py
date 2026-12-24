@@ -128,11 +128,8 @@ for name in ("schema.sql", "schema_postgres.sql"):
 print()
 print("--- the start over an old database ---")
 
-# seerr_request.jellyfin_id (seerr_zadost before 1.9.0): the table came into being on 13. 11. 2026 without it and the column was added the same day.
-NEW_COLUMNS = {"items": "tmdb_id", "playback": "is_paused", "seerr_request": "jellyfin_id"}
-# More columns of the same table, added later (posters of requests, 13. 11. 2026).
-# Separately, because NEW_COLUMNS holds one column per table.
-MORE_COLUMNS = (("seerr_request", "tvdb_id"), ("seerr_request", "poster"))
+# A column an index refers to, one without a value and one that must have it (NOT NULL with a default).
+NEW_COLUMNS = (("items", "tmdb_id"), ("playback", "is_paused"), ("libraries", "missing_runs"))
 
 schema = (PROJECT / "jellyscope" / "schema.sql").read_text(encoding="utf-8")
 old_schema = schema
@@ -141,24 +138,20 @@ def table_block(text: str, table: str) -> str:
     return re.search(rf"(?is)CREATE TABLE IF NOT EXISTS {table} \(.*?\n\);", text).group(0)
 
 
-for table, column in NEW_COLUMNS.items():
+for table, column in NEW_COLUMNS:
     # We throw out the column's definition and every index referring to it -
     # exactly what the database looked like before the column was added. In
     # that one table only: newer tables have a column of the same name too
     # (seerr_request.tmdb_id), and those are not our concern.
     block = table_block(old_schema, table)
-    old_schema = old_schema.replace(block, re.sub(rf"(?mi)^\s*{column}\s+[A-Z].*\n", "", block))
-    old_schema = re.sub(rf"(?mis)^CREATE (?:UNIQUE )?INDEX[^;]*ON {table}\s*\([^)]*\b{column}\b[^)]*\);\n", "", old_schema)
-
-for table, column in MORE_COLUMNS:
-    block = table_block(old_schema, table)
     without = re.sub(rf"(?mi)^\s*{column}\s+[A-Z].*\n", "", block)
     # The last column of a table has no comma after it; once it is removed,
-    # the one that stayed last must not have one either.
-    without = re.sub(r",(\s*(?:--[^\n]*)?\n\);)$", r"\1", without)
+    # the one that stayed last must not have one either (comments may follow it).
+    without = re.sub(r",((?:[ \t]*(?:--[^\n]*)?\n)+\);)$", r"\1", without)
     old_schema = old_schema.replace(block, without)
+    old_schema = re.sub(rf"(?mis)^CREATE (?:UNIQUE )?INDEX[^;]*ON {table}\s*\([^)]*\b{column}\b[^)]*\);\n", "", old_schema)
 
-for table, column in [*NEW_COLUMNS.items(), *MORE_COLUMNS]:
+for table, column in NEW_COLUMNS:
     check(f" {column} " not in table_block(old_schema, table)
           and not re.search(rf"ON {table}\s*\([^)]*\b{column}\b", old_schema),
           f"the trial old schema really does not know {table}.{column}")
@@ -168,15 +161,11 @@ raw = sqlite3.connect(path)
 raw.executescript(old_schema)
 raw.commit()
 
-for table, column in [*NEW_COLUMNS.items(), *MORE_COLUMNS]:
+for table, column in NEW_COLUMNS:
     columns = [r[1] for r in raw.execute(f"PRAGMA table_info({table})")]
     check(column not in columns, f"the old database does not have {table}.{column}")
 
-# A request stored before the posters: after the upgrade it has to stay, with the new columns empty.
-raw.execute("INSERT INTO seerr_request (id, media_type, tmdb_id, title, status, requester_name, created_at)"
-            " VALUES (7, 'movie', '603', 'The Matrix', 2, 'jana', '2026-11-13 06:28:00')")
-
-# So there is something to lose: a row that has to survive the upgrade.
+# So there is something to lose: rows that have to survive the upgrade.
 raw.execute("INSERT INTO libraries (id, name) VALUES ('lib', 'Filmy')")
 raw.execute(
     """INSERT INTO items (id, name, type, library_id, date_created,
@@ -194,15 +183,15 @@ except Exception as error:                      # noqa: BLE001
     check(False, f"init_db() failed: {error}")
     added = []
 
-for table, column in [*NEW_COLUMNS.items(), *MORE_COLUMNS]:
+for table, column in NEW_COLUMNS:
     check(f"{table}.{column}" in added, f"init_db() reports adding {table}.{column}")
 
 with db.connect() as conn:
-    for table, column in [*NEW_COLUMNS.items(), *MORE_COLUMNS]:
+    for table, column in NEW_COLUMNS:
         check(column in conn.table_columns(table), f"{table}.{column} is in the database")
-    request = conn.execute("SELECT title, tvdb_id, poster, jellyfin_id FROM seerr_request WHERE id = 7").fetchone()
-    check(request is not None and (request["title"], request["tvdb_id"], request["poster"], request["jellyfin_id"]) == ("The Matrix", "", "", ""),
-          "the request stored before the posters stayed; its new columns are empty (the sync fills the poster in)")
+    library = conn.execute("SELECT name, missing_runs FROM libraries WHERE id = 'lib'").fetchone()
+    check(library is not None and (library["name"], library["missing_runs"]) == ("Filmy", 0),
+          "the library stored before the column stayed, with the column's default")
 
     indexes = {r["name"] for r in conn.execute(
         "SELECT name FROM sqlite_master WHERE type = 'index'")}

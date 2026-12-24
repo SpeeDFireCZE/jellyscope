@@ -22,7 +22,8 @@ from fastapi import Request
 from fastapi.responses import HTMLResponse
 
 from .. import access, cards_books
-from ..stats import reading_reported
+from ..services import integer
+from ..stats import left_in, reading_reported
 from ..stats.books_library import (
     WORK_SORTS,
     books_library_listening,
@@ -58,31 +59,24 @@ def _card_data(overview: dict[str, Any], keys: tuple[str, ...]) -> dict[str, Any
     return data
 
 
-def _int(value: str | None) -> int | None:
-    try:
-        return int(value) if value else None
-    except ValueError:
-        return None
-
-
 def _books_tab(request: Request, library: dict[str, Any]) -> dict[str, Any]:
     query = request.query_params
     search = (query.get("search") or "").strip()[:SEARCH_MAX]
     sort = query.get("sort") if query.get("sort") in WORK_SORTS else "added"
-    result = library_book_works(library["id"], search=search, sort=sort, page=_int(query.get("page")) or 1)
+    result = library_book_works(library["id"], search=search, sort=sort, page=integer(query.get("page")) or 1)
     books = [{**work, "cover": cards_books.cover(work["id"], work["cover_tag"]), "link": cards_books.book_link(work["id"])}
              for work in result["works"]]
-    return {"books": books, "search": search, "sort": sort, "page": result["page"],
+    return {"grid": books, "search": search, "sort": sort, "page": result["page"],
             "pages": result["pages"], "total": result["total"]}
 
 
 def _activity_tab(request: Request, library: dict[str, Any], account: dict[str, Any]) -> dict[str, Any]:
     query = request.query_params
     # "Whole history" starts with the first row of books, as everywhere in Books.
-    days = cards_books.books_period(_days(request, _int(query.get("days")), query.get("since"), query.get("until")))
+    days = cards_books.books_period(_days(request, integer(query.get("days"), None), query.get("since"), query.get("until")))
     activity = books_library_listening(library["id"], days)
     if not access.account_sees(account, "books_who"):
-        activity["readers"] = None
+        activity["people"] = None
         activity["recent"] = None
     else:
         activity["recent"] = [{**row, "link": cards_books.book_link(row["item_id"])} for row in activity["recent"]]
@@ -99,15 +93,15 @@ def library_page(request: Request, library: dict[str, Any], account: dict[str, A
     tabs = TABS if access.account_sees(account, AREA) else ("books",)
     tab = request.query_params.get("tab")
     tab = tab if tab in tabs else tabs[0]
-    context: dict[str, Any] = {"library": library, "tab": tab, "tabs": tabs}
+    context: dict[str, Any] = {"library": library, "left": left_in(library["id"]), "tab": tab, "tabs": tabs}
     if tab == "books":
         context.update(_books_tab(request, library))
     elif tab == "activity":
         context.update(_activity_tab(request, library, account))
     else:
         overview = books_library_overview(library["id"], LIBRARY_CARDS)
-        context.update(overview=overview["numbers"], books_cards=_cards(), card_keys=LIBRARY_CARDS,
-                       books_card_data=_card_data(overview, LIBRARY_CARDS))
+        context.update(overview=overview["numbers"], kind_cards=_cards(), card_keys=LIBRARY_CARDS,
+                       kind_card_data=_card_data(overview, LIBRARY_CARDS))
     return templates.TemplateResponse(request, "library/books.html", _context(request, account, **context))
 
 

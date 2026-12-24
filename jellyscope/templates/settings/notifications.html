@@ -1,11 +1,5 @@
-{# A Settings section: which way to send notifications and what to speak up about
-
-   Included from `settings.html` through `{% include %}`, so it has the same
-   context - variables are not passed, they are simply available.
-
-   Macros are imported here, not in the parent: relying on a
-   `{% from %}` leaking in from somewhere means a dependency that is not
-   visible and works only by chance. #}
+{# A Settings section: which way to send notifications and what to speak up about #}
+{% from "_macros.html" import choice_card %}
 
 {# ================================================================== #}
 {# Notifications.
@@ -133,7 +127,7 @@
         <div class="field" style="max-width:100%">
             <label for="discord-webhook">{{ _("Webhook address") }}</label>
             <input type="password" id="discord-webhook" name="discord_webhook"
-                   value="" autocomplete="off"
+                   value="" autocomplete="new-password"
                    placeholder="{{ _('stored (leave empty to keep it)') if has_discord else 'https://discord.com/api/webhooks/…' }}">
             <p class="hint">{{ _("On the channel: Edit Channel -> Integrations -> Webhooks. Anyone with that address can post to the channel as you, which is why it is not written back here.") }}
                 {% if has_discord %}· <button data-keep-scroll class="link-button" type="submit" form="forget-discord_webhook">{{ _("Forget") }}</button>{% endif %}</p>
@@ -151,7 +145,7 @@
             <div class="field">
                 <label for="telegram-token">{{ _("Bot token") }}</label>
                 <input type="password" id="telegram-token" name="telegram_token"
-                       value="" autocomplete="off"
+                       value="" autocomplete="new-password"
                        placeholder="{{ _('stored (leave empty to keep it)') if has_telegram else '123456:ABC…' }}">
                 <p class="hint">{{ _("@BotFather creates the bot.") }}
                     {% if has_telegram %}· <button data-keep-scroll class="link-button" type="submit" form="forget-telegram_token">{{ _("Forget") }}</button>{% endif %}</p>
@@ -205,40 +199,24 @@
         <p class="card-note">{{ _("a message goes out on change only, not over and over") }}</p>
     </div>
 
+    {% if nobody_checks %}
+    <div class="flash warning">
+        <span class="dot"></span>
+        <span>{{ _("Nothing is checked and no message goes out: the Notifications task is switched off.") }}
+            <a href="/settings?section=tasks">{{ _("Tasks and backups") }}</a></span>
+    </div>
+    {% endif %}
+
     <form method="post" action="/settings/notifications/events">
         <div class="field" style="max-width:100%">
-            <label class="radio-card" style="cursor:pointer">
-                <input type="checkbox" name="event_collector" value="1"
-                       {{ 'checked' if settings.notify_event_collector == '1' }}>
-                <span>
-                    <span class="title">{{ _("The collector runs but collects nothing") }}</span>
-                    <span class="desc">
-                        {{ _("A token expires, the Jellyfin address changes or authentication breaks. The application keeps running and history quietly stops. Playback can be imported afterwards, but an import carries neither the track language nor the bitrate, so the hole stays.") }}
-                    </span>
-                </span>
-            </label>
-
-            <label class="radio-card" style="cursor:pointer">
-                <input type="checkbox" name="event_free_space" value="1"
-                       {{ 'checked' if settings.notify_event_space == '1' }}>
-                <span>
-                    <span class="title">{{ _("The disk is filling up") }}</span>
-                    <span class="desc">
-                        {{ _("Watches the disk that runs out of space first. For a disk whose space Jellyfin reports, the pace comes from the drop in free space, so downloads and backups count too. Storage Jellyfin cannot tell apart (cloud, a shared disk) is set up in Library → Disks: with a manual capacity or a virtual disk. On Jellyfin without the per-disk report, the capacity is entered in Data collection.") }}
-                    </span>
-                </span>
-            </label>
-
-            <label class="radio-card" style="cursor:pointer">
-                <input type="checkbox" name="event_summary" value="1"
-                       {{ 'checked' if settings.notify_event_summary == '1' }}>
-                <span>
-                    <span class="title">{{ _("Weekly summary") }}</span>
-                    <span class="desc">
-                        {{ _("Not a fault: how much was watched over the week, what was watched most and who was busiest.") }}
-                    </span>
-                </span>
-            </label>
+            {{ choice_card("event_collector", "1", settings.notify_event_collector == '1', _("The collector runs but collects nothing"), kind="checkbox", description=
+                           _("A token expires, the Jellyfin address changes or authentication breaks. The application keeps running and history quietly stops. Playback can be imported afterwards, but an import carries neither the track language nor the bitrate, so the hole stays.")) }}
+            {{ choice_card("event_free_space", "1", settings.notify_event_space == '1', _("The disk is filling up"), kind="checkbox", description=
+                           _("Watches every disk, each has a message of its own. For a disk whose space Jellyfin reports, the pace comes from the drop in free space, so downloads and backups count too. Storage Jellyfin cannot tell apart (cloud, a shared disk) is set up in Library → Disks: with a manual capacity or a virtual disk. On Jellyfin without the per-disk report, the capacity is entered in Data collection.")) }}
+            {{ choice_card("event_backup", "1", settings.notify_event_backup == '1', _("The backup failed"), kind="checkbox", description=
+                           _("A full disk, a folder that is gone, a database that does not answer: that backups are not being made usually shows on the day one is needed. The message says why, and when the last good backup was made. It watches the Database backup task, which has to be on in Tasks and backups.")) }}
+            {{ choice_card("event_summary", "1", settings.notify_event_summary == '1', _("Weekly summary"), kind="checkbox", description=
+                           _("Not a fault: how much was watched over the week, what was watched most and who was busiest.")) }}
         </div>
 
         <div class="period-fields" style="margin-top:6px">
@@ -273,11 +251,11 @@
                 <div class="time-picker">
                     <input type="number" id="summary-hour" name="summary_hour"
                            value="{{ notification_state.summary_time.split(':')[0] }}"
-                           min="0" max="23" aria-label="{{ _('Hour') }}">
+                           min="0" max="23" aria-label="{{ _('At what time') }}: {{ _('Hour') }}">
                     <span aria-hidden="true">:</span>
                     <input type="number" name="summary_minute"
                            value="{{ notification_state.summary_time.split(':')[1] }}"
-                           min="0" max="59" aria-label="{{ _('Minute') }}">
+                           min="0" max="59" aria-label="{{ _('At what time') }}: {{ _('Minute') }}">
                 </div>
             </div>
         </div>
@@ -313,12 +291,12 @@
             <input type="text" id="text-{{ msg.key }}-subject"
                    name="text_{{ msg.key }}_subject" maxlength="500"
                    value="{{ msg.subject }}" placeholder="{{ msg.subject_default }}"
-                   aria-label="{{ _('Subject') }}">
+                   aria-label="{{ _(msg.name) }}: {{ _('Subject') }}">
             {% if msg.has_text %}
             <textarea id="text-{{ msg.key }}-text" name="text_{{ msg.key }}_text"
                       rows="2" maxlength="500" style="margin-top:6px; min-height:58px"
                       placeholder="{{ msg.text_default }}"
-                      aria-label="{{ _('Text') }}">{{ msg.text }}</textarea>
+                      aria-label="{{ _(msg.name) }}: {{ _('Text') }}">{{ msg.text }}</textarea>
             {% endif %}
             {% if msg.variables %}
             {# Variables go into the subject and the text. Every message knows different ones

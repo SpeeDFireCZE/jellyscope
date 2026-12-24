@@ -14,11 +14,11 @@ import asyncio
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from fastapi.responses import HTMLResponse, RedirectResponse, Response
+from fastapi.responses import HTMLResponse, RedirectResponse
 
-from .. import cards
 from ..arr import registry
-from .base import _context, require_login, templates
+from .base import _context, poster_response, require_login, templates
+from .dashboards import _registry_page
 from .periods import _days
 
 router = APIRouter()
@@ -34,9 +34,8 @@ def arr_index(account: dict[str, Any] = Depends(require_login)):
 
 
 @router.get("/arr/{app}", response_class=HTMLResponse)
-async def arr_page(request: Request, app: str, days: int | None = None,
-                   since: str | None = None, until: str | None = None,
-                   account: dict[str, Any] = Depends(require_login)):
+def arr_page(request: Request, app: str, days: int | None = None, since: str | None = None, until: str | None = None,
+             account: dict[str, Any] = Depends(require_login)):
     """The statistics of one app: cards from the registry in a fixed layout (the app's template).
 
     Which app has which cards, sections and template is told by the list of apps
@@ -50,28 +49,20 @@ async def arr_page(request: Request, app: str, days: int | None = None,
     # was downloading long before the first play in Jellyscope. So the period switch
     # at the top shows the same range the cards compute with.
     days = shown.period(_days(request, days, since, until))
-    all_cards = shown.cards()
-    allowed_cards = cards.allowed(list(all_cards), account)
-    visible = {card.key for card in allowed_cards}
-    # The cards are synchronous (database queries, the live state through a loop of
-    # their own - cards_base.live), hence in a thread: the web keeps running meanwhile.
-    data = await asyncio.to_thread(cards.data_for, allowed_cards, days, None, account)
+    page = _registry_page(request, account, [card.key for card in shown.cards()], days)
     return templates.TemplateResponse(request, shown.template, _context(
         request, account, days=days, app=app,
         # The app that answers (Chaptarr in place of Readarr), else its name - the heading, the title and the subtitle.
-        app_name=shown.shown_name(), detected_name=shown.shown_name(),
-        cards={card.key: card for card in allowed_cards},
-        # The keys the template may ask for (the macro show_card() refuses others - a typo).
-        page_card_keys=[card.key for card in all_cards],
+        app_name=shown.shown_name(),
         # A section's heading only where the account sees at least one card.
         sections_shown={title for title, names in shown.sections
-                        if any(shown.card_key(name) in visible for name in names)},
-        **data))
+                        if any(shown.card_key(name) in page["cards"] for name in names)},
+        **page))
 
 
 @router.get("/arr/{app}/poster/{title_id}")
 async def arr_poster(app: str, title_id: int, account: dict[str, Any] = Depends(require_login)):
-    """The provisional poster of a title the app is only downloading (the "Stahuje se" card).
+    """The provisional poster of a title the app is only downloading (the "Downloading" card).
 
     A title from the library has its poster from /image/; this one is for the others. Where
     to get it the app's package knows (posters.py): from the disk, otherwise from the app -
@@ -79,25 +70,16 @@ async def arr_poster(app: str, title_id: int, account: dict[str, Any] = Depends(
     (Bazarr, Prowlarr) has no posters. From the address only the name of a
     connected app and the title's number are used. Only an account with the *Arr area
     may open the path (the middleware guards it by the prefix /arr, like the page).
-
-    When there is no poster, it is a 404 without details and without saving
-    in the browser: the image is to show as soon as the app has it.
     """
     # An id beyond what the database holds (SQLite's 64 bits) is no title: the query raised OverflowError, a 500
     # (audit 14 Dec 2026, A6-04).
     shown = registry.APPS.get(app) if 0 < title_id < 2 ** 63 else None
-    poster = await shown.provisional_poster(title_id) if shown is not None and shown.provisional_poster is not None else None
-    if poster is None:
-        return Response(status_code=404, headers={"Cache-Control": "no-store"})
-    content, media_type = poster
-    # `private`: the poster is behind the sign-in. A day as with the posters of Seerr's requests -
-    # a provisional poster has no tag in its address that would change with the image.
-    return Response(content, media_type=media_type, headers={"Cache-Control": "private, max-age=86400"})
+    return poster_response(await shown.provisional_poster(title_id) if shown and shown.provisional_poster else None)
 
 
 @router.get("/partials/arr/{app}/downloading", response_class=HTMLResponse)
 async def arr_downloading(request: Request, app: str, account: dict[str, Any] = Depends(require_login)):
-    """The body of the "Stahuje se" card - a partial the card fetches by itself.
+    """The body of the "Downloading" card - a partial the card fetches by itself.
 
     The same template and the same data as when the page is drawn (the list of apps
     gives them), so there is no second place that would drift in time. The header
@@ -109,7 +91,9 @@ async def arr_downloading(request: Request, app: str, account: dict[str, Any] = 
     if shown is None or shown.downloading is None or app not in registry.connected():
         raise HTTPException(status_code=404)
     data = await shown.downloading(bool(account.get("is_admin")))
-    response = templates.TemplateResponse(request, shown.downloading_template, _context(request, account, d=data))
+    # In a thread: the context asks the database.
+    response = await asyncio.to_thread(
+        lambda: templates.TemplateResponse(request, shown.downloading_template, _context(request, account, d=data)))
     response.headers["X-Jellyscope-Refresh"] = str(data["refresh"])
     response.headers["Cache-Control"] = "no-store"
     return response

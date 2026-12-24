@@ -166,7 +166,7 @@ RELIABLE = sorted(set(INDEXER_IDS.values()) - {FLAKY, DISABLED})
 ROUND = 60      # the loop's interval in the demo (Settings default)
 
 db.init_db()
-demodata.prepare(quiet=True)
+demodata.prepare()
 seed_warnings = list(WARNINGS)
 seeded_at = _db(db.get_setting(demodata.SEED_KEY, "1970-01-01 00:00:00"))
 

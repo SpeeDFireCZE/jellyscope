@@ -24,7 +24,7 @@ os.environ["JELLYSCOPE_DEMO"] = "0"
 import httpx  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
-from jellyscope import accounts, db, i18n, web  # noqa: E402
+from jellyscope import accounts, db, i18n, notifications, updates, web  # noqa: E402
 from jellyscope.webhooks import catalog, delivery, store  # noqa: E402
 
 failures = 0
@@ -93,7 +93,7 @@ check(store.get_webhook(hook_id)["url"] == "https://flow.example/webhook/secret-
       and i18n.translate(store.TOKEN_FOR_ANOTHER_ADDRESS, "en")[:30] in moved.text,
       "another path on the same server with an empty token field changes nothing, and says why")
 
-kept = client.post("/settings/webhooks/save", data={
+client.post("/settings/webhooks/save", data={
     "webhook_id": str(hook_id), "name": "Flowyard 2", "url": "", "token": "", "events": ["library.added"]})
 check(store.get_webhook(hook_id)["name"] == "Flowyard 2" and store.get_webhook(hook_id)["token"] == "tok-123456"
       and store.get_webhook(hook_id)["enabled"] is False and store.get_webhook(hook_id)["events"] == ["library.added"],
@@ -126,6 +126,10 @@ delivery.TRANSPORT = httpx.MockTransport(failing)
 tested = client.post("/settings/webhooks/test", data={"webhook_id": str(hook_id)})
 check("HTTP 500" in tested.text, "a failed test says why")
 check(client.post("/settings/webhooks/test", data={"webhook_id": "999"}).status_code == 200, "an unknown id does not break")
+odd = TestClient(web.app, raise_server_exceptions=False, cookies=client.cookies)
+answers = {(route, number): odd.post(f"/settings/webhooks/{route}", data={"webhook_id": number}).status_code
+           for route in ("save", "delete", "forget-token", "test") for number in ("\u00b2", str(2 ** 64))}
+check(set(answers.values()) == {200} and len(store.list_webhooks()) == 1, "nor one that is no number, or a number no database holds", answers)
 
 import inspect  # noqa: E402
 
@@ -145,6 +149,26 @@ check(store.get_webhook(hook_id)["token"] == "", "Forget removes the stored toke
 
 deleted = client.post("/settings/webhooks/delete", data={"webhook_id": str(hook_id)}, follow_redirects=False)
 check(deleted.status_code == 303 and store.list_webhooks() == [], "deleting removes it")
+
+# Two events come only when something else is switched on, and both are off by default: a ticked box that never sends
+# anything (the audit of 22 Dec 2026, A1-20).
+HINTS = {"jellyscope.summary": "/settings?section=notifications", "jellyscope.update.available": "/settings?section=tasks"}
+
+
+def hints() -> set[str]:
+    """The events of the new webhook's form that say they need something else first."""
+    text = client.get("/settings?section=webhooks").text
+    form = text[text.index('id="new-webhook"'):]
+    return {event for event, where in HINTS.items()
+            if re.search(rf'value="{event}".*?</label>\s*<p class="hint">[^<]*<a href="{re.escape(where)}">', form, re.S)}
+
+
+db.set_setting(notifications.event_key("summary"), "0")
+db.set_setting(updates.ENABLED_KEY, "")
+check(hints() == set(HINTS), "the summary and the new version say what they need", repr(hints()))
+db.set_setting(notifications.event_key("summary"), "1")
+db.set_setting(updates.ENABLED_KEY, "1")
+check(hints() == set(), "and nothing once it is on", repr(hints()))
 
 db.set_setting("ui_language", "cs")
 page = client.get("/settings?section=webhooks").text

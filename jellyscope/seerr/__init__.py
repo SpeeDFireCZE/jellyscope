@@ -32,12 +32,10 @@ from __future__ import annotations
 
 from .client import NAME, SeerrClient, SeerrError
 from .now import latest_requests, pending
-from .posters import check_images, clean_up_posters, forget_missing, poster_path, provisional_poster
+from .posters import check_images, clean_up_posters, forget_missing, provisional_poster
 from .settings import check_connection, images_state, is_connected, save_settings, settings_link, stored_settings
 from .sync import (
-    delete_data,
     delete_downloaded_data,
-    normalize_id,
     request_count,
     request_row,
     sync_running,
@@ -53,15 +51,12 @@ __all__ = [
     "check_connection",
     "check_images",
     "clean_up_posters",
-    "delete_data",
     "delete_downloaded_data",
     "forget_missing",
     "images_state",
     "is_connected",
     "latest_requests",
-    "normalize_id",
     "pending",
-    "poster_path",
     "provisional_poster",
     "request_count",
     "request_row",

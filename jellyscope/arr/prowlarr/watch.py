@@ -121,7 +121,7 @@ async def _pause(interval: int, at_least: int) -> None:
         interval = _interval(interval)
 
 
-async def watch_indexers_forever(transport: httpx.AsyncBaseTransport | None = None) -> None:
+async def watch_indexers_forever() -> None:
     """The loop in the background for the whole time the app runs (web/start.py). It must never fall: an error is
     logged, the loop waits gradually longer and tries again. It ends only when cancelled."""
     chain, backoff, interval = Chain(), 0, WATCH_DEFAULT
@@ -129,7 +129,7 @@ async def watch_indexers_forever(transport: httpx.AsyncBaseTransport | None = No
     try:
         while True:
             try:
-                interval = await watch_once(chain, transport)
+                interval = await watch_once(chain)
                 backoff = 0
             except Exception as error:   # noqa: BLE001 - the loop must not die of anything
                 log.warning("prowlarr: measuring the indexers' status failed: %s", error)

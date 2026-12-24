@@ -67,8 +67,7 @@ MAX_COLUMNS = 12
 
 
 def card_key(name: str) -> str:
-    """The card's key in the registry: `prowlarr_<name>` - stored in the layouts of dashboards (before 1.9.0 the name was
-    Czech, converted by schema_names)."""
+    """The card's key in the registry: `prowlarr_<name>` - stored in the layouts of dashboards."""
     return f"prowlarr_{name}"
 
 
@@ -132,7 +131,7 @@ def day_strip(days: list[str], states: list[str]) -> list[dict[str, Any]]:
         else:
             pieces.append({"state": state, "days": 1, "first": day, "last": day})
     for piece in pieces:
-        first, last = formatting.czech_date(piece.pop("first")), formatting.czech_date(piece.pop("last"))
+        first, last = formatting.date_human(piece.pop("first")), formatting.date_human(piece.pop("last"))
         piece["title"] = f"{first if first == last else f'{first} – {last}'}: {_t(STRIP_LABELS[piece['state']])}"
     return pieces
 
@@ -295,12 +294,11 @@ def _card(name: str, title: str, description: str, data: Callable[[Any], dict[st
     key = card_key(name)
 
     def compute(period: Any) -> dict[str, Any]:
-        if data is None:
-            return {key: live_data() if live_data else {}}
-        return {key: data(_once(prowlarr_period, period))}
+        return {key: live_data() if live_data else data(_once(prowlarr_period, period))}
 
-    return Card(key, title, description, f"_card_prowlarr_{name}.html", compute, uses_period=data is not None,
-                width=width, area="arr", has_table_window=table_window, group=NAME, available=prowlarr.is_connected)
+    return Card(key, title, description, f"_card_prowlarr_{name}.html", compute, uses_period=live_data is None,
+                width=width, area="arr", has_table_window=table_window, group=NAME, available=prowlarr.is_connected,
+                live_state=(lambda: prowlarr.live_state) if live_data else None)
 
 
 CARDS: tuple[Card, ...] = (

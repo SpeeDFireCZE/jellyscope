@@ -20,13 +20,15 @@ Three things this stands on:
   again right after, only without the start.
 
 Forgetting a viewer is a one-off thing and it is the same deleting, only
-chosen by the user instead of by the date. The account itself is in Jellyfin,
+chosen by the user instead of by the date - what they are watching right now goes
+too, and the collector starts it anew. The account itself is in Jellyfin,
 not here: the next sync sees it again and creates it — without the history we
 forgot.
 """
 from __future__ import annotations
 
 import logging
+import os
 from datetime import datetime, timedelta, UTC
 from pathlib import Path
 from typing import Any
@@ -44,9 +46,9 @@ MIN_DAYS = 30
 MAX_DAYS = 3650
 DEFAULT_DAYS = 365
 
-# Rewriting the file after deleting (db.compact) takes time in proportion to
-# the database's size - roughly a minute per 5 GB - and SQLite holds a lock on
-# everything for that time. After the night's clearing out nobody minds; after
+# Rewriting the file after deleting (db.compact, when much of it is empty) takes
+# time in proportion to the database's size - roughly a minute per 5 GB - and SQLite
+# holds a lock on everything for that time. After the night's clearing out nobody minds; after
 # a click on "Yes, forget" the whole application would however get stuck for
 # that minute. So forgetting by hand only deletes and notes the file rewrite for
 # the night. The value is the time of the request (UTC); empty = nothing waits.
@@ -103,21 +105,12 @@ def overview(days: int | None = None) -> dict[str, Any]:
     setting" and "a surprise".
     """
     boundary = cutoff(days)
+    leaving = "started_at < ? AND is_active = 0"
     row = db.query_one(
-        "SELECT COUNT(*) AS count, MIN(started_at) AS oldest"
-        " FROM playback WHERE started_at < ? AND is_active = 0",
-        (boundary,),
-    ) or {}
-    total = db.query_one("SELECT COUNT(*) AS count FROM playback") or {}
-    oldest_overall = db.query_one(
-        "SELECT MIN(started_at) AS oldest FROM playback") or {}
-    return {
-        "threshold": boundary,
-        "leaving": int(row.get("count") or 0),
-        "oldest_leaving": row.get("oldest") or "",
-        "total": int(total.get("count") or 0),
-        "oldest": oldest_overall.get("oldest") or "",
-    }
+        f"SELECT COUNT(*) AS total, MIN(started_at) AS oldest, SUM(CASE WHEN {leaving} THEN 1 ELSE 0 END) AS leaving,"
+        f" MIN(CASE WHEN {leaving} THEN started_at END) AS oldest_leaving FROM playback", (boundary, boundary)) or {}
+    return {"threshold": boundary, "leaving": int(row["leaving"] or 0), "oldest_leaving": row["oldest_leaving"] or "",
+            "total": int(row["total"] or 0), "oldest": row["oldest"] or ""}
 
 
 def delete_old(days: int | None = None) -> dict[str, Any]:
@@ -136,20 +129,12 @@ def delete_old(days: int | None = None) -> dict[str, Any]:
     days = retention_days() if days is None else clamp_days(days)
     boundary = cutoff(days)
     with db.connect() as conn:
-        before = conn.execute(
-            "SELECT COUNT(*) AS count FROM playback"
-            " WHERE started_at < ? AND is_active = 0", (boundary,)).fetchone()
-        count = int((before or {"count": 0})["count"] or 0)
-        if count:
-            conn.execute(
-                "DELETE FROM playback WHERE started_at < ? AND is_active = 0",
-                (boundary,))
-        conn.commit()
+        count = conn.execute("DELETE FROM playback WHERE started_at < ? AND is_active = 0", (boundary,)).rowcount
 
     if count:
         log.info("Cleared out %s playbacks older than %s days", count, days)
         # Only here are the data really gone - see db.compact(). It runs only
-        # when something was deleted: it rewrites the whole file.
+        # when something was deleted: it may rewrite the whole file.
         if db.compact() and not bin_has_rows():
             # The rewrite order is cancelled only when it has nothing to cover
             # any more. When something is in the bin, it must stay: by it it is
@@ -184,15 +169,12 @@ def forget_user(user_id: str, to_bin: bool = False,
 
     event = 0
     with db.connect() as conn:
-        count_row = conn.execute(
-            "SELECT COUNT(*) AS count FROM playback WHERE user_id = ?",
-            (user_id,)).fetchone()
-        count = int((count_row or {"count": 0})["count"] or 0)
+        count = conn.execute("SELECT COUNT(*) AS count FROM playback WHERE user_id = ?", (user_id,)).fetchone()["count"]
         if count and to_bin:
-            event = _create_event(conn, user_id, name, count, backup)
-            shared = [s for s in db.columns_of(conn, "playback")
-                      if s in set(db.columns_of(conn, db.PLAYBACK_BIN)) and s != "id"]
-            column_list = ", ".join(shared)
+            event = conn.insert_returning_id(
+                "INSERT INTO forgettings (user_id, name, session_count, forgotten_at, backup, status)"
+                " VALUES (?, ?, ?, ?, ?, ?)", (user_id, name or user_id, count, db.utcnow(), backup, IN_BIN))
+            column_list = _shared_columns(conn)
             # The copy first, only then the deleting - should something go
             # wrong on the way, let the rows stay in playback, not nowhere.
             conn.execute(
@@ -200,11 +182,9 @@ def forget_user(user_id: str, to_bin: bool = False,
                 f" SELECT ?, {column_list} FROM playback WHERE user_id = ?",
                 (event, user_id))
         conn.execute("DELETE FROM playback WHERE user_id = ?", (user_id,))
-        conn.commit()
 
     log.info("Viewer %s forgotten: %s playbacks deleted", name or user_id, count)
     if count:
-        # An open page draws its cards over plays again (the plays' marker in /health).
         db.note_plays_rewritten()
     if count and to_bin:
         # The rows are still in the bin, so rewriting the file makes no sense
@@ -226,25 +206,17 @@ IN_BIN = "bin"
 BACKUP_ONLY = "backup"
 
 
-def _create_event(conn: Any, user_id: str, name: str, count: int,
-                  backup: str) -> int:
-    """Writes one forgetting and returns its number."""
-    conn.execute(
-        "INSERT INTO forgettings (user_id, name, session_count, forgotten_at,"
-        " backup, status) VALUES (?,?,?,?,?,?)",
-        (user_id, name or user_id, count, db.utcnow(), backup, IN_BIN))
-    row = conn.execute(
-        "SELECT MAX(id) AS id FROM forgettings WHERE user_id = ?",
-        (user_id,)).fetchone()
-    return int(dict(row or {}).get("id") or 0)
+def _shared_columns(conn: Any) -> str:
+    """The columns the plays and the bin have in common, for the move there and back. Not `id`: the database gives out
+    new numbers itself and nobody refers to them."""
+    bin_columns = conn.table_columns(db.PLAYBACK_BIN)
+    return ", ".join(s for s in conn.table_columns("playback") if s in bin_columns and s != "id")
 
 
 def restore_from_bin(event: Any) -> dict[str, Any]:
     """Returns to the history what one forgetting cleared out into the bin.
 
     The whole group comes back at once - a viewer is either forgotten or not.
-    The `id` column is not copied: the database gives out new numbers itself
-    and nobody refers to them.
     """
     try:
         number = int(event)
@@ -252,33 +224,24 @@ def restore_from_bin(event: Any) -> dict[str, Any]:
         return {"returned": 0, "name": ""}
 
     with db.connect() as conn:
-        row = conn.execute(
-            "SELECT name, status FROM forgettings WHERE id = ?",
-            (number,)).fetchone()
-        info = dict(row or {})
-        if not info or str(info.get("status")) != IN_BIN:
-            return {"returned": 0, "name": str(info.get("name") or "")}
+        info = dict(conn.execute("SELECT name, status FROM forgettings WHERE id = ?", (number,)).fetchone() or {})
+        name = str(info.get("name") or "")
+        if info.get("status") != IN_BIN:
+            return {"returned": 0, "name": name}
 
-        shared = [s for s in db.columns_of(conn, "playback")
-                  if s in set(db.columns_of(conn, db.PLAYBACK_BIN)) and s != "id"]
-        column_list = ", ".join(shared)
-        count_row = conn.execute(
-            f"SELECT COUNT(*) AS count FROM {db.PLAYBACK_BIN} WHERE event_id = ?",
-            (number,)).fetchone()
-        count = int(dict(count_row or {}).get("count") or 0)
-        conn.execute(
+        column_list = _shared_columns(conn)
+        # Whatever played when the viewer was forgotten ended there: the collector has made its row anew meanwhile, and
+        # two running rows of one session cannot be (idx_playback_session_active).
+        conn.execute(f"UPDATE {db.PLAYBACK_BIN} SET is_active = 0, ended_at = COALESCE(ended_at, last_seen_at)"
+                     " WHERE event_id = ? AND is_active = 1", (number,))
+        count = conn.execute(
             f"INSERT INTO playback ({column_list})"
-            f" SELECT {column_list} FROM {db.PLAYBACK_BIN} WHERE event_id = ?", (number,))
+            f" SELECT {column_list} FROM {db.PLAYBACK_BIN} WHERE event_id = ?", (number,)).rowcount
         conn.execute(f"DELETE FROM {db.PLAYBACK_BIN} WHERE event_id = ?", (number,))
         conn.execute("DELETE FROM forgettings WHERE id = ?", (number,))
-        remaining = conn.execute(
-            f"SELECT COUNT(*) AS count FROM {db.PLAYBACK_BIN}").fetchone()
-        empty = int(dict(remaining or {}).get("count") or 0) == 0
-        conn.commit()
 
-    name = str(info.get("name") or "")
     log.info("Brought back from the bin: %s, %s playbacks", name, count)
-    if empty:
+    if not bin_has_rows():
         # The file rewrite was ordered because of a deleting that just did not
         # happen. On a big database it is a minute of lock - for nothing.
         db.set_setting(DEFERRED_KEY, "")
@@ -297,14 +260,10 @@ def empty_bin() -> int:
     night, right before the file is rewritten - see tasks.
     """
     with db.connect() as conn:
-        count_row = conn.execute(
-            f"SELECT COUNT(*) AS count FROM {db.PLAYBACK_BIN}").fetchone()
-        count = int(dict(count_row or {}).get("count") or 0)
-        conn.execute(f"DELETE FROM {db.PLAYBACK_BIN}")
+        count = conn.execute(f"DELETE FROM {db.PLAYBACK_BIN}").rowcount
         conn.execute(
             "UPDATE forgettings SET status = ? WHERE status = ?",
             (BACKUP_ONLY, IN_BIN))
-        conn.commit()
     if count:
         log.info("Bin emptied: %s playbacks are gone for good", count)
     return count
@@ -330,9 +289,11 @@ def forgettings(forget_older_without_backup: bool = True) -> list[dict[str, Any]
     for row in rows:
         info = dict(row)
         path = str(info.get("backup") or "")
-        has_backup = bool(path) and Path(path).exists()
+        has_backup = bool(path) and os.path.exists(path)
         if str(info.get("status")) != IN_BIN and not has_backup:
-            to_drop.append(info["id"])
+            # Forgotten only when the backup is gone from a folder that is there - not while its disk is away.
+            if not path or os.path.isdir(os.path.dirname(path)):
+                to_drop.append(info["id"])
             continue
         info["backup_file"] = Path(path).name if path else ""
         info["has_backup"] = has_backup
@@ -341,9 +302,7 @@ def forgettings(forget_older_without_backup: bool = True) -> list[dict[str, Any]
 
     if to_drop and forget_older_without_backup:
         with db.connect() as conn:
-            for number in to_drop:
-                conn.execute("DELETE FROM forgettings WHERE id = ?", (number,))
-            conn.commit()
+            conn.executemany("DELETE FROM forgettings WHERE id = ?", [(number,) for number in to_drop])
     return result
 
 

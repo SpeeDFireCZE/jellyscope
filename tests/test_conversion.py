@@ -256,13 +256,12 @@ finally:
 check(state() == before, "and nothing was changed")
 
 
-run("CREATE TABLE ostatni_tab (id TEXT PRIMARY KEY)")
-run("INSERT INTO ostatni_tab (id) VALUES ('x')")
+run("INSERT INTO login_blocks (ip, level) VALUES ('10.0.0.1', 1)")
 
 
 def vanishing_apply(conn, found):
     summary = original_apply(conn, found)
-    conn.execute("DROP TABLE ostatni_tab")          # a table the conversion does not touch at all
+    conn.execute("DROP TABLE login_blocks")          # a table the conversion does not touch at all
     return summary
 
 conversion.apply = vanishing_apply
@@ -270,11 +269,11 @@ try:
     conversion.convert(config, NAMES)
     check(False, "a table that vanished must stop the conversion")
 except db.ConversionFailed as error:
-    check("ostatni_tab" in str(error), f"a table the conversion does not touch is counted too ({str(error)[:90]})")
+    check("login_blocks" in str(error), f"a table the conversion does not touch is counted too ({str(error)[:90]})")
 finally:
     conversion.apply = original_apply
-check(state() == before and "ostatni_tab" in tables(), "and nothing was changed")
-run("DROP TABLE IF EXISTS ostatni_tab")
+check(state() == before and "login_blocks" in tables(), "and nothing was changed")
+run("DELETE FROM login_blocks")
 
 
 def changing_apply(conn, found):

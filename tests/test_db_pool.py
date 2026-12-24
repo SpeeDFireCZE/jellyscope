@@ -158,6 +158,28 @@ else:
     print("SKIPPED  psycopg_pool is not installed")
 
 
+print("--- a database that cannot be reached without a pool: the same page, not a bare 500 ---")
+# Only the pool's timeout was turned into the page. With "Use a connection pool" unticked (or without its library) an
+# outage was "Internal Server Error" on every page and style sheet for as long as it lasted (22. 12. 2026, A2-18).
+real_open = db._open_raw
+
+
+def _gone(config):
+    raise db._unreachable(config, OSError("connection refused"))
+
+
+client = TestClient(web.app, raise_server_exceptions=False)
+db._open_raw = _gone
+db.forget_settings()
+try:
+    page, api_answer = client.get("/login", headers={"Accept-Language": "cs"}), client.get("/api/v1/summary", headers={"Authorization": "Bearer x"})
+finally:
+    db._open_raw = real_open
+    db.forget_settings()
+check(page.status_code == 503 and page.headers.get("retry-after") == "10" and "Jellyscope cannot reach its database" in page.text,
+      "a page says that the database cannot be reached", f"({page.status_code} {page.text[:200]})")
+check(api_answer.status_code == 503 and api_answer.json() == {"error": "database_unavailable"}, "the API too", f"({api_answer.status_code} {api_answer.text[:120]})")
+
 print("--- the ceiling in Settings -> Database, the pool's state ---")
 import logging  # noqa: E402
 import re  # noqa: E402

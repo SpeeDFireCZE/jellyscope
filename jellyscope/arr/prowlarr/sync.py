@@ -449,7 +449,7 @@ async def _fetch(transport: httpx.AsyncBaseTransport | None) -> dict[str, int]:
         # Another process over the same database counted the same events meanwhile: this run wrote nothing.
         raise ProwlarrError(ALREADY_RUNNING, name=NAME) from None
     total = progress.get("unknown_only", progress["total"])
-    write_state(STATE_KEY, "ok", progress["new_count"])
+    await asyncio.to_thread(write_state, STATE_KEY, "ok", progress["new_count"])
     log.info("%s sync: %s new records of %s", NAME, progress["new_count"], total)
     return {"new_count": progress["new_count"], "total": total}
 
@@ -468,10 +468,10 @@ async def synchronize(transport: httpx.AsyncBaseTransport | None = None) -> dict
         return await _fetch(transport)
     except ProwlarrError as error:
         if error.template != ALREADY_RUNNING:      # "already running" (another process) is no sync error
-            write_state(STATE_KEY, "error", 0, error)
+            await asyncio.to_thread(write_state, STATE_KEY, "error", 0, error)
         raise
     except Exception as error:
-        write_state(STATE_KEY, "error", 0, ProwlarrError("Sync failed: {reason}", reason=i18n.error_text(error)))
+        await asyncio.to_thread(write_state, STATE_KEY, "error", 0, ProwlarrError("Sync failed: {reason}", reason=i18n.error_text(error)))
         raise
     finally:
         _RUNNING.discard(NAME)
@@ -499,20 +499,13 @@ def _delete() -> int:
     return count
 
 
-def delete_data() -> int:
-    """Delete everything downloaded from Prowlarr. Returns the count of deleted events.
+async def delete_downloaded_data() -> int:
+    """Delete the downloaded data in a thread and hold the sync lock meanwhile (as with *Arr). Returns the count of
+    deleted records. Refused while a sync runs.
 
     The next sync (if Prowlarr is connected) reads the whole history again - as much of it as Prowlarr
-    still has. For calls outside the asyncio loop (scripts, tests); the web calls
-    `delete_downloaded_data`, which locks the sync for the time of the deletion.
+    still has.
     """
-    if NAME in _RUNNING:
-        raise ProwlarrError(SYNC_RUNNING, name=NAME)
-    return _delete()
-
-
-async def delete_downloaded_data() -> int:
-    """Delete the downloaded data in a thread and hold the sync lock meanwhile (as with *Arr)."""
     if NAME in _RUNNING:
         raise ProwlarrError(SYNC_RUNNING, name=NAME)
     _RUNNING.add(NAME)

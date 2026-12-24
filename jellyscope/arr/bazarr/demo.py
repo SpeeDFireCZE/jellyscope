@@ -16,9 +16,8 @@ tests/_apps.py) - every path the package's client asks:
   were picked by hand, uploaded as one's own file or translated. Files older than Bazarr itself got theirs in its
   first search after it was installed. The time is text in Bazarr's zone (`parsed_timestamp`, `%x %X`);
 * `episodes/wanted`, `movies/wanted` - what still lacks a language of its profile (never found, or not out yet);
-* `badges` - the counts of the wanted lists, of the throttled providers and of the warnings;
 * `providers` - the providers, one of them throttled until the end of Bazarr's day (its daily download limit);
-  `system/health` - empty: a real Bazarr reports a throttled provider in `providers` and `badges`, not as a health
+  `system/health` - empty: a real Bazarr reports a throttled provider in `providers`, not as a health
   issue (tests/bazarr_responses/: two throttled, no issue).
 
 Everything else is 404; a write (POST ...) to a path it knows is accepted with 204 and changes nothing. Every time
@@ -381,13 +380,6 @@ def _wanted(kind: str) -> Callable[[httpx.QueryParams, datetime], dict[str, Any]
     return answer
 
 
-def _badges(params: httpx.QueryParams, moment: datetime) -> dict[str, Any]:
-    """The counts in Bazarr's header: episodes and movies without subtitles, throttled providers, warnings."""
-    world = _world()
-    return {"episodes": len(_wanted_items(world, "episode", moment)), "movies": len(_wanted_items(world, "movie", moment)),
-            "providers": 1, "status": len(HEALTH), "sonarr_signalr": "LIVE", "radarr_signalr": "LIVE", "announcements": 0}
-
-
 def _retry(moment: datetime) -> str:
     """When Bazarr tries the throttled provider again - at the end of its day -, as it writes it: "in 5 hours"."""
     midnight = datetime.combine(moment.astimezone(ZONE).date() + timedelta(days=1), datetime.min.time(), ZONE)
@@ -419,7 +411,7 @@ def _status(params: httpx.QueryParams, moment: datetime) -> dict[str, Any]:
 
 # API path (after /api/) -> its answer to a GET.
 ANSWERS: dict[str, Callable[[httpx.QueryParams, datetime], Any]] = {
-    "system/status": _status, "badges": _badges, "providers": _providers, "system/health": _health,
+    "system/status": _status, "providers": _providers, "system/health": _health,
     "episodes/history": _history("episode"), "movies/history": _history("movie"),
     "episodes/wanted": _wanted("episode"), "movies/wanted": _wanted("movie"),
 }

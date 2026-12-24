@@ -57,9 +57,8 @@ Environment=PYTHONUNBUFFERED=1
 Restart=always
 RestartSec=5
 
-# Shutdown: politely first (SIGTERM), so uvicorn can finish its requests
-# and the collector can close any playback in progress. Only after 30 s
-# the hard way.
+# Shutdown: politely first (SIGTERM), so uvicorn can finish its requests.
+# Only after 30 s the hard way.
 KillSignal=SIGTERM
 TimeoutStopSec=30
 

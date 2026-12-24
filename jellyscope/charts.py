@@ -31,6 +31,7 @@ import math
 from typing import Any
 from collections.abc import Callable, Sequence
 
+from . import formatting
 from .i18n import translate as _t
 from .i18n import translate_plural
 
@@ -46,8 +47,7 @@ SERIES_SLOTS = 8
 _TRANSITION_ORDER = itertools.count(1)
 
 
-def _transition(slot: int, name: str, strength: float = 0.34,
-                colour: str | None = None) -> str:
+def _transition(colour: str, name: str, strength: float) -> str:
     """A vertical gradient from the series' colour to nothing.
 
     A full semi-transparent fill has two flaws. Where two series overlap a
@@ -58,7 +58,6 @@ def _transition(slot: int, name: str, strength: float = 0.34,
     The gradient gets rid of both: at the top it holds the series' colour, at
     the bottom it fades.
     """
-    colour = colour or f"var(--series-{slot})"
     return (
         f'<linearGradient id="{name}" x1="0" y1="0" x2="0" y2="1">'
         f'<stop offset="0%" stop-color="{_colour(colour)}" '
@@ -208,15 +207,13 @@ def _slot_of(segment: dict[str, Any], index: int) -> int:
 
 def _fmt(value: float) -> str:
     """A number for a label - without needless decimal places, in the page's notation."""
-    from .formatting import in_notation  # only here, so no cycle comes about
-
     if value >= 100:
-        return in_notation(f"{value:,.0f}")
+        return formatting.in_notation(f"{value:,.0f}")
     if value >= 10:
         return f"{value:.0f}"
     if value >= 1:
-        return in_notation(f"{value:.1f}".rstrip("0").rstrip("."))
-    return in_notation(f"{value:.2f}".rstrip("0").rstrip("."))
+        return formatting.in_notation(f"{value:.1f}".rstrip("0").rstrip("."))
+    return formatting.in_notation(f"{value:.2f}".rstrip("0").rstrip("."))
 
 
 # Units where one step means a lot. `_fmt` drops the decimal place above ten -
@@ -235,10 +232,10 @@ def _value_label(value: float, unit: str = "") -> str:
     whereas in a tooltip it is a concrete detail, and that can be exact to the
     minute. See formatting.exact_time().
     """
-    from . import formatting             # only here, so no cycle comes about
-
     if unit == "h" and formatting.exact_time():
         return formatting.hours_hhmm(value)
+    if unit == "B":                      # a whole size, not a number in a chosen unit
+        return formatting.bytes_human(value)
     if unit in LARGE_UNITS:
         # The same function the tile uses - otherwise the two numbers about the
         # same thing drift apart. See formatting.number_in_unit().
@@ -278,7 +275,6 @@ def hbar_chart(
     limit: int = 12,
     link_prefix: str | None = None,
     link_key: str = "id",
-    ranked: bool = False,
     labels_above: bool = False,
     may_open: Callable[[str], bool] | None = None,
 ) -> str:
@@ -298,19 +294,11 @@ def hbar_chart(
     none. For the same reason `may_open` (the template's may_open() function):
     a row whose page the account may not open stays text.
 
-    `ranked=True` adds the row's number before the label. It is turned on only
-    where the chart really is a **ranking** - for the most watched titles or
-    the most active users. Where categories are only compared with each other
-    (codecs, languages), the number would lie about an order that is not there.
-
     `labels_above=True` puts the label on its own line above the bar, in full
     length. For labels that are a whole sentence (transcode reasons): in a
     third of the card they would be cut and only a start that says nothing
-    would remain. It does not go with ranked - the number would take the first
-    column and the grid would fall apart.
+    would remain.
     """
-    if labels_above and ranked:
-        raise ValueError("hbar_chart: labels_above and ranked do not go together")
     rows = [row for row in rows if row is not None][:limit]
     if not rows:
         return _empty(_t("No data yet"))
@@ -322,12 +310,6 @@ def hbar_chart(
         value = float(row.get(value_key) or 0)
         label = str(row.get(label_key, ""))
         percent = value / maximum * 100
-        # When the row does not say "slot", it is no series - it is one quantity
-        # measured for different categories (hours for users, for players).
-        # Such a chart gets the application's colour; the series palette is for
-        # when it is to be told which line is which.
-        own_slot = bool(row.get("slot"))
-        slot = _slot_of(row, index) if own_slot else 1
         title = f"{label}: {_value_label(value, unit)}"
 
         # The label is a link only when it really leads to an existing record.
@@ -345,20 +327,15 @@ def hbar_chart(
             label_html = (f'<a class="hbar-link" href="{_e(link_prefix)}{_e(target)}">'
                           f'{label_html}</a>')
 
-        # A gradient along the bar: at the base the colour is a bit muted, at
-        # the end full. The number stands exactly there, so the eye goes along
-        # the bar to it. It does not change the length - only the length carries the value.
-        # A gradient along the bar. For a series it goes from a muted to the full
-        # colour (another colour would confuse the identity); for a one-colour
-        # chart it goes right purple -> blue, that is the brand's gradient.
-        if own_slot:
-            fill = _bar_fill(f"var(--series-{slot})")
-        else:
-            fill = "linear-gradient(90deg, var(--data-color-2), var(--data-color))"
-        rank = (f'<div class="hbar-rank">{index + 1}</div>') if ranked else ""
+        # A gradient along the bar: the number stands at its full end, so the eye goes along the bar to it. For a series
+        # it goes from a muted to the full colour (another colour would confuse the identity); for a one-colour chart it
+        # goes right purple -> blue, that is the brand's gradient. When the row does not say "slot", it is no series - it is
+        # one quantity measured for different categories (hours for users, for players); the series palette is for when it
+        # is to be told which line is which.
+        fill = (_bar_fill(f"var(--series-{_slot_of(row, index)})") if row.get("slot")
+                else "linear-gradient(90deg, var(--data-color-2), var(--data-color))")
         parts.append(
-            f'<div class="hbar-row{" is-ranked" if ranked else ""}" data-tip="{_e(title)}">'
-            f'{rank}'
+            f'<div class="hbar-row" data-tip="{_e(title)}">'
             f'<div class="hbar-label">{label_html}</div>'
             f'<div class="hbar-track">'
             f'<div class="hbar-fill" style="width: {percent:.2f}%; '
@@ -404,6 +381,11 @@ def _segment_colour(segment: dict[str, Any], index: int) -> str:
     own = str(segment.get("color") or "").strip()
     if own:
         return own
+
+    # A slot said to be none: a language past the eighth (langstats.colour_map). By its order it would get the colour
+    # of another language of the same bar, so it is grey and its name carries it.
+    if "slot" in segment and segment["slot"] is None:
+        return ROLE_COLOURS["muted"]
 
     role = str(segment.get("role") or "").strip()
     if role not in ROLE_COLOURS:
@@ -502,9 +484,6 @@ def donut_chart(
         return _empty(_t("No data yet"))
 
     total = sum(float(row.get(value_key) or 0) for row in rows)
-    if total <= 0:
-        return _empty(_t("No data yet"))
-
     radius = size / 2 - 18
     circumference = 2 * math.pi * radius
     centre = size / 2
@@ -537,8 +516,9 @@ def donut_chart(
         offset += share * circumference
 
     parts.append(
+        # The same notation as the parts around it: "12:36" with the exact time on.
         f'<text class="donut-total" x="{centre}" y="{centre - 4}" '
-        f'text-anchor="middle">{_fmt(total)}</text>'
+        f'text-anchor="middle">{_e(_value_label(total, unit).removesuffix(unit).strip())}</text>'
         f'<text class="donut-unit" x="{centre}" y="{centre + 14}" '
         f'text-anchor="middle">{_e(unit)}</text>'
     )
@@ -624,7 +604,10 @@ def heatmap(grid: Sequence[Sequence[float]], unit: str = "h") -> str:
     if maximum <= 0:
         return _empty(_t("No data yet"))
 
-    parts = ['<div class="heatmap">']
+    # A screen reader gets the highest one: the cells have no text, only a colour and a bubble.
+    day, hour = max(((d, h) for d, row in enumerate(grid) for h in range(len(row))), key=lambda cell: grid[cell[0]][cell[1]])
+    busiest = f"{_t(DAY_NAMES[day])} {hour}:00 - {_value_label(maximum, unit)}"
+    parts = [f'<div class="heatmap" role="img" aria-label="{_e(_t("Highest"))}: {_e(busiest)}">']
 
     # The header with hours - a label only every three hours, otherwise they would merge.
     parts.append('<div class="heatmap-corner"></div><div class="heatmap-hours">')
@@ -662,8 +645,8 @@ def heatmap(grid: Sequence[Sequence[float]], unit: str = "h") -> str:
 # An area chart - the development in time (the only thing that stays in SVG)
 # ---------------------------------------------------------------------------
 
-def _nice_ticks(maximum: float, count: int = 4, whole: bool = False) -> list[float]:
-    """Round values for the Y axis.
+def _nice_ticks(maximum: float, whole: bool = False) -> list[float]:
+    """Round values for the Y axis, about four of them.
 
     An axis labelled 0 / 2.5 / 5 / 7.5 reads better than 0 / 2.37 / 4.74 / 7.11.
     The way: compute the "raw" step (the maximum divided by the number of
@@ -676,16 +659,12 @@ def _nice_ticks(maximum: float, count: int = 4, whole: bool = False) -> list[flo
     if maximum <= 0:
         return [0.0, 1.0]
 
-    raw_step = maximum / max(1, count)
+    raw_step = maximum / 4
     if whole:
         raw_step = max(1.0, raw_step)
     magnitude = 10 ** math.floor(math.log10(raw_step))
 
-    step = magnitude * 10  # a fallback, should no multiple fit
-    for multiplier in ((1, 2, 5, 10) if whole else (1, 2, 2.5, 5, 10)):
-        if magnitude * multiplier >= raw_step:
-            step = magnitude * multiplier
-            break
+    step = next(magnitude * nice for nice in ((1, 2, 5, 10) if whole else (1, 2, 2.5, 5, 10)) if magnitude * nice >= raw_step)
 
     # The axis must always **pass** the maximum, not stop at it. The original
     # condition `while value <= maximum` ended at the last step that still fit
@@ -699,13 +678,18 @@ def _nice_ticks(maximum: float, count: int = 4, whole: bool = False) -> list[flo
         if value >= maximum - step * 1e-9:
             break
         value += step
-    return ticks or [0.0, 1.0]
+    return ticks
 
 
 # How many hover areas one chart gets at most. Above that each is narrower than
 # a finger and the HTML grows by hundreds of kilobytes - see the comment at
 # their generation.
 MAX_AREAS = 200
+
+
+def _area_step(points: int) -> int:
+    """How many points one hover area stands for (MAX_AREAS)."""
+    return max(1, -(-points // MAX_AREAS))
 
 
 def area_chart_multi(
@@ -811,17 +795,24 @@ def area_chart_multi(
         else:
             select_attributes = f' data-selection="days"{axis} data-days="{",".join(days)}"' 
 
+    # For a screen reader: a curve cannot be read, its highest point can - and most of these charts have no table under them.
+    def peak(entry: dict[str, Any]) -> str:
+        point = max(points, key=lambda p: float(p.get(entry["key"]) or 0))
+        return f'{entry["label"]} {_value_label(float(point.get(entry["key"]) or 0), unit)} ({formatting.chart_day(point.get(x_key, ""))})'
+
+    spoken = (f'{translate_plural("Trend over time, {n} series", len(series))}. '
+              f'{_t("Highest")}: {", ".join(peak(entry) for entry in series)}')
+
     parts: list[str] = [
         f'<svg class="chart{" chart-selectable" if can_select else ""}" '
         f'viewBox="0 0 {width} {height}" role="img"{select_attributes} '
-        f'aria-label="{_e(translate_plural("Trend over time, {n} series", len(series)))}">',
+        f'aria-label="{_e(spoken)}">',
         "<defs>",
         # The more series, the weaker the fill. With one curve the area helps -
         # it shows the volume. With two the areas overlap and a third, murky
         # colour appears, in which both get lost; there the information is
         # carried mainly by the line itself. So with two or more series the fill fades.
-        *(_transition(slot, name, strength=0.34 if len(series) == 1 else 0.16,
-                      colour=colours.get(slot))
+        *(_transition(series_colour(slot), name, strength=0.34 if len(series) == 1 else 0.16)
           for slot, name in gradients.items()),
         "</defs>",
     ]
@@ -903,12 +894,7 @@ def area_chart_multi(
 
     step = max(1, len(points) // 6)
     for index in range(0, len(points), step):
-        # A date from the database starts with the year ("2026-08-14"). Nobody
-        # cares about the year on the axis and it takes space, so we cut it off -
-        # but only when it really is there. It used to be cut always, so the
-        # label "02.08. 22:11" turned into ". 22:11".
-        raw = str(points[index].get(x_key, ""))
-        label = raw[5:] if re.match(r"^\d{4}-", raw) else raw
+        label = formatting.chart_day(points[index].get(x_key, ""), axis=True)
         parts.append(
             f'<text x="{px(index):.1f}" y="{height - 10}" text-anchor="middle" '
             f'class="axis-label">{_e(label)}</text>'
@@ -922,7 +908,7 @@ def area_chart_multi(
     # for a fine curve (the live flow has a point every five minutes) it would
     # make almost a megabyte of HTML - and the mouse cannot hit an area
     # narrower than a few pixels anyway.
-    area_step = max(1, len(points) // MAX_AREAS + (1 if len(points) % MAX_AREAS else 0))
+    area_step = _area_step(len(points))
     hit_width = (plot_width / max(1, len(points) - 1) * area_step
                  if len(points) > 1 else plot_width)
     for index in range(0, len(points), area_step):
@@ -960,9 +946,9 @@ def area_chart_multi(
         if main.get("stream_count"):
             tooltip_lines.append(
                 {"text": _t("streams at once: {n}").format(n=main["stream_count"])})
-        # Lines a point brings itself, already translated ("z toho hudba 120 GB" in the growth).
+        # Lines a point brings itself, already translated ("of which music 120 GB" in the growth).
         tooltip_lines.extend({"text": str(line)} for line in main.get("tip_lines") or [])
-        tip = _tooltip(str(main.get(x_key, "")), tooltip_lines)
+        tip = _tooltip(formatting.chart_day(main.get(x_key, "")), tooltip_lines)
 
         body = "".join(
             f'<circle cx="{x:.1f}" '
@@ -1062,7 +1048,7 @@ def sparkline(
     parts = [
         f'<svg class="sparkline" viewBox="0 0 {width} {height}" role="img" '
         f'aria-label="{_e(translate_plural("Trend over time, {n} days", len(points)))}">',
-        f"<defs>{_transition(1, name, strength=0.28, colour='var(--data-color)')}</defs>",
+        f"<defs>{_transition('var(--data-color)', name, strength=0.28)}</defs>",
         f'<path d="{area}" fill="url(#{name})" />',
         f'<path d="{line}" fill="none" stroke="var(--data-color)" '
         f'stroke-width="2" stroke-linejoin="round" stroke-linecap="round" />',
@@ -1075,15 +1061,18 @@ def sparkline(
     # stuck". The big chart below (area_chart_multi) does not have it either; two
     # shapes of the same chart are to behave the same.
 
-    # Invisible hover areas - one for every day. They must be wide enough to
-    # hit; the dot itself is a small target.
-    hit_width = step if len(coordinates) > 1 else width
-    for index, (x, y) in enumerate(coordinates):
+    # Invisible hover areas - one for every day, at most MAX_AREAS of them (five years of days would make a megabyte of
+    # HTML): an area over several days shows the highest one. They must be wide enough to hit; the dot itself is a
+    # small target.
+    area_step = _area_step(len(values))
+    for start in range(0, len(values), area_step):
+        index = max(range(start, min(start + area_step, len(values))), key=values.__getitem__)
+        x, y = coordinates[index]
         tip = _tooltip(
-            str(points[index].get(x_key, "")),
+            formatting.chart_day(points[index].get(x_key, "")),
             [{"text": _value_label(values[index], unit),
               "color": "var(--data-color)"}])
-        hit_x, hit_w = _hit(x, hit_width / 2)
+        hit_x, hit_w = _hit(pad_x + (start + (area_step - 1) / 2) * step, area_step * step / 2)
         parts.append(
             f'<g class="chart-hit" {tip}>'
             f'<rect x="{hit_x:.1f}" y="0" '
@@ -1127,7 +1116,7 @@ def world_map(places: Sequence[dict[str, Any]], mode: str = "click",
     there has the full size. The eye compares areas, so double the time has
     double the area.
     """
-    from . import formatting, map_clusters
+    from . import map_clusters
     from .detailed_map import DETAIL_LEVELS
     from .worldmap import BORDERS, LAND, WIDTH, DEFAULT_VIEW, HEIGHT
 

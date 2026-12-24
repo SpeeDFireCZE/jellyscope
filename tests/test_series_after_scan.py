@@ -95,12 +95,16 @@ class FakeClient:
         ordered = sorted(LIBRARY, key=lambda i: i["DateCreated"], reverse=True)
         return {"Items": ordered[start:start + limit], "TotalRecordCount": len(ordered)}
 
+    async def saved_since(self, *_: Any) -> list[str]:
+        return []
+
     async def items_by_ids(self, ids: Any) -> list[dict[str, Any]]:
         return [i for i in LIBRARY if i["Id"] in set(ids)]
 
     async def _first_admin_id(self) -> str | None:
         return None
 
+    _pages = JellyfinClient._pages
     recent_items = JellyfinClient.recent_items
 
 
@@ -148,8 +152,7 @@ check(second["status"] == "ok", f"the second run ({second.get('message')})")
 
 e4 = db.query_one("SELECT series_id FROM items WHERE id = 'e4'")
 check(e4 and e4["series_id"] == "mikes", "episode 4 is sorted to the series afterwards")
-temporary = db.query_one("SELECT is_missing FROM items WHERE id = 'e5-docasny'")
-check(temporary and temporary["is_missing"] == 1, "the temporary record of episode 5 is in the archive")
+check(db.query_one("SELECT id FROM items WHERE id = 'e5-docasny'") is None, "the temporary record of episode 5 is gone, the archive is not for it")
 check(db.query_one("SELECT series_id FROM items WHERE id = 'e5'")["series_id"] == "mikes",
       "and the new episode 5 is under the series")
 history = db.query_one("SELECT item_id FROM playback WHERE session_key = 'k'")
@@ -162,7 +165,8 @@ check(len(after[0]["episodes"]) == 6 if after else False,
       f"with all six episodes ({len(after[0]['episodes']) if after else 0})")
 _row = scanner.last_scan("recent") or {}
 message = i18n.stored_text(_row.get("message"), _row.get("message_values"))   # a stored key and its values
-check("znovu" in message or "again" in message, f"the task's log says so ({message})")
+check(message.startswith(("1 nový titul (6 zkontrolováno)", "1 new title (6 checked)")) and "archiv" not in message,
+      f"the task's log: one new title, nothing about the archive ({message})")
 
 # --- 3. safeguards ------------------------------------------------------
 # Older than a day is not checked - the full sync is for that.
@@ -176,12 +180,11 @@ check(db.query_one("SELECT is_missing FROM items WHERE id = 'stary'")["is_missin
       "an item older than a day that Jellyfin did not send stays (that is not the quick sync's job)")
 
 # When Jellyfin knows an item but did not send it (the cap), it must not be archived.
-LIBRARY_BACKUP = list(LIBRARY)
 original_recent = FakeClient.recent_items
 
 
-async def without_episode_2(self, since, cap=2000, item_types="Movie,Episode", parent_id=None):
-    everything = await original_recent(self, since, cap, item_types, parent_id)
+async def without_episode_2(self, since, cap=2000, parent_id=None):
+    everything = await original_recent(self, since, cap, parent_id)
     return [i for i in everything if i["Id"] != "e2"]
 
 FakeClient.recent_items = without_episode_2        # type: ignore[assignment]

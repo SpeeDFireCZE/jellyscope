@@ -1,11 +1,12 @@
-{# A Settings section: addresses blocked after failed sign-ins
+{# A Settings section: addresses blocked after failed sign-ins #}
 
-   Included from `settings.html` through `{% include %}`, so it has the same
-   context - variables are not passed, they are simply available.
-
-   Macros are imported here, not in the parent: relying on a
-   `{% from %}` leaking in from somewhere means a dependency that is not
-   visible and works only by chance. #}
+{# How long a block of an address or of a name still lasts. #}
+{% macro still_blocked(seconds) %}
+<span class="badge warning"><span class="dot"></span>
+    {{ _("still") }}
+    {{ _("{n} min").format(n=(seconds / 60) | round | int) if seconds >= 60 else _("{n} s").format(n=seconds) }}
+</span>
+{% endmacro %}
 
 {# ================================================================== #}
 <div class="card">
@@ -46,14 +47,7 @@
                     {% if line.permanent %}
                         <span class="badge critical"><span class="dot"></span>{{ _("permanent") }}</span>
                     {% elif line.seconds_left > 0 %}
-                        <span class="badge warning"><span class="dot"></span>
-                            {{ _("still") }}
-                            {% if line.seconds_left >= 60 %}
-                                {{ _("{n} min").format(n=(line.seconds_left / 60) | round | int) }}
-                            {% else %}
-                                {{ _("{n} s").format(n=line.seconds_left) }}
-                            {% endif %}
-                        </span>
+                        {{ still_blocked(line.seconds_left) }}
                     {% else %}
                         <span class="badge neutral"><span class="dot"></span>{{ _("expired") }}</span>
                     {% endif %}
@@ -129,14 +123,7 @@
                 <td class="nowrap">{{ _("from Jellyfin") if line.door == "jellyfin" else _("local") }}</td>
                 <td class="nowrap">
                     {% if line.seconds_left > 0 %}
-                        <span class="badge warning"><span class="dot"></span>
-                            {{ _("still") }}
-                            {% if line.seconds_left >= 60 %}
-                                {{ _("{n} min").format(n=(line.seconds_left / 60) | round | int) }}
-                            {% else %}
-                                {{ _("{n} s").format(n=line.seconds_left) }}
-                            {% endif %}
-                        </span>
+                        {{ still_blocked(line.seconds_left) }}
                     {% elif not line.at_limit %}
                         <span class="badge neutral"><span class="dot"></span>{{ _("expired") }}</span>
                     {% endif %}

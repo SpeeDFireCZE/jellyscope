@@ -15,13 +15,13 @@ apps' syncs ask it (`demo_jellyfin.py`). Three steps:
 * `wipe_apps` (from demodata.refresh, before the made-up library goes) deletes what every connected app
   downloaded, through its own `delete_downloaded_data`.
 
-`summary` tells the start's printout (demo.py) what the connected apps hold.
+`summary` tells the start's printout (run.py) what the connected apps hold.
 
 Only for the demo mode: outside it all three (and `summary`) do nothing, so a real installation never connects a
 made-up app nor loses what it downloaded. A made-up module that does not exist (yet) is skipped.
 
 Shared code: it names no app's table - it asks the registry and Seerr's door (tests/test_arr_tree.py). The
-asynchronous parts run in a loop of their own (asyncio.run): the seed runs before the server (run.py, demo.py)
+asynchronous parts run in a loop of their own (asyncio.run): the seed runs before the server (run.py)
 and in the daily refresh's thread.
 """
 from __future__ import annotations
@@ -143,7 +143,7 @@ async def _seed(apps: list[_DemoApp]) -> dict[str, int]:
 
 
 def summary() -> dict[str, int]:
-    """What the connected made-up apps hold, for the start's printout (demo.py): {name: records}, in the seed's order.
+    """What the connected made-up apps hold, for the start's printout (run.py): {name: records}, in the seed's order.
 
     Read from the database, so it also tells what an earlier start made. An app whose seed failed is connected with
     what it has (often 0). Outside the demo mode nothing ({}): a real installation's apps are not the demo's.

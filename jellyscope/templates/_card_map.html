@@ -1,9 +1,15 @@
-{# A card of the Network page (network.html).
-
-   Included by that page and by dashboards (cards.py, key `map`) - one
-   template, so the two places do not drift apart. In a dashboard there is also
-   `in_dashboard` (True).
+{# A card of the Network page (network.html; cards.py, key `map`).
    Expects `hotspots, countries (stats), geo (cards.geoip_state)`. #}
+{# A download runs in the background, so the page that started it did not see how it ended. #}
+{% macro failed(error) %}
+{% if error %}
+<div class="flash warning" style="margin:10px 0 0">
+    <span class="dot"></span>
+    <span>{{ _("The download failed: {reason}").format(reason=error.reason) }} ({{ error.at | relative }})</span>
+</div>
+{% endif %}
+{% endmacro %}
+{% set geo_error = geo.error if is_admin and not in_dashboard else none %}
 <div class="card" id="map">
     <div class="card-head">
         <h2>{{ _("Map") }}</h2>
@@ -70,18 +76,14 @@
         <p class="card-note" style="margin-top:12px">
             {{ _("Only public addresses are placed; one from the home network marks no place at all. The accuracy is GeoLite2's: on fixed lines the city is right, on mobile networks it may point at the middle of the country. Enough for \"is anyone watching from abroad?\", not for finding people.") }}
         </p>
-    {% elif not geo.library %}
-        <p class="card-note">
-            {{ _("The map needs the maxminddb library, which is not a required part of the app. Install it into the same environment Jellyscope runs in:") }}
-        </p>
-        <pre class="fallback" style="margin-top:8px"><code>{{ geo.python }} -m pip install maxminddb</code></pre>
     {% elif not geo.database %}
         <p class="card-note">
-            {{ _("The map needs the GeoLite2 database: a single file that sits in data/ and answers without the internet. One click downloads it (about 65 MB). Apart from Jellyfin, the app only reaches out for downloads like this one that you start with a click, and for the optional OpenStreetMap background.") }}
+            {{ _("The map needs the GeoLite2 database: a single file that sits in data/ and answers without the internet, so nobody learns whose addresses are looked up. One click downloads it (about 65 MB).") }}
         </p>
         {# Only the admin may download the database, and on the Network page; a dashboard
            only links to it - the admin's buttons do not belong in an arranged
            page. Others learn who can do it. #}
+        {{ failed(geo_error) }}
         {% if not is_admin %}
         <p class="card-note" style="margin-top:12px">{{ _("The server administrator can download it.") }}</p>
         {% else %}
@@ -100,7 +102,7 @@
         </p>
     {% else %}
         <p class="card-note">
-            {{ _("The database is ready, but there is no playback from a public address yet; everything came from the home network.") }}
+            {{ _("The database is ready, but nothing in this period came from an address it can place. The home network marks no place, and it does not know some addresses (a VPN, a shared mobile address).") }}
         </p>
     {% endif %}
 
@@ -121,6 +123,7 @@
            zooming in, coasts, lakes, rivers, regions and city outlines. It is downloaded
            on a click and stored in the database, so it is in the backups too.
            Only the admin may download and delete it, and on the Network page. #}
+        {{ failed(geo_error) }}
         {% if detailed and (detailed.version or (is_admin and not in_dashboard)) %}
         <p class="card-note" style="margin-top:12px">
             {% if detailed.version %}
@@ -137,15 +140,7 @@
             <span>{{ _("The detailed map was downloaded in an older form than this version of the app uses, so it is not shown. Download it again.") }}</span>
         </div>
         {% endif %}
-        {% if detailed_error %}
-        <div class="flash warning" style="margin:10px 0 0">
-            <span class="dot"></span>
-            <span>
-                {{ _("The last download of the detailed map failed") }}
-                ({{ detailed_error.at | relative }}): {{ detailed_error.reason }}
-            </span>
-        </div>
-        {% endif %}
+        {{ failed(detailed_error) }}
         <div class="btn-row" style="margin-top:8px">
             <form method="post" action="/network/detailed-map">
                 <button class="btn{{ '' if detailed.version else ' primary' }}" type="submit">

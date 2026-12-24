@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "_macros.html" import chosen %}
 {% block title %}{{ _("Settings") }} &middot; Jellyscope{% endblock %}
 
 {% block content %}
@@ -6,7 +7,6 @@
     <div>
         <h1>{{ _("Settings") }}</h1>
     </div>
-    {% if account.is_admin %}
     {# On purpose "Restart Jellyscope", not just "Restartovat" - in an app
        that is all about Jellyfin, the shorter label would suggest that the
        media server restarts. Only this process restarts. #}
@@ -17,7 +17,6 @@
             &#8635; {{ _("Restart Jellyscope") }}
         </button>
     </form>
-    {% endif %}
 </div>
 
 {# The index of the sections. Each has its own address, so the back
@@ -46,16 +45,10 @@
 <div class="tabs">
     {% for key_name, section_label in section_menu %}
         <a href="/settings?section={{ key_name }}"
-           class="{{ 'active' if section == key_name }}">{{ section_label }}</a>
+           {{ chosen(section == key_name, "") }}>{{ section_label }}</a>
     {% endfor %}
 </div>
 
-{% if not account.is_admin %}
-<div class="flash info">
-    <span class="dot"></span>
-    <span>{{ _("Your account can see statistics but cannot change settings. You can change your password below.") }}</span>
-</div>
-{% endif %}
 
 
 {# ================================================================== #}
@@ -69,6 +62,9 @@
 </div>
 {% endif %}
 
+{# The open section. An included template has the same context - variables are not passed, they are simply
+   available. Macros every section imports itself: relying on a `{% from %}` leaking in from here would be
+   a dependency that is not visible and works only by chance. #}
 {% if section == 'jellyfin' %}
 {%- include "settings/jellyfin.html" -%}
 {% elif section == 'data' %}

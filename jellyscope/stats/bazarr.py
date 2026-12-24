@@ -37,6 +37,7 @@ tests/test_bazarr_stats.py guards that they match.
 """
 from __future__ import annotations
 
+import statistics
 from bisect import bisect_right
 from collections import Counter, defaultdict
 from typing import Any
@@ -75,11 +76,7 @@ def _mean(values: list[float]) -> float | None:
 
 def _median(values: list[float]) -> float | None:
     """The median to one decimal place (scores are percentages with decimals). Empty = None."""
-    if not values:
-        return None
-    ordered = sorted(values)
-    half = len(ordered) // 2
-    return round(ordered[half] if len(ordered) % 2 else (ordered[half - 1] + ordered[half]) / 2, 1)
+    return round(statistics.median(values), 1) if values else None
 
 
 def _acquired(period: Period) -> list[dict[str, Any]]:

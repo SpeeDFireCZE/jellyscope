@@ -295,9 +295,9 @@ db.set_setting("notifications_minutes", "15")
 checked: list[str] = []
 
 
-async def fake_check(now: Any = None) -> dict[str, Any]:
+async def fake_check(now: Any = None) -> tuple[str, str, dict[str, int]]:
     checked.append("check")
-    return {"status": "ok", "message": "Nothing new to report.", "task_log": "Nothing new to report."}
+    return "ok", "Nothing new to report.", {}
 
 
 real_check = notifications.check
@@ -323,7 +323,7 @@ async def fake_tidy() -> dict[str, Any]:
     return {"parts": [], "left": 0}
 
 
-async def fake_updates(forced: bool = False) -> dict[str, Any]:
+async def fake_updates() -> dict[str, Any]:
     return {"status": "ok", "is_newer": True, "found_one": "9.9.9"}
 
 

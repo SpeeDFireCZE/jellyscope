@@ -73,7 +73,7 @@ check(set(subtitles) == {"with_seconds", "without_seconds", "share", "languages"
 
 print("--- /api/v1/disks ---")
 status, data = ask(everything, "/api/v1/disks?days=30")
-card = stats.disks_overview(30, stats.library_growth, stats.disk_growth)["disks"]
+card = stats.disks_overview(30)["disks"]
 disks = data.get("disks") or []
 check(status == 200 and len(disks) == len(card) and all(set(d) == {
     "id", "name", "kind", "capacity_bytes", "free_bytes", "library_bytes", "outside_bytes", "free_share",

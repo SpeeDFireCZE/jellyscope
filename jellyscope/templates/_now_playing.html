@@ -4,7 +4,7 @@
    The server renders it, with the same template as when the Overview loads normally;
    drawing it a second time in JavaScript would mean two places that drift apart
    in time. #}
-{% from "_macros.html" import method_badge, transcode_description, link with context %}
+{% from "_macros.html" import method_badge, transcode_description, link, title_href with context %}
 
 {# One stream is written in several places (in the card directly and in the window),
    so it is a macro - otherwise there would be two copies that drift apart
@@ -13,21 +13,21 @@
     <div class="session" data-user="{{ row.user_id or '' }}">
         {# The image leads where the name beside it does - for the keyboard and a screen reader
            it is one link, see _recently_added.html. #}
-        {% call link("/item/" ~ row.item_id, {"class": "session-poster", "tabindex": "-1", "aria-hidden": "true"}) %}
+        {% call link(title_href(row), {"class": "session-poster", "tabindex": "-1", "aria-hidden": "true"}) %}
             <img src="/image/{{ row.poster_id }}?kind=Primary&w=200{{ '&tag=' ~ row.poster_tag if row.poster_tag }}" alt=""
                  loading="lazy" data-on-error="hide">
         {% endcall %}
 
         <div class="session-body">
             <div class="session-title">
-                {% call link("/item/" ~ row.item_id) %}
+                {% call link(title_href(row)) %}
                     {% if row.series_name %}
                         <span class="muted">{{ row.series_name }}</span><br>
                     {% endif %}
                     {% if row | episode_code %}
                         <span class="muted">{{ row | episode_code }}</span>
                     {% endif %}
-                    {{ row.item_name }}
+                    {{ row.item_name or '?' }}
                 {% endcall %}
             </div>
 
@@ -123,10 +123,10 @@
 
 <div class="page-head" style="margin-bottom:14px">
     <div>
-        <h1>{{ _("Now playing") }}</h1>
+        <h2 class="page-title">{{ _("Now playing") }}</h2>
         <p class="subtitle">
             {% if active %}
-                {{ active | length }} {{ _("active playbacks") }}
+                {{ _n("{n} active playbacks", active | length) }}
             {% else %}
                 {{ _("Nobody is watching anything right now.") }}
             {% endif %}

@@ -121,7 +121,7 @@ check(kinds == ["Movie", "Video"],
 check(count == 2, f"and counts only what it wrote ({count})")
 
 db.query_all("DELETE FROM items")
-new = asyncio.run(scanner._save_new_items([MOVIE, COLLECTION, UNSORTED], "lib1", True))
+new = asyncio.run(scanner._save_new_items(client(), [MOVIE, COLLECTION, UNSORTED], "lib1", True))
 kinds = sorted(r["type"] for r in db.query_all("SELECT type FROM items"))
 check(kinds == ["Movie", "Video"] and sorted(new) == ["f1", "v1"],
       f"the quick sync the same ({kinds}, new {sorted(new)})")
@@ -154,7 +154,15 @@ check(db.query_value("SELECT COUNT(*) FROM items WHERE type = 'Video'") == 1,
 source = "".join(p.read_text(encoding="utf-8")
                  for p in sorted((PROJECT / "jellyscope" / "scanner").glob("*.py")))
 body = source[source.index("async def sync_library"):source.index("async def _sync_users")]
-check("clean_up_phantoms" in body, "and the cleanup runs at the end of the full sync too, not only at start")
+with db.connect() as conn:
+    conn.execute("INSERT INTO items (id, name, type, library_id, synced_at)"
+                 " VALUES ('mv2', 'Klip', 'MusicVideo', 'lib1', ?)", (db.utcnow(),))
+    conn.commit()
+from jellyscope.scanner import writing  # noqa: E402
+
+writing.settle_the_gone("2000-01-01 00:00:00", [], set())
+check("settle_the_gone" in body and db.query_value("SELECT COUNT(*) FROM items WHERE type = 'MusicVideo'") == 0,
+      "and the cleanup runs at the end of the full sync too, not only at start")
 
 print()
 print("DONE - failures:", failures)

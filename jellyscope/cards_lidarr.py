@@ -68,7 +68,7 @@ HOW_LABELS = {
 # The buckets "from release to import" (stats.lidarr_speed) and their labels.
 BUCKET_LABELS = {"1h": "within an hour", "6h": "within 6 hours", "1d": "within a day", "7d": "within a week", "longer": "longer"}
 BEST_DAYS = 5
-# Download states (arr/lidarr/progress.py) for the "Downloading" card: the label and the badge's colour.
+# Download states (arr/download_queue.py) for the "Downloading" card: the label and the badge's colour.
 DOWNLOAD_STATES = {
     "downloading": ("downloading", "good"),
     "waiting_client": ("queued in the client", "neutral"),
@@ -236,7 +236,7 @@ def _live() -> dict[str, Any]:
     if state["queue"] is not None:
         state["queue"] = {**state["queue"], "with_error": with_details(state["queue"]["with_error"])}
     if state["calendar"] is not None:
-        state["calendar"] = with_details(state["calendar"])
+        state["calendar"] = with_details(state["calendar"][:ROWS])
     return state
 
 
@@ -274,7 +274,7 @@ def _d_numbers(period: Any) -> dict[str, Any]:
     additions = _once(_additions, period)
     return {"count": sum(r["count"] for r in additions), "new_count": sum(r["new_count"] for r in additions),
             "upgrade_count": sum(r["upgrade_count"] for r in additions), "size_bytes": sum(r["size_bytes"] for r in additions),
-            "tracks": track_count(sum(r["track_count"] for r in additions)), "failures": stats.lidarr_failures(period)}
+            "tracks": track_count(sum(r["track_count"] for r in additions)), "failures": stats.lidarr_failures(period, analysis=_events(period))}
 
 
 def _d_by_day(period: Any) -> dict[str, Any]:
@@ -378,7 +378,8 @@ def _card(name: str, title: str, description: str,
 
     return Card(key, title, description, template or f"_card_lidarr_{name}.html", compute,
                 uses_period=data is not None, width=width, area="arr", has_table_window=table_window,
-                group=lidarr.NAME, available=lambda: lidarr.is_connected())
+                group=lidarr.NAME, available=lambda: lidarr.is_connected(),
+                live_state=(lambda: _right_now) if data is None else None)
 
 
 def _source(name: str, title: str, description: str) -> Card:

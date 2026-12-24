@@ -142,7 +142,7 @@ def _utc(text: str | None) -> datetime | None:
 ERRORS = ("not responding", "could not", "not answering", "Traceback")
 
 db.init_db()
-demodata.prepare(quiet=True)
+demodata.prepare()
 seed_warnings = list(WARNINGS)
 viewers = demo_world.viewers()
 names = {v["jellyfin_id"]: v["name"] for v in viewers}
@@ -201,7 +201,10 @@ for r in paired:
     else:
         episodes = [e for season in first_arrival[r["jellyfin_id"]]["seasons"].values() for e in season]
         arrived = min((e["added_at"] for e in episodes if e["added_at"] > created), default=None)
-    if arrived is None or not timedelta(hours=1) <= arrived - created <= timedelta(days=21):
+    # A series is asked for by the season and only their count is stored: an episode of an earlier season may come within
+    # minutes. (The episodes arrive by the clock: with an hour here too this failed at some hours of the day.)
+    soonest = timedelta(hours=1) if r["media_type"] == "movie" else timedelta(0)
+    if arrived is None or not soonest <= arrived - created <= timedelta(days=21):
         late.append(f"{r['id']} {r['title']} {created} -> {arrived}")
 check(not late, f"each request came days before its title came to the library, a movie's arrival is Jellyfin's ({late[:4]})")
 caught = [r for r in rows if r["seen_pending"] and r["approved_at"]]

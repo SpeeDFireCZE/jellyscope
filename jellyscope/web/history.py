@@ -4,14 +4,15 @@ A part of the web package (see jellyscope/web/__init__.py)."""
 from __future__ import annotations
 
 import time
+from dataclasses import dataclass
 from datetime import date, timedelta
 from typing import Any
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import HTMLResponse
 
-from .. import access, db, i18n, stats
-from .base import _context, _czech_date, _self_refresh, own_viewer, require_login, templates
+from .. import access, db, formatting, i18n, stats
+from .base import _context, _self_refresh, own_viewer, require_login, templates
 from .periods import _VALID_DAY, _date_from_text
 
 router = APIRouter()
@@ -46,21 +47,24 @@ def _filter_options() -> dict[str, list[Any]]:
     return _FILTER_OPTIONS["options"]
 
 
-def _resolved_filters(
-    account: dict[str, Any] | None,
-    user_id: str | None,
-    search: str | None,
-    day: str | None,
-    kind: str | None,
-    period: str | None,
-    since: str | None,
-    until: str | None,
-    method: str | None,
-    client: str | None,
-    language: str | None,
-    options: dict[str, list[Any]] | None = None,
-) -> tuple[dict[str, Any], frozenset[str], str]:
-    """What the filter in the address finds for the account: the filters of stats.history and history_count,
+@dataclass(frozen=True)
+class AskedFilter:
+    """The filter as it stands in the address - a dependency of the page and of the count of its new plays."""
+    search: str | None = None
+    user_id: str | None = None
+    day: str | None = None
+    kind: str | None = None
+    period: str | None = None
+    since: str | None = None
+    until: str | None = None
+    method: str | None = None
+    client: str | None = None
+    language: str | None = None
+
+
+def _resolved_filters(account: dict[str, Any] | None, asked: AskedFilter,
+                      options: dict[str, list[Any]] | None = None) -> tuple[dict[str, Any], frozenset[str], str]:
+    """What the asked filter finds for the account: the filters of stats.history and history_count,
     the kinds left out (access.hidden_kinds) and the period chosen.
 
     One place for the page and for the count of its new plays (history_new): were the count to build the filter
@@ -78,17 +82,17 @@ def _resolved_filters(
     else:
         # With hidden names a placeholder id comes from the offer; the real id
         # of somebody else finds nothing (access.viewer_from_address).
-        user_id = access.viewer_from_address(user_id, account)
+        user_id = access.viewer_from_address(asked.user_id, account)
 
     # The day comes by a click-through from the Overview's table; it is let into
     # SQL only in the shape YYYY-MM-DD. It goes there as a parameter, so it would be
     # safe anyway - this is extra, against typos that would silently return
     # an empty list.
-    valid_day = day if day and _VALID_DAY.match(day) else None
+    valid_day = asked.day if asked.day and _VALID_DAY.match(asked.day) else None
 
-    period = period if period in PERIOD_CHOICES else ("custom" if (since or until) else "all")
+    period = asked.period if asked.period in PERIOD_CHOICES else ("custom" if (asked.since or asked.until) else "all")
     if period == "custom":
-        since_iso, until_iso = _date_from_text(since), _date_from_text(until)
+        since_iso, until_iso = _date_from_text(asked.since), _date_from_text(asked.until)
         # Whole days: a chart selection carries a time ("2026-12-13 00:01"), and SQLite then compared a date with it
         # as text and dropped the first day (audit 14 Dec 2026, A7-02).
         since_iso = since_iso[:10] if since_iso else None
@@ -109,7 +113,7 @@ def _resolved_filters(
     # Music and books only for whoever may see who listened and who read (access.hidden_kinds) - neither in the
     # list nor in the switch.
     hidden = access.hidden_kinds(account)
-    kind = (kind if (kind in stats.HISTORY_KINDS or kind == stats.KIND_BOTH) and kind not in hidden
+    kind = (asked.kind if (asked.kind in stats.HISTORY_KINDS or asked.kind == stats.KIND_BOTH) and asked.kind not in hidden
             else stats.KIND_ALL)
 
     # The play method is compared against a fixed list and against what the
@@ -120,23 +124,19 @@ def _resolved_filters(
     # decides the same as the whole one - and the count of new plays, asked often, need not read it.
     if options is None:
         options = (_filter_options()
-                   if client or (language and language != "und") or (method and method not in stats.PLAY_METHODS)
+                   if asked.client or (asked.language and asked.language != "und")
+                   or (asked.method and asked.method not in stats.PLAY_METHODS)
                    else {"methods": [], "clients": [], "languages": []})
-    method = method if method in stats.PLAY_METHODS or method in options["methods"] else None
-    client = client if client in options["clients"] else None
-    language = language if (language == "und"
-                            or language in options["languages"]) else None
-
     filters = {
         "user_id": user_id or None,
-        "search": (search or "").strip() or None,
+        "search": (asked.search or "").strip() or None,
         "day": valid_day,
         "kind": kind,
         "since": since_iso,
         "until": until_iso,
-        "method": method,
-        "client": client,
-        "language": language,
+        "method": asked.method if asked.method in stats.PLAY_METHODS or asked.method in options["methods"] else None,
+        "client": asked.client if asked.client in options["clients"] else None,
+        "language": asked.language if asked.language == "und" or asked.language in options["languages"] else None,
     }
     return filters, hidden, period
 
@@ -145,16 +145,7 @@ def _resolved_filters(
 def history(
     request: Request,
     page: int = 1,
-    search: str | None = None,
-    user_id: str | None = None,
-    day: str | None = None,
-    kind: str | None = None,
-    period: str | None = None,
-    since: str | None = None,
-    until: str | None = None,
-    method: str | None = None,
-    client: str | None = None,
-    language: str | None = None,
+    asked: AskedFilter = Depends(),
     account: dict[str, Any] = Depends(require_login),
 ):
     """The play history with a filter that can be combined.
@@ -167,8 +158,7 @@ def history(
     per_page = 50
 
     options = _filter_options()
-    filters, hidden, period = _resolved_filters(account, user_id, search, day, kind, period, since, until,
-                                                method, client, language, options)
+    filters, hidden, period = _resolved_filters(account, asked, options)
     user_id, valid_day, kind = filters["user_id"], filters["day"], filters["kind"]
     since_iso, until_iso = filters["since"], filters["until"]
 
@@ -177,6 +167,10 @@ def history(
     # The newest play the filter finds: History's bar of new plays counts from it (history_new).
     last_id = stats.history_last_id(**filters, hidden_kinds=hidden) if _self_refresh() else 0
     page = min(page, page_count)
+    # What was chosen: a viewer has only their own plays whatever the address says, so their name is no filter - it was
+    # counted, stood there as a chip and "Clear filter" cleared nothing.
+    viewer = own_viewer(account)
+    chosen = {key: value for key, value in filters.items() if not (viewer and key == "user_id")}
 
     return templates.TemplateResponse(request, "history.html", _context(
         request, account,
@@ -190,7 +184,9 @@ def history(
             "SELECT id, name, is_disabled FROM users ORDER BY id"
             if access.hides_names(account)
             else "SELECT id, name, is_disabled FROM users ORDER BY name"),
-        choices=options,
+        # A viewer is offered what they played themselves: the others' players and languages would find nothing and
+        # are nothing they are to learn.
+        choices=stats.filter_values(viewer) if viewer else options,
         total=total,
         last_id=last_id,
         page=page,
@@ -198,11 +194,11 @@ def history(
         period=period,
         period_choices=[(key, i18n.translate(label))
                         for key, (label, _span) in PERIOD_CHOICES.items()],
-        # The form gets the date the Czech way, the address gets ISO.
-        since_text=_czech_date(since_iso),
-        until_text=_czech_date(until_iso),
+        # The form gets the date as the page writes dates, the address gets ISO.
+        since_text=formatting.date_human(since_iso),
+        until_text=formatting.date_human(until_iso),
         **filters,
-        filter_active=(any(value for key, value in filters.items()
+        filter_active=(any(value for key, value in chosen.items()
                            if key != "kind")
                        or kind != stats.KIND_ALL or period != "all"),
         # For the chips above the table: how many choices are on and what they
@@ -211,7 +207,7 @@ def history(
         # under it. So the dates are not counted: they are only another shape of
         # the choice "period", and were they counted separately, the button
         # would report one more than is visible.
-        filter_count=(sum(1 for key, value in filters.items()
+        filter_count=(sum(1 for key, value in chosen.items()
                           if value and key not in ("kind", "since", "until", "day"))
                       + (1 if kind != stats.KIND_ALL else 0)
                       + (1 if valid_day or period != "all" else 0)),
@@ -226,16 +222,7 @@ def history(
 def history_new(
     known: int = 0,
     known_id: int | None = None,
-    search: str | None = None,
-    user_id: str | None = None,
-    day: str | None = None,
-    kind: str | None = None,
-    period: str | None = None,
-    since: str | None = None,
-    until: str | None = None,
-    method: str | None = None,
-    client: str | None = None,
-    language: str | None = None,
+    asked: AskedFilter = Depends(),
     account: dict[str, Any] = Depends(require_login),
 ):
     """How many plays History with this filter would add on top after a reload - its bar "N new plays - show"
@@ -253,9 +240,9 @@ def history_new(
     the path is under /history (access.may_open). The text is in the reader's language, with the number's form;
     nothing new = nought and no text.
     """
-    filters, hidden, _period = _resolved_filters(account, user_id, search, day, kind, period, since, until,
-                                                 method, client, language)
+    filters, hidden, _period = _resolved_filters(account, asked)
     count = max(0, stats.history_count(**filters, hidden_kinds=hidden) - max(0, known))
     if known_id is not None:
-        count = max(count, stats.history_count(**filters, hidden_kinds=hidden, after_id=max(0, known_id)))
+        known_id = min(max(0, known_id), 2 ** 63 - 1)       # an edited address: the database knows no higher number
+        count = max(count, stats.history_count(**filters, hidden_kinds=hidden, after_id=known_id))
     return {"count": count, "text": i18n.translate_plural("{n} new plays", count) if count else ""}

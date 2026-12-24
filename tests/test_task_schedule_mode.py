@@ -128,6 +128,45 @@ tasks.set_mode(arr, daily=True)
 db.forget_settings()
 check(tasks.is_daily(arr), "setting the same kind again changes nothing")
 
+print("--- another task holds the scan's lock: the night is not lost ---")
+# An analysis of the files started by hand in the evening ended at four. The sync of 03:30 was noted as run, answered
+# "busy" at once and did not come until the next night, without a word (the audit of 22 Dec 2026, A3-11).
+from jellyscope import scanner  # noqa: E402
+
+recent = tasks.TASKS["recent"]
+tasks.set_mode(sync, daily=True)
+db.set_settings({sync.time_setting: "03:30", recent.enabled_setting: "1", arr.interval_setting: "60",
+                 "task_sync_last_auto": utc_text(datetime(2026, 8, 16, 3, 30))})
+tasks.set_mode(arr, daily=False)
+record_run(recent.log_kind, FakeClock.current - timedelta(days=2))
+record_run(arr.log_kind, FakeClock.current - timedelta(days=2))
+FakeClock.current = datetime(2026, 8, 17, 3, 31)
+asyncio.run(scanner.task_lock().acquire())
+try:
+    held = {task.key: tasks._start_now(task) for task in (sync, recent, arr)}
+finally:
+    scanner.task_lock().release()
+check(held == {"sync": False, "recent": False, "arr": True}, f"the two that need the lock wait, the others start ({held})")
+FakeClock.current = datetime(2026, 8, 17, 4, 5)
+check(tasks._start_now(sync) and tasks._start_now(recent), "with the lock free they start, the night's sync at 04:05")
+check(not tasks._start_now(sync), "and once a night as always")
+
+print("--- the clock was ahead for a while and was put right ---")
+# A server that started with a date a year ahead: its runs looked done until that day - no sync and no backup for a
+# year, while the page said "next in 16 h" every day (A3-12).
+backup = tasks.TASKS["backup"]
+db.set_settings({backup.enabled_setting: "1", backup.time_setting: "04:30",
+                 "task_backup_last_auto": utc_text(FakeClock.current + timedelta(days=365))})
+check(not tasks._is_due(backup), "before its time it is not due")
+FakeClock.current = datetime(2026, 8, 17, 4, 31)
+check(tasks._is_due(backup), "at its time a daily task runs")
+record_run(recent.log_kind, FakeClock.current + timedelta(days=365))
+check(tasks._is_due(recent) and tasks._minutes_until_due(recent, scanner.last_scan(recent.log_kind)) == 0, "a task every N minutes runs at once")
+db.set_setting("task_backup_last_auto", utc_text(FakeClock.current + timedelta(minutes=59)))
+check(not tasks._is_due(backup), "an hour that repeats in autumn is no wrong clock")
+FakeClock.current = datetime(2026, 8, 17, 15, 0, 0)
+db.forget_settings()
+
 print("--- the log rotation stays daily ---")
 rotation = tasks.TASKS["logrotate"]
 tasks.set_mode(rotation, daily=False)
@@ -317,6 +356,7 @@ check(tasks.interval_minutes(sync) == 1, "a cleared interval keeps the saved one
 save(mode_sync="interval", interval_sync="200", unit_sync="hours")
 check(tasks.interval_minutes(sync) == 10080, f"more than a week is a week ({tasks.interval_minutes(sync)})")
 FakeClock.current = FakeClock.current.replace(hour=15, minute=0)
+db.utcnow = lambda: utc_text(FakeClock.current)      # one clock: a stamp from the future does not count  # type: ignore[assignment]
 save(mode_arr="daily", time_arr_h="3", time_arr_m="0")
 arr = tasks.TASKS["arr"]
 check(tasks.is_daily(arr) and tasks.daily_time(arr) == "03:00" and not tasks._is_due(arr),
@@ -370,12 +410,12 @@ from jellyscope.music import sync as music_sync  # noqa: E402
 
 real_now = datetime.now(timezone.utc)
 for module in (music_sync, books_sync):
-    db.set_setting(module.FULL_PASS_KEY, (real_now - timedelta(hours=23, minutes=59)).replace(tzinfo=None).strftime(db.TIME_FORMAT))
+    db.set_setting(module.KIND.full_pass_key, (real_now - timedelta(hours=23, minutes=59)).replace(tzinfo=None).strftime(db.TIME_FORMAT))
     db.forget_settings()
-    due_daily = module._full_pass_due()
-    db.set_setting(module.FULL_PASS_KEY, (real_now - timedelta(hours=12)).replace(tzinfo=None).strftime(db.TIME_FORMAT))
+    due_daily = module.KIND.full_pass_due()
+    db.set_setting(module.KIND.full_pass_key, (real_now - timedelta(hours=12)).replace(tzinfo=None).strftime(db.TIME_FORMAT))
     db.forget_settings()
-    check(due_daily and not module._full_pass_due(),
+    check(due_daily and not module.KIND.full_pass_due(),
           f"{module.__name__}: a daily run a minute earlier than yesterday's still does the full pass (not every other day)")
 
 backup = tasks.TASKS["backup"]
@@ -388,7 +428,7 @@ with db.connect() as conn:
     conn.execute("DELETE FROM scan_log WHERE kind = 'backup'")
     conn.commit()
 outcome = asyncio.run(tasks.backup_database())
-record = scanner_last = tasks.scanner.last_scan("backup") or {}
+record = tasks.scanner.last_scan("backup") or {}
 check(outcome.get("status") == "error" and record.get("status") == "error" and bool(record.get("finished_at")),
       "a backup without a folder leaves a failed record (the page shows it)", f"({outcome.get('status')} {record})")
 check(not tasks._is_due(backup), "...so on an interval it waits for its interval, not every minute")

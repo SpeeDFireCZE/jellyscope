@@ -200,7 +200,6 @@ def delete_item(item_id: str) -> dict[str, Any]:
 
     log.info("item %s deleted (%s plays)", row["name"], plays)
     if plays:
-        # An open page draws its cards over plays again (the plays' marker in /health).
         db.note_plays_rewritten()
     return {
         "status": "ok",
@@ -221,11 +220,8 @@ def _delete_item(conn: Any, item_id: str) -> int:
         "SELECT COUNT(*) AS c FROM playback WHERE item_id = ?", (item_id,)
     ).fetchone()["c"])
     conn.execute("DELETE FROM playback WHERE item_id = ?", (item_id,))
-    if db.columns_of(conn, db.PLAYBACK_BIN):           # the bin comes to be only with the first forgetting
-        conn.execute(f"DELETE FROM {db.PLAYBACK_BIN} WHERE item_id = ?", (item_id,))
-    conn.execute("DELETE FROM item_streams WHERE item_id = ?", (item_id,))
-    conn.execute("DELETE FROM item_versions WHERE item_id = ?", (item_id,))
-    conn.execute("DELETE FROM items WHERE id = ?", (item_id,))
+    conn.execute(f"DELETE FROM {db.PLAYBACK_BIN} WHERE item_id = ?", (item_id,))
+    conn.execute("DELETE FROM items WHERE id = ?", (item_id,))      # its streams and versions with it (ON DELETE CASCADE)
     return plays
 
 

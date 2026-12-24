@@ -10,7 +10,7 @@
     {%- if form == 'hours' -%}{{ val | hours }}
     {%- elif form == 'percent' -%}{{ val | percent(1) }}
     {%- elif form == 'bytes' -%}{{ val | bytes }}
-    {%- elif form == 'mbit' -%}{{ val | round(1) }} Mbit/s
+    {%- elif form == 'mbit' -%}{{ val | decimal(1) }} Mbit/s
     {%- else -%}{{ val | number }}
     {%- endif -%}
 {%- endmacro %}

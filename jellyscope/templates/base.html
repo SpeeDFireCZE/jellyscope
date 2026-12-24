@@ -9,6 +9,7 @@
   Texts go through the function `_()` (a count through `_n()`). The keys are
   English sentences; another language finds its wording in its file. See i18n.py.
 #}
+{%- from "_macros.html" import head_files %}
 {# Seasonal decoration: the holiday's key, or "" (see seasonal.py). #}
 {%- set holiday = seasonal_event() %}
 <!doctype html>
@@ -18,28 +19,19 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>{% block title %}Jellyscope{% endblock %}</title>
-    <link rel="stylesheet" href="/static/style.css?v={{ asset_version }}">
-    {# An SVG icon stays sharp at every size - from 16px in the browser's
-       panel to big tiles on a phone. #}
-    <link rel="icon" href="/static/logo.svg?v={{ asset_version }}" type="image/svg+xml">
-    {# Install as an app (static/manifest.webmanifest): a phone adds it to its home screen with its own icon and opens it
-       on the whole screen. No service worker - the app does not work offline and keeps nothing in the phone. #}
-    <link rel="manifest" href="/static/manifest.webmanifest?v={{ asset_version }}">
-    <link rel="apple-touch-icon" href="/static/icons/apple-touch-icon.png?v={{ asset_version }}">
-    <meta name="theme-color" content="#f9f9f7" media="(prefers-color-scheme: light)">
-    <meta name="theme-color" content="#0d0f17" media="(prefers-color-scheme: dark)">
-    {# Without defer: the theme is set before rendering (otherwise it flickers). #}
-    <script src="/static/js/base.js?v={{ asset_version }}"></script>
+    {{ head_files() }}
     {% include "_event_head.html" %}
 </head>
 {# `wait_for` is set by a route after which the page is to wait and refresh by itself:
    "restart" = waits for the new process, "task" = waits until the task being stopped
    finishes. Handled in static/js/app.js.
+   `data-date-pattern`, `data-months`: how the calendar of a period's field writes a date (app.js).
    `data-self-refresh`: the cards of the page refresh by themselves (Settings → Interface →
    Refreshing cards) - the page asks what changed and draws anew only those cards (app.js), starting from
    `data-markers`: the markers as they were before the page computed its data (web/base.py,
    _markers_at_start). Apostrophes around it on purpose: `tojson` escapes `'`, but not `"`. #}
 <body{% if wait_for %} data-wait-for="{{ wait_for }}" data-run-since="{{ running_since }}"{% endif %}{% if reload_on_task %} data-reload-on-task="1"{% endif %} data-tasks-version="{{ tasks_version }}"{% if demo_mode %} data-demo="1"{% endif %}
+      {%- set notation = date_notation() %} data-date-pattern="{{ notation[0] }}" data-months="{{ notation[2] | join(' ') }}"
       {%- if period is defined and period.query %} data-period="{{ period.query }}"{% endif %}
       {%- if account and ui_self_refresh %} data-self-refresh="1"
           {%- if page_markers %} data-markers='{{ page_markers | tojson }}'{% endif %}{% endif %}>
@@ -99,10 +91,10 @@
                 <div style="margin-top:8px">{{ _("The data is made up.") }}</div>
             {% elif collector_status == 'ok' %}
                 <span class="badge good"><span class="dot"></span>{{ _("Collector running") }}</span>
-                {#- The number and the time are kept current by the page while its cards refresh by
+                {#- The count and the time are kept current by the page while its cards refresh by
                     themselves (app.js, the markers' answer); at nought plays the row hides. #}
                 {% if sees is defined and sees("now_playing") %}
-                    <div style="margin-top:8px"{% if not active_count %} hidden{% endif %}><span data-active-count>{{ active_count }}</span> {{ _("active playbacks") }}</div>
+                    <div style="margin-top:8px" data-active-count{% if not active_count %} hidden{% endif %}>{{ _n("{n} active playbacks", active_count) }}</div>
                 {% endif %}
                 {% if last_poll %}
                     <div style="margin-top:6px">{{ _("Last run") }} <span data-last-poll>{{ last_poll | relative }}</span></div>
@@ -110,6 +102,10 @@
             {% elif collector_status == 'error' %}
                 <span class="badge critical"><span class="dot"></span>{{ _("Collector error") }}</span>
                 {% if collector_error %}<div style="margin-top:8px">{{ collector_error | truncate(90) }}</div>{% endif %}
+            {% elif collector_status == 'not_connected' %}
+                {# A new installation, nobody has filled in the address yet: nothing is broken, one step is missing. #}
+                <span class="badge neutral"><span class="dot"></span>{{ _("Jellyfin is not connected yet") }}</span>
+                {% if is_admin %}<div style="margin-top:8px"><a href="/settings?section=jellyfin">{{ _("Connect Jellyfin") }}</a></div>{% endif %}
             {% else %}
                 <span class="badge neutral"><span class="dot"></span>{{ _("Collector starting") }}</span>
             {% endif %}
@@ -173,7 +169,7 @@
                             <span class="dot"></span>
                             <span>
                                 <strong>{{ _("New translations") }}</strong><br>
-                                <span class="version-new-note">{{ version_info.new_translations }} {{ _("files on GitHub") }} &middot; {{ _("download") }}</span>
+                                <span class="version-new-note">{{ _n("{n} files on GitHub", version_info.new_translations) }} &middot; {{ _("download") }}</span>
                             </span>
                         </button>
                     {% else %}
@@ -243,7 +239,7 @@
         {% if conversion_notice %}
             <div class="flash info" data-conversion-notice>
                 <span class="dot"></span>
-                <span>{{ _("The database was converted to English names. The backup of the previous state is {file} and is kept until {date}. To go back to 1.8.x, restore it.").format(file=conversion_notice.file, date=conversion_notice.until | czech_date) }}</span>
+                <span>{{ _("The database was converted to English names. The backup of the previous state is {file} and is kept until {date}. How to go back to 1.8.x with it is in the README, under Updating to 1.9.0.").format(file=conversion_notice.file, date=conversion_notice.until | date) }}</span>
                 <form method="post" action="/settings/conversion-notice/close">
                     <button type="submit" class="flash-close" aria-label="{{ _("Close") }}">&times;</button>
                 </form>
@@ -282,15 +278,13 @@
         {% if not version_info.is_newer %}
             {# Translations only: nothing broke and nothing new can be done, only
                the translators' work was merged on GitHub. The version number stays. #}
-            <p>{{ _("Since the version that is running, GitHub has changed") }}
-               <strong>{{ version_info.new_translations }}</strong>
-               {{ _("translation files: translators have merged their work.") }}
+            <p>{{ _n("Since the version that is running, {n} translation files have changed on GitHub: translators have merged their work.", version_info.new_translations) }}
                {{ _("The version number does not change; only what was added is fetched.") }}</p>
         {% elif version_info.releases %}
             {# Every release since the running one, newest first, each with its page and notes. #}
             {% for release in version_info.releases %}
                 {% if not loop.first %}<hr>{% endif %}
-                <h4 class="notes-release">v{{ release.version }}{% if release.date %} &middot; {{ release.date | czech_date }}{% endif %}</h4>
+                <h4 class="notes-release">v{{ release.version }}{% if release.date %} &middot; {{ release.date | date }}{% endif %}</h4>
                 <p class="card-note"><a href="{{ release.url }}" target="_blank" rel="noopener">{{ _("release page") }}</a></p>
                 {{ release.html | safe }}
             {% endfor %}
@@ -327,7 +321,7 @@
 {% if demo_mode %}
 {# Demo: forms are not sent at all.
 
-   The server refuses them anyway (the middleware `demo_mode_middleware`), but the answer
+   The server refuses them anyway (the middleware `account_middleware`), but the answer
    is a redirect - and that means the page loads again. Whoever explored
    Settings lost the field they were filling in, and sometimes the place they were at. Here
    the click stops in the browser already: nothing is sent anywhere and the message

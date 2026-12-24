@@ -264,135 +264,24 @@ check(access.keep_dashboard_with_overview() is False
       "and never again: a dashboard switched on later stays on")
 
 print()
-print("--- after the upgrade whoever saw Music sees its comparison and insights too ---")
-# Until 22. 11. 2026 one area "music" opened the whole of Music (the charts were on its overview). A one-off conversion
-# gives the two new areas to whoever had it - and only to them: the insights are on by default, so a group with Music
-# off is written "0" for them explicitly.
-accounts.create("hudba-vlastni", "longpassword")
-accounts.create("bez-hudby", "longpassword")
-with_music, without_music = accounts.get_by_name("hudba-vlastni"), accounts.get_by_name("bez-hudby")
-accounts.save_permissions(with_music["id"], access.pack_permissions(["music", "library"], False))
-accounts.save_permissions(without_music["id"], access.pack_permissions(["library"], False))
-for group, value in ((access.READER, "1"), (access.VIEWER, "0")):
-    db.set_setting(access.area_key(group, access.BY_KEY["music"]), value)
-    for key in ("music_comparison", "music_insights"):
-        db.set_setting(access.area_key(group, access.BY_KEY[key]), "")
-db.set_setting(access.CONVERSION_MUSIC_KEY, "")
-db.forget_settings()
-check(access.split_music_rights() is True, "the conversion runs once")
-db.forget_settings()
-groups = {group: [db.get_setting(access.area_key(group, access.BY_KEY[key]), "") for key in ("music_comparison",
-                                                                                           "music_insights")]
-          for group in (access.READER, access.VIEWER)}
-check(groups == {access.READER: ["1", "1"], access.VIEWER: ["0", "0"]},
-      f"a group with Music gets both, one without gets neither - not the insights' default ({groups})")
-check(access.own_permissions(accounts.get_by_name("hudba-vlastni"))["areas"] >= {"music", "music_comparison",
-                                                                               "music_insights"}
-      and not access.own_permissions(accounts.get_by_name("bez-hudby"))["areas"] & {"music_comparison",
-                                                                                    "music_insights"},
-      "an account's own rights: both added with Music, nothing without it")
-# A group on the defaults (a fresh install, or nobody ever saved its rights): nothing is written for it - Music, its
-# insights and the comparison follow their defaults, the music comparison like the video one (off for Jellyfin viewers;
-# the final review of 22. 11. 2026: before, the conversion switched it on for them on every fresh install).
-group_keys = [access.area_key(access.VIEWER, access.BY_KEY[key]) for key in ("music", "music_comparison", "music_insights")]
+print("--- an older version started over this database again closes what was closed ---")
+# 1.9.0 to 1.10.2 split the rights of Music and of Books once, by two marks. This version has nothing left to split, but
+# going back to one of them (DEPLOY.md) over a database that never had the marks would split again: Music on means its
+# comparison and insights on, also where the administrator closed them.
+from jellyscope.web import start  # noqa: E402
+
 with db.connect() as conn:
-    conn.execute(f"DELETE FROM settings WHERE key IN ({', '.join('?' * len(group_keys))})", tuple(group_keys))
-db.set_setting(access.CONVERSION_MUSIC_KEY, "")
+    conn.execute("DELETE FROM settings WHERE key IN ('conversion_music_pages', 'conversion_books_rights')")
 db.forget_settings()
-check(access.split_music_rights() is True, "the conversion over a group on the defaults")
+start._convert_rights()
 db.forget_settings()
-left_alone = [db.get_setting(key, "unstored") for key in group_keys]
-check(left_alone == ["unstored"] * 3 and access.sees(access.VIEWER, "music") and access.sees(access.VIEWER, "music_insights")
-      and access.sees(access.VIEWER, "music_comparison") == access.sees(access.VIEWER, "comparison") is False,
-      f"nothing written for it: Music and its insights on, the comparison off like the video one ({left_alone})")
-db.set_setting(access.area_key(access.READER, access.BY_KEY["music_insights"]), "0")
-db.forget_settings()
-check(access.split_music_rights() is False
-      and db.get_setting(access.area_key(access.READER, access.BY_KEY["music_insights"]), "") == "0",
-      "and never again: insights switched off later stay off")
-
-print()
-print("--- the Books areas follow Music's for a group with stored rights ---")
-# A group with stored rights falls back to "on" for an area never stored (READER), so books_who (names) and
-# books_comparison would open for it although music_who / music_comparison are off. A one-off conversion copies the two
-# stored values; books and books_insights stay at their defaults; a group on the defaults gets nothing; an account's own
-# list is untouched.
-MUSIC_TO_BOOKS = (("music_who", "books_who"), ("music_comparison", "books_comparison"))
-all_keys = [access.area_key(group, access.BY_KEY[key]) for group in (access.READER, access.VIEWER)
-            for key in ("music_who", "music_comparison", "books", "books_who", "books_comparison", "books_insights")]
-with db.connect() as conn:
-    conn.execute(f"DELETE FROM settings WHERE key IN ({', '.join('?' * len(all_keys))})", tuple(all_keys))
-db.set_setting(access.area_key(access.READER, access.BY_KEY["music_who"]), "0")
-db.set_setting(access.area_key(access.READER, access.BY_KEY["music_comparison"]), "1")
-db.set_setting(access.area_key(access.VIEWER, access.BY_KEY["music_who"]), "1")      # the viewer: only this one stored
-db.set_setting(access.CONVERSION_BOOKS_KEY, "")
-db.forget_settings()
-own_before = access.own_permissions(accounts.get_by_name("hudba-vlastni"))
-check(access.sees(access.READER, "books_who") is True, "before: the reader group would see the readers' names (the fallback)")
-check(access.split_books_rights() is True, "the conversion runs once")
-db.forget_settings()
-
-
-def stored(group: str, key: str) -> str:
-    return db.get_setting(access.area_key(group, access.BY_KEY[key]), "unstored")
-
-
-check([stored(access.READER, "books_who"), stored(access.READER, "books_comparison")] == ["0", "1"]
-      and stored(access.VIEWER, "books_who") == "1" and stored(access.VIEWER, "books_comparison") == "unstored",
-      "a stored music_who / music_comparison is copied; one that was never stored writes nothing")
-check(not access.sees(access.READER, "books_who") and access.sees(access.READER, "books_comparison")
-      and access.sees(access.VIEWER, "books_who"),
-      "the reader group no longer sees the names; the viewer group does as it did for Music")
-check(all(stored(group, key) == "unstored" for group in (access.READER, access.VIEWER) for key in ("books", "books_insights")),
-      "books and books_insights stay at their defaults")
-check(access.own_permissions(accounts.get_by_name("hudba-vlastni")) == own_before,
-      "an account's own list is untouched")
-db.set_setting(access.area_key(access.READER, access.BY_KEY["books_who"]), "1")
-db.forget_settings()
-check(access.split_books_rights() is False and stored(access.READER, "books_who") == "1",
-      "and never again: books_who switched on later stays on")
-with db.connect() as conn:
-    conn.execute(f"DELETE FROM settings WHERE key IN ({', '.join('?' * len(all_keys))})", tuple(all_keys))
-db.set_setting(access.CONVERSION_BOOKS_KEY, "")
-db.forget_settings()
-check(access.split_books_rights() is True, "the conversion over a group on the defaults runs")
-db.forget_settings()
-check(all(stored(group, key) == "unstored" for group in (access.READER, access.VIEWER) for _, key in MUSIC_TO_BOOKS),
-      "a group on the defaults: nothing is written for it")
-
-print()
-print("--- the conversion copies the EFFECTIVE value (the parent counts) ---")
-# The form stores sub-boxes independently: Music off with "...who listened" still ticked is stored as music=0,
-# music_who=1. The stored music_who alone would give readers' names to Books (on by default).
-for group in (access.READER, access.VIEWER):
-    for music, who_listened, comparison, want_who, want_comparison in (
-            ("0", "1", "1", "0", "0"), ("1", "1", "1", "1", "1"), ("1", "0", "0", "0", "0")):
-        with db.connect() as conn:
-            conn.execute(f"DELETE FROM settings WHERE key IN ({', '.join('?' * len(all_keys))})", tuple(all_keys))
-            conn.execute("DELETE FROM settings WHERE key = ?", (access.area_key(group, access.BY_KEY["music"]),))
-        db.set_setting(access.area_key(group, access.BY_KEY["music"]), music)
-        db.set_setting(access.area_key(group, access.BY_KEY["music_who"]), who_listened)
-        db.set_setting(access.area_key(group, access.BY_KEY["music_comparison"]), comparison)
-        db.set_setting(access.CONVERSION_BOOKS_KEY, "")
-        db.forget_settings()
-        access.split_books_rights()
-        db.forget_settings()
-        check(access.sees(group, "books_who") is (want_who == "1") and access.sees(group, "books_comparison") is (want_comparison == "1"),
-              f"{group}: music={music} who={who_listened} comparison={comparison} -> books_who/comparison {want_who}/{want_comparison}")
-    with db.connect() as conn:
-        conn.execute(f"DELETE FROM settings WHERE key IN ({', '.join('?' * len(all_keys))})", tuple(all_keys))
-        conn.execute("DELETE FROM settings WHERE key = ?", (access.area_key(group, access.BY_KEY["music"]),))
-    db.set_setting(access.CONVERSION_BOOKS_KEY, "")
-    db.forget_settings()
-    access.split_books_rights()
-    db.forget_settings()
-    check(all(stored(group, key) == "unstored" for key in ("books_who", "books_comparison")),
-          f"{group}: on the defaults nothing is written")
+marks = [db.get_setting(key, "") for key in ("conversion_music_pages", "conversion_books_rights")]
+check(marks == ["1", "1"], f"the start leaves the marks of both splits ({marks})")
 
 print()
 print("--- Now playing: music and books with the person only with \"who listened\" and \"who read\" ---")
 # A play of music or of a book names who listens or reads - the very thing music_who and books_who guard. Now playing
-# (the card on the Overview, its partial, /api/now-playing and /api/v1/now-playing) lists it only with the sub-area;
+# (the card on the Overview, its partial and /api/v1/now-playing) lists it only with the sub-area;
 # a viewer's own play stays (they know about themselves). Titles of the plays' own, so they are nowhere else.
 from fastapi.testclient import TestClient  # noqa: E402
 
@@ -417,7 +306,7 @@ with db.connect() as conn:
     conn.execute("UPDATE accounts SET jellyfin_user_id = ? WHERE username = 'np-viewer'", (PETR,))
     conn.execute("UPDATE accounts SET may_have_key = '1' WHERE username IN ('np-reader', 'np-viewer')")
     conn.commit()
-NOW_PLAYING_PAGES = ("/video/overview", "/partials/now-playing", "/api/now-playing")
+NOW_PLAYING_PAGES = ("/video/overview", "/partials/now-playing")
 
 
 def live_marks(texts: list[str]) -> set[str]:

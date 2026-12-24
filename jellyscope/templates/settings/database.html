@@ -1,17 +1,10 @@
-{# A Settings section: SQLite or PostgreSQL and moving data between them
-
-   Included from `settings.html` through `{% include %}`, so it has the same
-   context - variables are not passed, they are simply available.
-
-   Macros are imported here, not in the parent: relying on a
-   `{% from %}` leaking in from somewhere means a dependency that is not
-   visible and works only by chance. #}
+{# A Settings section: SQLite or PostgreSQL and moving data between them #}
 
 {# ================================================================== #}
 <div class="card">
     <div class="card-head">
         <h2 id="database-title">{{ _("Database") }}</h2>
-        <p class="card-note">{{ _("currently in use") }}: {{ running_database.describe() }}</p>
+        <p class="card-note break-anywhere">{{ _("currently in use") }}: {{ running_database.describe() }}</p>
     </div>
 
     {# The saved and the running configuration differ until a restart. Without this
@@ -115,7 +108,7 @@
 
             <div class="field">
                 <label for="pg_password">{{ _("Password") }}</label>
-                <input type="password" id="pg_password" name="pg_password" autocomplete="off"
+                <input type="password" id="pg_password" name="pg_password" autocomplete="new-password"
                        placeholder="{{ '••••••••' if database.password else '' }}">
                 <p class="hint">{{ _("Leave empty to keep the current password.") }}</p>
             </div>

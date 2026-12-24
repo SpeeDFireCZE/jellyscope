@@ -30,7 +30,7 @@ PACKAGE = PROJECT / "jellyscope" / "books"
 
 # Which name lives in which file. A new file of the package adds its line here.
 SUBMODULES: dict[str, list[str]] = {
-    "sync": ["NAME", "ALREADY_RUNNING", "BooksError", "book_title_key", "folded", "has_books", "sync_state", "sync_running", "synchronize"],
+    "sync": ["NAME", "ALREADY_RUNNING", "BooksError", "book_title_key", "has_books", "sync_state", "sync_running", "synchronize"],
 }
 FILES = list(SUBMODULES)
 MAX_LINES = 600

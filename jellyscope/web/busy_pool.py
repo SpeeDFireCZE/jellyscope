@@ -1,12 +1,15 @@
-"""A full pool of connections to PostgreSQL answers 503 "busy", not 500 (6. 12. 2026).
+"""A full pool of connections to PostgreSQL answers 503 "busy", a database out of reach 503 too, not 500 (6. 12. 2026).
 
 When every connection is lent out for 10 s, `pool.connection()` raises PoolTimeout. Uncaught it was Starlette's bare
 "Internal Server Error". BusyPool sits right outside the session and the HTTP middlewares (which read the database
 too) and turns it into 503 with Retry-After: the API gets {"error": "busy"}, a page the plain busy page of outage.py -
 no side panel, nothing read from the database (another read would wait its 10 s and fail again), in the browser's
-language. It sits inside the API's log (ApiUsageLog), so the log records the 503; the security headers outside it
-skip their settings read for this answer (web/__init__.py). Once the response started it cannot be changed - then the
-error goes on as before.
+language. A database that cannot be opened at all is answered the same way: without the pool (a supported choice) an
+outage was a bare 500 on every page and style for as long as it lasted (22. 12. 2026).
+
+It sits inside the API's log (ApiUsageLog), so the log records the 503; the security headers outside it skip their
+settings read for this answer (web/__init__.py). Once the response started it cannot be changed - then the error goes
+on as before.
 """
 from __future__ import annotations
 
@@ -20,8 +23,10 @@ from .. import db, outage
 
 try:
     from psycopg_pool import PoolTimeout
+
+    NO_CONNECTION: tuple[type[Exception], ...] = (PoolTimeout, db.DatabaseUnavailable)
 except ImportError:      # the pool's library is optional; without it there is no pool to fill
-    PoolTimeout = None
+    NO_CONNECTION = (db.DatabaseUnavailable,)
 
 log = logging.getLogger("jellyscope.web")
 
@@ -47,7 +52,7 @@ class BusyPool:
         self.app = app
 
     async def __call__(self, scope, receive, send) -> None:
-        if scope["type"] != "http" or PoolTimeout is None:
+        if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
         started = False
@@ -60,10 +65,11 @@ class BusyPool:
 
         try:
             await self.app(scope, receive, forward)
-        except PoolTimeout as error:
+        except NO_CONNECTION as error:
             if started:
                 raise
-            unreachable = db.pool_is_full() is False
+            unreachable = not db.is_pool_timeout(error) or db.pool_is_full() is False
+            reason = str(error).partition("\n")[0]           # an outage explains itself in more lines
             kind = "unreachable" if unreachable else "busy"
             if time.monotonic() - _last_warning.get(kind, 0.0) < WARNING_EVERY_SECONDS:
                 _suppressed[kind] = _suppressed.get(kind, 0) + 1
@@ -72,10 +78,10 @@ class BusyPool:
                 left_out, path = _suppressed.pop(kind, 0), _printable(scope.get("path", ""))
                 if unreachable:
                     log.warning("the database cannot be reached for %s %s: %s (%s more not logged)",
-                                scope.get("method"), path, error, left_out)
+                                scope.get("method"), path, reason, left_out)
                 else:
                     log.warning("no free connection to the database for %s %s: %s (%s more not logged)",
-                                scope.get("method"), path, error, left_out)
+                                scope.get("method"), path, reason, left_out)
             await _answer(scope, receive, send, unreachable)
 
 

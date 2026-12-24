@@ -1,27 +1,24 @@
-# What does not belong in the image.
+# What belongs in the image: the application, and nothing else.
 #
-# Above all `data/` and `.env`. The database and the secret key belong in
-# a volume and in the environment, not in the image - an image gets passed
-# on, data does not.
-data/
-.venv/
-venv/
-__pycache__/
-*.py[cod]
-# pip's cache, when the app's HOME is the folder the image is built from (supervisord)
-.cache/
+# A list of what goes IN. The list of what does not was never whole: the
+# tests and the documentation went along (9 MB in every update somebody
+# pulls), and so would a data folder of another name (DATA_DIR), a copy of
+# .env or a dump of the database lying here - an image gets passed on,
+# secrets and data do not. A new file the application needs is to be added here;
+# tests/test_image_content.py says so when one is missing.
+*
+!jellyscope/
+!run.py
+!manage.py
+!requirements.txt
+!requirements-postgres.txt
+!constraints.txt
+!deploy/
+!LICENSE
 
-.git/
-.github/
-.gitignore
-.gitattributes
+# deploy/ only for the script the container starts with
+deploy/*
+!deploy/docker-entrypoint.sh
 
-.env
-*.db
-*.db-wal
-*.db-shm
-
-.vscode/
-.idea/
-Thumbs.db
-desktop.ini
+**/__pycache__/
+**/*.py[cod]

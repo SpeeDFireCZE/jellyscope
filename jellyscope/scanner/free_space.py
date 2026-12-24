@@ -1,4 +1,4 @@
-"""Free space on the disk (from Jellyfin or from the capacity) and the library's daily snapshot.
+"""Free space on the disk (from the capacity or the disk under the app) and the library's daily snapshot.
 
 Part of the package scanner (see jellyscope/scanner/__init__.py)."""
 from __future__ import annotations
@@ -17,121 +17,17 @@ log = logging.getLogger("jellyscope.scanner")
 
 
 # ---------------------------------------------------------------------------
-# How much space is left
+# How much space is left when Jellyfin does not say it (10.10 and older; a newer one breaks down the disks, disks.py)
 # ---------------------------------------------------------------------------
 #
-# Three sources, in this order - and the page then says which one it was:
+# Two sources, in this order - and the page then says which one it was:
 #
-#   1. A capacity ENTERED BY HAND. When the library lies in a cloud or on shared storage, not even Jellyfin
-#      knows the size. The admin knows it and can write it; their number beats everything else.
-#   2. JELLYFIN. It sits by those files, so we ask it.
-#   3. THE DISK UNDER THE APP. The original way. It holds only when the data lie on the same machine -
-#      otherwise we measure a completely foreign disk, and that was wrong.
+#   1. A capacity ENTERED BY HAND. When the library lies in a cloud or on shared storage, only the admin knows it.
+#   2. THE DISK UNDER THE APP. It holds only when the data lie on the same machine - otherwise we measure a completely
+#      foreign disk, and that was wrong.
 
 CAPACITY_KEY = "library_capacity_bytes"      # entered by hand, in bytes
-JF_FREE_KEY = "jellyfin_free_bytes"         # from the last sync
-JF_TOTAL_KEY = "jellyfin_total_bytes"
-SOURCE_KEY = "free_space_source"              # manual / jellyfin / disk
-
-
-def _number(value: Any) -> int | None:
-    """A number from Jellyfin's answer. None for anything that is not a number."""
-    try:
-        number = int(float(value))
-    except (TypeError, ValueError):
-        return None
-    return number if number > 0 else None
-
-
-def space_from_jellyfin(answer: Any, path: str = "") -> dict[str, int]:
-    """Free and total space from the answer of /System/Storage.
-
-    The field names differed between Jellyfin versions, so all the usual shapes are taken. When nothing fits,
-    we return emptiness - guessing a number from which "space runs out in X days" is then computed would be
-    worse than admitting we do not know it.
-
-    `path` is the library's folder. When we find it among the folders, that one holds; otherwise the one with
-    the least free space is taken, because it runs out first.
-    """
-    if not isinstance(answer, dict):
-        return {}
-
-    # Jellyfin 12 (`/System/Info/Storage`, verified on 12.1.0) sends a dict of the server's named folders
-    # (ProgramDataFolder, LogFolder, ...) and with it `Libraries`: a list of libraries, each with its list of
-    # `Folders`. The libraries' folders are the ones that matter - the movies lie on them. The server's folders
-    # are taken only as a fallback: when the library lies on another disk than the server, the number of a
-    # server folder would lie.
-    folders: list[dict[str, Any]] = []
-    for library in answer.get("Libraries") or []:
-        if isinstance(library, dict):
-            folders.extend(s for s in library.get("Folders") or []
-                           if isinstance(s, dict))
-    for key in ("Folders", "folders", "StorageFolders", "Items"):
-        value = answer.get(key)
-        if isinstance(value, list):
-            folders.extend(s for s in value if isinstance(s, dict))
-    if not folders:
-        folders = [v for v in answer.values()
-                   if isinstance(v, dict) and "Path" in v]
-    if not folders:
-        # Sometimes one folder comes directly, not a list.
-        folders = [answer]
-
-    def field(folder: dict[str, Any], *names: str) -> int | None:
-        for name in names:
-            number = _number(folder.get(name))
-            if number is not None:
-                return number
-        return None
-
-    measured = []
-    for folder in folders:
-        free = field(folder, "FreeSpace", "freeSpace", "FreeSpaceBytes")
-        total = field(folder, "TotalSpace", "totalSpace", "TotalSpaceBytes")
-        # Version twelve does not send the total space - only free and used. Their sum is the same number; -1
-        # means "cannot measure" and `_number` drops it.
-        used = field(folder, "UsedSpace", "usedSpace")
-        if total is None and free is not None and used is not None:
-            total = free + used
-        if free is None and total is None:
-            continue
-        measured.append({
-            "path": str(folder.get("Path") or folder.get("path") or ""),
-            "free": free, "total": total,
-        })
-    if not measured:
-        return {}
-
-    path = (path or "").replace("\\", "/").rstrip("/").lower()
-    if path:
-        for entry in measured:
-            other = entry["path"].replace("\\", "/").rstrip("/").lower()
-            if other and (path.startswith(other) or other.startswith(path)):
-                return {k: v for k, v in entry.items()
-                        if k != "path" and v is not None}
-
-    # No folder fits the library - we take the tightest one, because space runs out on it.
-    with_free = [p for p in measured if p["free"] is not None]
-    tightest = min(with_free, key=lambda p: p["free"]) if with_free else measured[0]
-    return {k: v for k, v in tightest.items() if k != "path" and v is not None}
-
-
-def remember_space_from_jellyfin(answer: Any) -> dict[str, int]:
-    """Store what Jellyfin said about the space. Called during a sync.
-
-    It is stored in the settings, not in the snapshot: the snapshot is written only afterwards and
-    `write_snapshot()` is synchronous - it cannot ask Jellyfin from there any more.
-    """
-    row = db.query_one(
-        "SELECT path FROM items"
-        " WHERE is_missing = 0 AND path IS NOT NULL AND path != ''"
-        " ORDER BY COALESCE(size_bytes, 0) DESC")
-    path = str((row or {}).get("path") or "")
-
-    space = space_from_jellyfin(answer, path)
-    db.set_setting(JF_FREE_KEY, str(space.get("free", "")))
-    db.set_setting(JF_TOTAL_KEY, str(space.get("total", "")))
-    return space
+SOURCE_KEY = "free_space_source"              # manual / disk
 
 
 def _free_from_capacity() -> int | None:
@@ -151,6 +47,13 @@ def _free_from_capacity() -> int | None:
     return max(0, capacity - size)
 
 
+def _note_source(source: str) -> None:
+    """Where the number is from, for Settings - written only when it changes. The Library asks on every opening, and a
+    page that writes stands and falls with whoever else writes: during a long import it was a 500 after fifteen seconds."""
+    if db.get_setting(SOURCE_KEY, "") != source:
+        db.set_setting(SOURCE_KEY, source)
+
+
 def _library_free_space() -> int | None:
     """Free space where the library lies. None when we do not know it.
 
@@ -158,36 +61,20 @@ def _library_free_space() -> int | None:
     """
     manual = _free_from_capacity()
     if manual is not None:
-        db.set_setting(SOURCE_KEY, "manual")
+        _note_source("manual")
         return manual
-
-    from_jellyfin = db.get_int_setting(JF_FREE_KEY, 0, 10 ** 18, 0)
-    if from_jellyfin > 0:
-        db.set_setting(SOURCE_KEY, "jellyfin")
-        return from_jellyfin
 
     # `tasks` only here: it pulls the scanner itself, so at the top it would make a cycle.
     from .. import tasks
 
-    row = db.query_one(
-        "SELECT path FROM items"
-        " WHERE is_missing = 0 AND path IS NOT NULL AND path != ''"
-        " ORDER BY COALESCE(size_bytes, 0) DESC")
-    if not row or not row.get("path"):
-        db.set_setting(SOURCE_KEY, "")
+    path = str(db.query_value("SELECT path FROM items WHERE is_missing = 0 AND path IS NOT NULL AND path != ''"
+                              " ORDER BY COALESCE(size_bytes, 0) DESC LIMIT 1", default=""))
+    if not path:
+        _note_source("")
         return None
-
-    try:
-        mappings = json.loads(db.get_setting("path_mappings", "") or "[]")
-        if not isinstance(mappings, list):
-            mappings = []
-    except ValueError:
-        mappings = []
-
-    path = Path(probe.apply_path_mappings(str(row["path"]), mappings))
     # The file's folder, not the file itself - `disk_usage` wants a directory.
-    free = tasks.free_space(str(path.parent))
-    db.set_setting(SOURCE_KEY, "disk" if free is not None else "")
+    free = tasks.free_space(str(Path(probe.apply_path_mappings(path, db.get_json("path_mappings", []))).parent))
+    _note_source("disk" if free is not None else "")
     return free
 
 
@@ -253,7 +140,6 @@ def write_snapshot(free_bytes: int | None = None) -> dict[str, Any] | None:
             """,
             tuple(row[name] for name in columns),
         )
-        conn.commit()
 
     log.info("library snapshot %s: %s items, %s bytes",
              day, row["item_count"], row["size_bytes"])

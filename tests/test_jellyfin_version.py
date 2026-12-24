@@ -132,7 +132,7 @@ print()
 print("--- the version is remembered ---")
 db.set_setting(jellyfin.GENERATION_KEY, "auto")
 db.forget_settings()
-asyncio.run(ask(""))
+asyncio.run(ask(None))
 db.forget_settings()
 check(db.get_setting(jellyfin.VERSION_KEY, "") == "12.0.1",
       f"after a query to /System/Info ({db.get_setting(jellyfin.VERSION_KEY, '')})")
@@ -158,7 +158,7 @@ asyncio.run(client.close())
 # so that it is seen when the two numbers contradict each other. The behaviour follows the choice.
 db.set_setting(jellyfin.VERSION_KEY, "")
 db.forget_settings()
-asyncio.run(ask(jellyfin.GENERATIONS["10"]))
+asyncio.run(ask(None))
 db.forget_settings()
 check(db.get_setting(jellyfin.VERSION_KEY, "") == "12.0.1",
       f"even with a manual choice what the server reports is written "
@@ -282,6 +282,75 @@ finally:
 
 
 print()
+print("--- a connection test changes nothing in the running connection ---")
+# The chosen generation was saved and the detected version thrown away before the test, even when it failed or was
+# refused - under the sentence "The values you entered are not saved yet" (the audit of 22 Dec 2026, A2-17).
+asked_with: list[tuple[str, dict[str, str]]] = []
+
+
+def other_server(request: httpx.Request) -> httpx.Response:
+    asked_with.append((str(request.url), dict(request.headers)))
+    return httpx.Response(200, json={"Version": "10.10.7", "ServerName": "another", "Id": "x"})
+
+
+class ClientOfAnother(original_client):
+    """The real client, only its network is made up."""
+
+    def __init__(self, url, key, timeout=None, version=None):
+        super().__init__(url, key, timeout, version=version, transport=httpx.MockTransport(other_server))
+
+
+RUNNING = {"jellyfin_url": "http://jellyfin.doma:8096", "jellyfin_api_key": "TAJNY-KLIC", jellyfin.GENERATION_KEY: "12",
+           jellyfin.VERSION_KEY: "12.0.1"}
+
+
+def running_connection() -> dict[str, str]:
+    db.forget_settings()
+    return {key: db.get_setting(key, "") for key in RUNNING}
+
+
+db.set_settings(RUNNING)
+substitute(web_settings, "JellyfinClient", ClientOfAnother)
+real_set_settings, written = db.set_settings, []
+
+
+def watched_set_settings(values):
+    real_set_settings(values)
+    written.append(db.jellyfin_connection())
+
+
+try:
+    with TestClient(app) as www:
+        www.post("/login", data={"username": "admin", "password": "longpassword"}, follow_redirects=False)
+
+        def send(url: str, generation: str, action: str, key: str = "KLIC-DRUHEHO") -> str:
+            www.post("/settings/connection", follow_redirects=False, data={
+                "jellyfin_url": url, "jellyfin_api_key": key, "jellyfin_generation": generation, "action": action})
+            return www.get("/settings?section=jellyfin").text
+
+        page = send("http://another.doma:8096", "10", "test")
+        check(running_connection() == RUNNING, f"a test of another server that works: nothing of the running one moved ({running_connection()})")
+        check("Connection works: another (Jellyfin 10.10.7)" in page and 'value="10" selected' in " ".join(page.split()),
+              "the page tells the result and keeps the choice not saved yet")
+        check("x-emby-token" in asked_with[-1][1], "the server was asked the way the choice says")
+        send("not an address", "auto", "test")
+        send("http://127.0.0.1:1", "auto", "test", key="")
+        check(running_connection() == RUNNING, "nor does one that is refused or fails")
+
+        # Saving writes the address and the key at once: between two writes the collector or a poster read the new
+        # address with the key of the old server.
+        db.set_settings = watched_set_settings
+        send("http://another.doma:8096", "auto", "save")
+        db.set_settings = real_set_settings
+        mixed = [pair for pair in written if pair not in ((RUNNING["jellyfin_url"], "TAJNY-KLIC"), ("http://another.doma:8096", "KLIC-DRUHEHO"))]
+        check(("http://another.doma:8096", "KLIC-DRUHEHO") in written and not mixed, f"saved together, never one without the other ({mixed})")
+        check(running_connection()[jellyfin.VERSION_KEY] == "10.10.7", "and another server's version is detected anew")
+finally:
+    db.set_settings = real_set_settings
+    substitute(web_settings, "JellyfinClient", original_client)
+
+
+print()
 print("--- when the server does not run, saving is not spoiled by it ---")
 # Saving the settings must not depend on whether Jellyfin is up
 # right now. The version simply stays empty and is filled in next time.
@@ -321,8 +390,8 @@ check(web_settings._generation_mismatch() is False, "with detecting nothing is c
 print()
 print("--- the fallback path only with old servers ---")
 source = (PROJECT / "jellyscope" / "jellyfin.py").read_text(encoding="utf-8")
-check(source.count("not old_server(self.version)") == 2,
-      "both places ask for the version (iter_items and recent_items)")
+check(source.count("not old_server(self.version)") == 1,
+      "the one place that pages asks for the version (_pages, for iter_items and recent_items)")
 check('f"/Users/{user_id}/Items" if user_id else "/Items"' in source,
       "and without a user we still ask for /Items")
 

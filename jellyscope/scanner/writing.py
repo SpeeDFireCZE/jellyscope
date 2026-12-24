@@ -4,11 +4,12 @@ Part of the package scanner (see jellyscope/scanner/__init__.py)."""
 from __future__ import annotations
 
 import logging
+from collections.abc import Collection
 from typing import Any
 
-from .. import db, images
+from .. import db, images, same_title
+from ..stats.kinds import REMOVED_AFTER_RUNS
 from .item_types import WRITTEN_TYPES
-from .merging import _merge_by_tmdb
 
 log = logging.getLogger("jellyscope.scanner")
 
@@ -23,6 +24,7 @@ def write_versions(versions: list[tuple[str, list[dict[str, Any]]]]) -> int:
         return 0
     now = db.utcnow()
     written = 0
+    sizes: list[tuple[str, str, int]] = []
     with db.connect() as conn:
         for item_id, entries in versions:
             if not item_id or not entries:
@@ -49,34 +51,31 @@ def write_versions(versions: list[tuple[str, list[dict[str, Any]]]]) -> int:
                      v.get("audio_languages"), v.get("subtitle_languages"),
                      now))
                 written += 1
-        conn.commit()
+                if v.get("path") and v.get("size_bytes"):
+                    sizes.append((item_id, v["path"], v["size_bytes"]))
+        # A file transcoded over itself keeps its path, so Jellyfin keeps the item and only its size tells. What ffprobe
+        # measured described the file before: the analysis takes it again - it passed it by for good, it goes only
+        # through titles without data (the audit of 22 Dec 2026).
+        conn.executemany("UPDATE items SET tech_source = NULL WHERE id = ? AND path = ? AND size_bytes <> ? AND tech_source = 'ffprobe'", sizes)
     return written
 
 
 def _write_batch(
     items: list[tuple[Any, ...]],
     streams: list[tuple[str, list[dict[str, Any]]]],
-    tmdb_pairs: list[tuple[tuple[str, int, int], str]],
+    versions: list[tuple[str, list[dict[str, Any]]]],
     keep_existing_tech: bool,
-    seen_since: str | None = None,
-    protected: set[str] | None = None,
 ) -> None:
-    """Write one batch. Runs in a thread, not on the event loop."""
-    # Merging must come BEFORE writing the items. If the new record were inserted first, it would have an empty
-    # history and the old item would only wait to be marked "missing" - exactly what we want to avoid.
-    #
-    # The items of this batch are obviously live - Jellyfin sent them a moment ago -, so they go into the
-    # merging as protected.
-    live = set(protected or set())
-    live.update(str(row[0]) for row in items if row[0])
-    _merge_by_tmdb(tmdb_pairs, protected=live, seen_since=seen_since)
-
+    """Write one batch of a library's items. Runs in a thread, not on the event loop."""
     if items:
         _write_items(items, keep_existing_tech=keep_existing_tech)
     # Streams only after the items - they refer to them by a foreign key, so the item must exist in the database
-    # already.
-    for item_id, item_streams in streams:
-        save_streams(item_id, item_streams)
+    # already. The whole batch in one transaction: with one for every title the nightly sync of 40 000 titles waited
+    # 200 000 times for the disk (the audit of 22 Dec 2026).
+    with db.connect() as conn:
+        for item_id, item_streams in streams:
+            _write_streams(conn, item_id, item_streams)
+    write_versions(versions)
 
 
 def _write_items(rows: list[tuple[Any, ...]], keep_existing_tech: bool) -> None:
@@ -134,8 +133,8 @@ def _write_items(rows: list[tuple[Any, ...]], keep_existing_tech: bool) -> None:
             audio_channels, width, height, bitrate, size_bytes, video_range,
             video_range_reported,
             audio_languages, subtitle_languages, default_audio_language,
-            tech_source, tech_updated_at, series_image_tag, image_tag, synced_at
-        ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            tech_source, tech_updated_at, series_image_tag, image_tag, synced_at, first_seen_at
+        ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
         ON CONFLICT(id) DO UPDATE SET
             name = excluded.name,
             type = excluded.type,
@@ -166,7 +165,8 @@ def _write_items(rows: list[tuple[Any, ...]], keep_existing_tech: bool) -> None:
     changed = _items_with_new_image(rows)
 
     with db.connect() as conn:
-        conn.executemany(sql, rows)
+        # first_seen_at = this sync's stamp (the row's last value), and only for a row that is new.
+        conn.executemany(sql, [(*row, row[-1]) for row in rows])
 
     # Only after the write: if the write failed, we would delete images for nothing.
     if changed:
@@ -198,20 +198,13 @@ def _items_with_new_image(rows: list[tuple[Any, ...]]) -> list[str]:
         return []
 
     changed: list[str] = []
-    ids = list(by_id)
-    with db.connect() as conn:
-        for start in range(0, len(ids), 300):
-            batch = ids[start:start + 300]
-            marks = ",".join("?" for _ in batch)
-            for row in conn.execute(
-                    f"SELECT id, image_tag FROM items WHERE id IN ({marks})",
-                    tuple(batch)).fetchall():
-                old_tag = row["image_tag"]
-                new_tag = by_id.get(str(row["id"]))
-                if old_tag and new_tag and old_tag != new_tag:
-                    changed.append(str(row["id"]))
+    for row in db.query_all_in("SELECT id, image_tag FROM items WHERE id IN ({})", list(by_id)):
+        old_tag, new_tag = row["image_tag"], by_id[str(row["id"])]
+        if old_tag and new_tag and old_tag != new_tag:
+            changed.append(str(row["id"]))
 
-        # Series: it is enough to ask one episode of each - all have the same tag of the series' poster.
+    # Series: it is enough to ask one episode of each - all have the same tag of the series' poster.
+    with db.connect() as conn:
         for series_id, new_tag in series.items():
             if not new_tag:
                 continue
@@ -244,55 +237,55 @@ def _forget_images(ids: list[str]) -> int:
 
 
 def save_streams(item_id: str, streams: list[dict[str, Any]]) -> None:
-    """Rewrite one item's streams.
+    """Rewrite one item's streams (a batch of them: _write_batch)."""
+    if streams:
+        with db.connect() as conn:
+            _write_streams(conn, item_id, streams)
 
-    Delete first, then insert. If we only inserted, streams that are no longer in the file would stay hanging
-    after it was transcoded.
-    """
-    if not streams:
-        return
 
-    with db.connect() as conn:
-        conn.execute("DELETE FROM item_streams WHERE item_id = ?", (item_id,))
-        # A freshly measured file beats the guess from the name: if the guess stayed, it would be added to the
-        # summary even after the language is known.
-        conn.execute("UPDATE items SET audio_from_name = NULL, "
-                     "subtitle_from_name = NULL WHERE id = ?", (item_id,))
-        # ON CONFLICT ... DO UPDATE instead of SQLite's INSERT OR REPLACE - SQLite and PostgreSQL both understand
-        # it. And it shows what exactly happens on a conflict, which was never clear with "REPLACE".
-        conn.executemany(
-            """
-            INSERT INTO item_streams (
-                item_id, stream_index, type, codec, language, language_source,
-                title, channels, channel_layout, width, height, bitrate,
-                is_default, is_forced, is_external
-            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-            ON CONFLICT (item_id, stream_index) DO UPDATE SET
-                type = excluded.type,
-                codec = excluded.codec,
-                language = excluded.language,
-                language_source = excluded.language_source,
-                title = excluded.title,
-                channels = excluded.channels,
-                channel_layout = excluded.channel_layout,
-                width = excluded.width,
-                height = excluded.height,
-                bitrate = excluded.bitrate,
-                is_default = excluded.is_default,
-                is_forced = excluded.is_forced,
-                is_external = excluded.is_external
-            """,
-            [
-                (
-                    item_id, s.get("stream_index"), s.get("type"), s.get("codec"),
-                    s.get("language"), s.get("language_source"), s.get("title"),
-                    s.get("channels"), s.get("channel_layout"), s.get("width"),
-                    s.get("height"), s.get("bitrate"), s.get("is_default", 0),
-                    s.get("is_forced", 0), s.get("is_external", 0),
-                )
-                for s in streams
-            ],
-        )
+def _write_streams(conn: Any, item_id: str, streams: list[dict[str, Any]]) -> None:
+    """Delete first, then insert. If we only inserted, streams that are no longer in the file would stay hanging
+    after it was transcoded."""
+    conn.execute("DELETE FROM item_streams WHERE item_id = ?", (item_id,))
+    # A freshly measured file beats the guess from the name: if the guess stayed, it would be added to the
+    # summary even after the language is known.
+    conn.execute("UPDATE items SET audio_from_name = NULL, "
+                 "subtitle_from_name = NULL WHERE id = ?", (item_id,))
+    # ON CONFLICT ... DO UPDATE instead of SQLite's INSERT OR REPLACE - SQLite and PostgreSQL both understand
+    # it. And it shows what exactly happens on a conflict, which was never clear with "REPLACE".
+    conn.executemany(
+        """
+        INSERT INTO item_streams (
+            item_id, stream_index, type, codec, language, language_source,
+            title, channels, channel_layout, width, height, bitrate,
+            is_default, is_forced, is_external
+        ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+        ON CONFLICT (item_id, stream_index) DO UPDATE SET
+            type = excluded.type,
+            codec = excluded.codec,
+            language = excluded.language,
+            language_source = excluded.language_source,
+            title = excluded.title,
+            channels = excluded.channels,
+            channel_layout = excluded.channel_layout,
+            width = excluded.width,
+            height = excluded.height,
+            bitrate = excluded.bitrate,
+            is_default = excluded.is_default,
+            is_forced = excluded.is_forced,
+            is_external = excluded.is_external
+        """,
+        [
+            (
+                item_id, s.get("stream_index"), s.get("type"), s.get("codec"),
+                s.get("language"), s.get("language_source"), s.get("title"),
+                s.get("channels"), s.get("channel_layout"), s.get("width"),
+                s.get("height"), s.get("bitrate"), s.get("is_default", 0),
+                s.get("is_forced", 0), s.get("is_external", 0),
+            )
+            for s in streams
+        ],
+    )
 
 
 def _unconfirmed_libraries(listed: list[dict[str, Any]]) -> list[str]:
@@ -305,12 +298,31 @@ def _unconfirmed_libraries(listed: list[dict[str, Any]]) -> list[str]:
     read = {library["id"] for library in listed}
     return sorted(row["library_id"] for row in db.query_all(
         "SELECT DISTINCT i.library_id FROM items i JOIN libraries l ON l.id = i.library_id"
-        " WHERE i.is_missing = 0 AND l.missing_runs < 2") if row["library_id"] not in read)
+        f" WHERE i.is_missing = 0 AND l.missing_runs < {REMOVED_AFTER_RUNS}") if row["library_id"] not in read)
 
 
 def _library_names(ids: list[str]) -> list[str]:
     names = {row["id"]: row["name"] for row in db.query_all_in("SELECT id, name FROM libraries WHERE id IN ({})", ids)}
     return [names.get(library_id) or library_id for library_id in ids]
+
+
+def archive(ids: list[str]) -> int:
+    """Mark items as gone. Deletes nothing - the history refers to them."""
+    if not ids:
+        return 0
+    with db.connect() as conn:
+        for start in range(0, len(ids), 200):
+            batch = ids[start:start + 200]
+            marks = ",".join("?" for _ in batch)
+            # With `main_id` too (copies of a movie, scanner/copies.py): a gone item is no copy, and nobody may
+            # point at a gone main one.
+            conn.execute(
+                f"UPDATE items SET is_missing = 1, main_id = NULL WHERE id IN ({marks})",
+                tuple(batch))
+            conn.execute(
+                f"UPDATE items SET main_id = NULL WHERE main_id IN ({marks})",
+                tuple(batch))
+    return len(ids)
 
 
 def _mark_missing(started_at: str, spared: list[str] | tuple[str, ...] = ()) -> None:
@@ -330,138 +342,107 @@ def _mark_missing(started_at: str, spared: list[str] | tuple[str, ...] = ()) -> 
         )
 
 
-def _archive_pairs() -> list[tuple[str, str]]:
-    """Pairs (an archived item, a live item) the tidy joins. Changes nothing.
+# How long each title was watched, all plays together.
+_WATCHED = "(SELECT item_id, SUM(watched_seconds) AS watched FROM playback GROUP BY item_id)"
 
-    What is paired and why is described at `merge_archive_into_live()`. Here is only the search, so that the
-    card of tidying the data (`archive_overview()`) uses it too and shows in advance exactly what will be
-    merged.
+
+def _archive_pairs(certain_only: bool = False, replaced: Collection[str] = ()) -> list[tuple[str, str]]:
+    """Pairs (an archived title, the live one it belongs to). Changes nothing - so the card of tidying the data
+    (`archive_overview()`) shows in advance exactly what will be merged.
+
+    A film is told by its file and its TMDB id only, an episode by its series and its numbers too (`same_title`). Older records have no
+    TMDB id, and when somebody deletes and re-adds a series' whole folder, its episodes get another series id and only the
+    name is left. Not by the name while the series is still in Jellyfin under its id: then the missing episode really is
+    missing, and a match of names would send the history to another series of that name. `certain_only` (right after
+    a sync): never by the name - but for the films in `replaced`: Jellyfin forgot them as another file of that name and
+    year came (refresh.straighten_after_new).
+
+    The same library goes first, there the most watched copy. Another library only when the title was moved to it: one
+    that both libraries had is two titles, and what a removed library left is merged when somebody decides so.
     """
-    # Two queries and pairing in Python, not one nested query: in SQL it would be a subquery with its own GROUP
-    # BY inside, and that reads worse than it saves.
-    #
-    # We keep the live episodes under two keys at once:
-    #   by the series' id   - the normal case, the file of one episode was replaced,
-    #   by the series' name - when Jellyfin created the whole series again (a deleted and re-added directory),
-    #                         so the episodes have another series_id and would not be found by it.
-    live: dict[tuple[str, int, int], tuple[str, float, Any]] = {}
-    by_name: dict[tuple[str, int, int], tuple[str, float, Any]] = {}
-    for row in db.query_all(
-        """
-        SELECT i.id, i.series_id, i.series_name, i.tmdb_id,
-               i.parent_index_number, i.index_number,
-               COALESCE(SUM(p.watched_seconds), 0) AS watched
-          FROM items i
-     LEFT JOIN playback p ON p.item_id = i.id
-         WHERE i.is_missing = 0
-           AND i.series_id IS NOT NULL
-           AND i.parent_index_number IS NOT NULL
-           AND i.index_number IS NOT NULL
-      GROUP BY i.id, i.series_id, i.series_name, i.tmdb_id,
-               i.parent_index_number, i.index_number
-        """
-    ):
-        season, episode = int(row["parent_index_number"]), int(row["index_number"])
-        watched = float(row["watched"] or 0)
-        # When there are several live copies (4K and 1080p side by side), the more watched one is taken - we do
-        # not want to lose that one.
-        for target, key in (
-            (live, (str(row["series_id"]), season, episode)),
-            (by_name, (str(row["series_name"] or "").strip().lower(), season, episode)),
-        ):
-            if not key[0]:
-                continue
-            if key not in target or watched > target[key][1]:
-                target[key] = (str(row["id"]), watched, row["tmdb_id"])
-
-    # Series that still live under their id. Their archived episodes MUST NOT be paired by name: when the series
-    # is in Jellyfin and one of its episodes is missing, then that episode really is missing - and a match of
-    # names would send the history to somebody else (two series may have the same name).
-    live_series = {
-        str(row["series_id"]) for row in db.query_all(
-            "SELECT DISTINCT series_id FROM items "
-            " WHERE is_missing = 0 AND series_id IS NOT NULL")
-    }
-
+    columns = ", ".join(f"i.{column}" for column in (*same_title.COLUMNS, "first_seen_at"))
+    gone = db.query_all(f"SELECT {columns}, i.synced_at, COALESCE(l.missing_runs, 0) AS missing_runs"
+                        " FROM items i LEFT JOIN libraries l ON l.id = i.library_id WHERE i.is_missing = 1")
+    if not gone:
+        return []
+    rows = db.query_all(
+        f"SELECT {columns} FROM items i LEFT JOIN {_WATCHED} p ON p.item_id = i.id"
+        " WHERE i.is_missing = 0 ORDER BY COALESCE(p.watched, 0) DESC, i.id")
+    live, live_series = same_title.titles(rows, year_known=False), {row["series_id"] for row in rows if row["series_id"]}
     pairs: list[tuple[str, str]] = []
-    for row in db.query_all(
-        """
-        SELECT id, series_id, series_name, tmdb_id,
-               parent_index_number, index_number
-          FROM items
-         WHERE is_missing = 1
-           AND parent_index_number IS NOT NULL
-           AND index_number IS NOT NULL
-        """
-    ):
-        season, episode = int(row["parent_index_number"]), int(row["index_number"])
-        series_id = str(row["series_id"] or "")
-        # By the series' id first; only when the series does not exist under that id at all, we try the name. The
-        # order matters: the id is a certainty, the name only a match.
-        found = live.get((series_id, season, episode))
-        if not found and series_id not in live_series:
-            candidate = by_name.get(
-                (str(row["series_name"] or "").strip().lower(), season, episode))
-            # When both sides know tmdb_id and it differs, it is provably another series - that tells "Kancelar
-            # (US)" from "Kancelar (UK)". When one of them lacks it, the name and the episode number decide; we
-            # know nothing better about those records.
-            old_tmdb, new_tmdb = row["tmdb_id"], (candidate or (None,) * 3)[2]
-            if candidate and not (old_tmdb and new_tmdb
-                                  and str(old_tmdb) != str(new_tmdb)):
-                found = candidate
-        if found and found[0] != str(row["id"]):
-            pairs.append((str(row["id"]), found[0]))
+    elsewhere: list[tuple[dict[str, Any], list[dict[str, Any]]]] = []
+    for old in gone:
+        by: tuple[str, ...] = same_title.EVERY_MARK
+        if old["type"] != "Episode":
+            by = (same_title.BY_FILE, same_title.BY_TMDB, *((same_title.BY_NAME,) if old["id"] in replaced else ()))
+        elif certain_only or old["series_id"] in live_series:
+            by = (same_title.BY_FILE, same_title.BY_SERIES, same_title.BY_TMDB)
+        found = same_title.same(old, live, by, year_known=old["id"] not in replaced)
+        here = [new for new in found if old["library_id"] in (None, new["library_id"])]
+        if here:
+            pairs.append((str(old["id"]), str(here[0]["id"])))
+            # It replaced a file of its own library, so the title is there since the old one came (same_title.take_over).
+            here[0]["first_seen_at"] = same_title.since(old["first_seen_at"], here[0]["first_seen_at"])
+        elif found:
+            elsewhere.append((old, found))
+    for old, found in elsewhere:
+        # Since when each library has the title: its first copy tells, not the one that came beside it yesterday.
+        since: dict[Any, str | None] = {}
+        for new in found:
+            since[new["library_id"]] = same_title.since(since.get(new["library_id"], new["first_seen_at"]), new["first_seen_at"])
+        there = [new for new in found if same_title.moved(since[new["library_id"]], old["synced_at"], old["missing_runs"] >= REMOVED_AFTER_RUNS)]
+        if there:
+            pairs.append((str(old["id"]), str(there[0]["id"])))
     return pairs
 
 
-def merge_archive_into_live() -> int:
-    """Join an archived episode that exists in the library again to the live one.
+def merge_archive_into_live(certain_only: bool = False, replaced: Collection[str] = ()) -> int:
+    """Join an archived title that is in Jellyfin again to the live one. Returns how many were merged.
 
-    What happened: the episode's file was replaced in Jellyfin (another quality, a new rip, a move between
-    folders). Jellyfin did not record a change but **a new item with a new ItemId** - and the old one fell into
-    the archive at the next sync. The series' detail then said "3 more episodes are in the archive", although
-    those episodes are in the library as usual.
+    What happened: the file was replaced (another quality, a new rip) or moved. Jellyfin did not record a change but
+    **a new item with a new ItemId** - and the old one fell into the archive at the next sync. The series' detail then
+    said "3 more episodes are in the archive", although those episodes are in the library as usual.
 
-    Why the merging during a sync (`_merge_by_tmdb`) did not catch it: it compares the stored `tmdb_id`, and
-    older records (typically from a history import or from before that column) have none. Without it there is
-    nothing to find the pair by.
-
-    Here the identity is taken from elsewhere - **the series plus the season and episode number**. The series
-    is recognised by its id, and when that does not fit, by its name: when somebody deletes and re-adds a
-    series' whole directory in Jellyfin, the episodes get new series_ids and the old item would never be found
-    by them. Only an archived item is merged into a live one, never the other way round: the archived one
-    provably is not in Jellyfin, so we lose nothing. When there are several live copies (4K and 1080p side by
-    side), the history goes to the more watched one.
-
-    The play history is rewritten to the new item - that is exactly why it is done: so that "how many times I
-    saw it" does not end on a record nobody will see any more.
-
-    Returns the count of merges.
+    Only an archived title is merged into a live one, never the other way round: the archived one provably is not in
+    Jellyfin, so we lose nothing. While both are there, they are two copies (4K beside 1080p) and stay two. The play
+    history is rewritten to the live one - so that "how many times I saw it" does not end on a record nobody will see
+    any more.
     """
-    pairs = _archive_pairs()
-    if not pairs:
-        return 0
-
-    with db.connect() as conn:
-        for old, new in pairs:
-            # The order is given by the foreign key: the streams refer to the item, so they must go before the item
-            # is deleted.
-            conn.execute("DELETE FROM item_streams WHERE item_id = ?", (old,))
-            conn.execute("DELETE FROM item_versions WHERE item_id = ?", (old,))
-            conn.execute("UPDATE playback SET item_id = ? WHERE item_id = ?",
-                         (new, old))
-            conn.execute("DELETE FROM items WHERE id = ?", (old,))
-            log.info("merged from the archive: %s -> %s", old, new)
-
-    log.info("archive: merged %s episodes that exist in the library again",
-             len(pairs))
+    pairs = dict(_archive_pairs(certain_only, replaced))
+    if pairs:
+        same_title.take_over(pairs)
+        log.info("archive: merged %s titles that exist in the library again", len(pairs))
     return len(pairs)
+
+
+def not_seen(started_at: str, libraries: list[str]) -> list[str]:
+    """Titles of the `libraries` read in this run it did not see - so they may be gone, see settle_the_gone(). And those
+    without a library: an import created them from what Jellyfin knows (importers/creation.py), in a library that is not
+    read."""
+    return [str(row["id"]) for row in db.query_all_in(
+        "SELECT id FROM items WHERE is_missing = 0 AND synced_at < ? AND (library_id IS NULL OR library_id IN ({}))", libraries, (started_at,))]
+
+
+def settle_the_gone(started_at: str, spared: list[str], still_there: set[str]) -> None:
+    """After a full sync went through everything: what it did not see is gone, and a gone title that was moved to
+    another library is merged into the one there. Items of a kind that does not belong here (collections from Jellyfin 12
+    before the fix) go right away - not only after a restart, when clean_up_phantoms() runs at start-up.
+
+    `still_there` = the titles it did not see, but Jellyfin knows them when asked by their ids: a file deleted while the
+    library was read moves every later page by one, so one title is on none of them, and a page can come back empty."""
+    if still_there:
+        log.warning("%s titles were in no page Jellyfin sent, but it knows them - they stay", len(still_there))
+        with db.connect() as conn:
+            conn.executemany("UPDATE items SET synced_at = ? WHERE id = ?", [(started_at, item_id) for item_id in still_there])
+    _mark_missing(started_at, spared)
+    clean_up_phantoms()
+    merge_archive_into_live(certain_only=True)
 
 
 def archive_overview() -> dict[str, Any]:
     """What the tidy does with the archive - for the card of tidying the data. Changes nothing.
 
-    `to_return`: how many episodes the next tidy returns to the live ones (the same pairing as
+    `to_return`: how many titles the next tidy returns to the live ones (the same pairing as
     `merge_archive_into_live()`). `left`: the rest of the archive - titles that are not in the library, or came
     back so that the automation does not recognise them (another name, another numbering). Those are assigned
     by hand in the library's archive, hence `libraries`: how many are where (id, name, count).
@@ -506,23 +487,10 @@ def clean_up_phantoms() -> int:
     # from an old import). The exception is `Video`: a freshly added file is exactly that for a while and is to
     # stay until Jellyfin files it. Since 1.6.8 the clean-up runs after every full sync too, so it must not
     # delete what the sync just stored.
+    # Their streams and versions go with them (ON DELETE CASCADE).
     marks = ",".join("?" for _ in WRITTEN_TYPES)
     with db.connect() as conn:
-        phantoms = [str(r["id"]) for r in conn.execute(
-            f"SELECT id FROM items WHERE type NOT IN ({marks})",
-            tuple(WRITTEN_TYPES)).fetchall()]
-        if not phantoms:
-            return 0
-        for start in range(0, len(phantoms), 200):
-            batch = phantoms[start:start + 200]
-            placeholders = ",".join("?" for _ in batch)
-            conn.execute(
-                f"DELETE FROM item_streams WHERE item_id IN ({placeholders})", tuple(batch))
-            conn.execute(
-                f"DELETE FROM item_versions WHERE item_id IN ({placeholders})",
-                tuple(batch))
-            conn.execute(f"DELETE FROM items WHERE id IN ({placeholders})", tuple(batch))
-
-    log.info("removed %s items that do not belong in the library (collections, series, seasons)",
-             len(phantoms))
-    return len(phantoms)
+        removed = conn.execute(f"DELETE FROM items WHERE type NOT IN ({marks})", tuple(WRITTEN_TYPES)).rowcount or 0
+    if removed:
+        log.info("removed %s items that do not belong in the library (collections, series, seasons)", removed)
+    return removed

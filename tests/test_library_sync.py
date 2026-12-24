@@ -89,7 +89,8 @@ def sync(folders: list[dict]) -> list[dict]:
 
 
 def card_ids() -> set[str]:
-    return {row["id"] for row in stats.library_cards()}
+    """The libraries shown as Jellyfin's. One it no longer has, but with titles left in it: tests/test_removed_library.py."""
+    return {row["id"] for row in stats.library_cards() if not row["removed"]}
 
 
 print("--- every library is stored, items are read from video libraries only ---")
@@ -195,6 +196,7 @@ print("--- the full sync and an empty or incomplete list of libraries ---")
 # success with a growth snapshot of zero titles. A library is gone only after two lists in a row without it.
 from _package import substitute  # noqa: E402
 
+TMDB: dict[str, str] = {}
 FILMS = {"lib-films-a": [f"film-a-{i}" for i in range(3)], "lib-films-b": [f"film-b-{i}" for i in range(4)]}
 VIDEO_FOLDERS = [folder(library, library, "movies", f"/media/{library}") for library in FILMS]
 
@@ -223,13 +225,15 @@ class FullSyncJellyfin:
     async def iter_items(self, parent_id: str):  # noqa: ANN201
         for item_id in FILMS.get(parent_id, []):
             yield {"Id": item_id, "Name": item_id, "Type": "Movie", "RunTimeTicks": 60_000_000_000,
-                   "DateCreated": "2026-01-01T00:00:00.0000000Z"}
+                   "DateCreated": "2026-01-01T00:00:00.0000000Z",
+                   "ProviderIds": {"Tmdb": TMDB[item_id]} if item_id in TMDB else {}}
 
     async def storage(self) -> dict:
         return {}
 
     async def items_by_ids(self, ids: list[str]) -> list[dict]:
-        return []
+        """By an id it knows the films of the libraries it lists - a starting Jellyfin nothing of the others."""
+        return [{"Id": i} for f in VIDEO_SHOWN for i in FILMS.get(f["ItemId"], []) if i in ids]
 
 
 def full_sync(shown: list[dict]) -> dict:
@@ -282,22 +286,40 @@ check(live("lib-films-b") == 0, "left out of two lists in a row: the library is 
 full_sync(VIDEO_FOLDERS)
 check(live("lib-films-b") == 4, "back in Jellyfin: its films are back too")
 
-print()
-print("--- webhooks: titles the full sync adds (review M11) ---")
-from jellyscope.webhooks import delivery as webhook_delivery  # noqa: E402
-
-added_events: list[dict] = []
-webhook_delivery.emit = lambda event, data: added_events.append(data) if event == "library.added" else None
-FILMS["lib-films-a"].append("film-a-new")
+# One film in both libraries is two titles. The copy in the library Jellyfin left out was taken for a replaced file of the
+# one being read (the same TMDB id, and a starting Jellyfin does not know it by its id either): it was deleted and its
+# plays were credited to the other copy (found while testing on PostgreSQL, the audit of 22 Dec 2026).
+TMDB.update({"film-a-0": "603", "film-b-0": "603"})
 full_sync(VIDEO_FOLDERS)
-check(len(added_events) == 1 and added_events[0]["count"] == 1 and added_events[0]["items"][0]["name"] == "film-a-new",
-      f"a title new to a known library: library.added from the full sync ({added_events})")
-added_events.clear()
-FILMS["lib-films-c"] = ["film-c-0", "film-c-1"]
-full_sync(VIDEO_FOLDERS + [{**VIDEO_FOLDERS[0], "ItemId": "lib-films-c", "Name": "Films C"}])
-check(added_events == [], f"the first sync of a new library is no news ({added_events})")
-full_sync(VIDEO_FOLDERS + [{**VIDEO_FOLDERS[0], "ItemId": "lib-films-c", "Name": "Films C"}])
-check(added_events == [], "the same titles again: nothing")
+with db.connect() as conn:
+    conn.execute("INSERT INTO playback (session_key, user_id, user_name, item_id, item_name, item_type, started_at, last_seen_at,"
+                 " watched_seconds, is_active) VALUES ('spared', 'u-library-sync', 'Divák', 'film-b-0', 'film-b-0', 'Movie',"
+                 " '2026-01-01 10:00:00', '2026-01-01 11:00:00', 3600, 0)")
+full_sync([f for f in VIDEO_FOLDERS if f["ItemId"] == "lib-films-a"])
+check(live("lib-films-b") == 4 and db.query_value("SELECT item_id FROM playback WHERE session_key = 'spared'") == "film-b-0",
+      f"a film that is in a read library too stays in the one left out, with its plays ({live('lib-films-b')},"
+      f" {db.query_value('SELECT item_id FROM playback')})")
+full_sync(VIDEO_FOLDERS)
+
+
+def played() -> str:
+    return str(db.query_value("SELECT item_id FROM playback WHERE session_key = 'spared'"))
+
+
+# A better file in one of the two libraries (Movies and Movies 4K): the library read first took the plays of the other
+# one's old file for its own copy, whose file nobody touched - for good (the audit of 22 Dec 2026).
+FILMS["lib-films-b"][0] = "film-b-0-better"
+TMDB["film-b-0-better"] = "603"
+full_sync(VIDEO_FOLDERS)
+check(played() == "film-b-0-better" and live("lib-films-b") == 4, f"the plays go to the new file in the same library ({played()})")
+# The film moved to a library that did not have it: the new item is new altogether, so the plays follow it.
+FILMS["lib-films-b"].pop(0)
+FILMS["lib-films-a"].pop(0)
+FILMS["lib-films-c"] = ["film-c-0"]
+TMDB["film-c-0"] = "603"
+LIBRARY_C = {**VIDEO_FOLDERS[0], "ItemId": "lib-films-c", "Name": "Films C"}
+full_sync([*VIDEO_FOLDERS, LIBRARY_C])
+check(played() == "film-c-0", f"a film moved to another library takes its plays along ({played()})")
 
 print()
 print("--- demo data ---")

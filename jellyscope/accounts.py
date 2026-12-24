@@ -50,7 +50,7 @@ from typing import Any
 from . import db, web_sessions
 from .config import load_config
 from .i18n import TranslatableError
-from .jellyfin import id_without_dashes
+from .jellyfin import id_forms, id_without_dashes as bare_id
 
 log = logging.getLogger(__name__)
 
@@ -115,6 +115,8 @@ FORGET_AFTER_HOURS = 24
 
 # The attempts of an address: (when, a mark of the door and name aimed at). None = no name - a code (Quick Connect).
 _attempts: dict[str, list[tuple[float, str | None]]] = {}
+# The sign-ins count in threads: whoever looks for a block and then counts holds it over both (web/login.py).
+attempts_lock = threading.RLock()
 
 
 def _target(name: str | None) -> str | None:
@@ -187,8 +189,8 @@ def _used_up(attempts: list[tuple[float, str | None]]) -> bool:
 def begin_attempt(ip: str, name: str | None = None) -> dict[str, Any] | None:
     """Counts an attempt aimed at `name` (None = a code) before its password is checked.
 
-    Called with nothing awaited since the check of the block (block_remaining): counted only
-    after the answer, requests sent at once all passed the check while the first ones waited
+    Called under `attempts_lock` together with the check of the block (block_remaining): counted
+    only after the answer, requests sent at once all passed the check while the first ones waited
     for Jellyfin or the hash, and every one of them got its guess. The attempt counts as
     failed until a success forgets it (forget_failures); attempt_failed() after a wrong
     password makes the block at the last allowed one, as before.
@@ -198,25 +200,39 @@ def begin_attempt(ip: str, name: str | None = None) -> dict[str, Any] | None:
     (checked or still waiting for their answer) - the password is then not checked at all.
     """
     ip = _brake_key(ip)
-    attempts = _recent_attempts(ip)
-    _attempts.pop(ip, None)
-    if _used_up(attempts):
-        return _block(ip)
-    attempts.append((time.monotonic(), _target(name)))
-    _attempts[ip] = attempts       # at the end again: the most recent address
+    with attempts_lock:
+        attempts = _recent_attempts(ip)
+        _attempts.pop(ip, None)
+        if _used_up(attempts):
+            return _block(ip)
+        attempts.append((time.monotonic(), _target(name)))
+        _attempts[ip] = attempts       # at the end again: the most recent address
 
-    while len(_attempts) > MAX_COUNTED_ADDRESSES:
-        del _attempts[next(iter(_attempts))]
+        while len(_attempts) > MAX_COUNTED_ADDRESSES:
+            del _attempts[next(iter(_attempts))]
     return None
 
 
 def attempt_failed(ip: str) -> dict[str, Any] | None:
     """The attempt begun by begin_attempt failed. Returns the block when the address has just used up its attempts."""
     ip = _brake_key(ip)
-    if not _used_up(_recent_attempts(ip)):
-        return None
-    _attempts.pop(ip, None)
-    return _block(ip)
+    with attempts_lock:
+        if not _used_up(_recent_attempts(ip)):
+            return None
+        _attempts.pop(ip, None)
+        return _block(ip)
+
+
+def give_back_attempt(ip: str, name: str | None = None) -> None:
+    """The last attempt at that name (None = a code) was none: Jellyfin did not answer, nobody checked the password."""
+    ip, target = _brake_key(ip), _target(name)
+    with attempts_lock:
+        attempts = _attempts.get(ip, [])
+        last = next((attempt for attempt in reversed(attempts) if attempt[1] == target), None)
+        if last is not None:
+            attempts.remove(last)
+        if not attempts:
+            _attempts.pop(ip, None)
 
 
 def count_failure(ip: str, name: str | None = None) -> dict[str, Any] | None:
@@ -291,9 +307,10 @@ def forget_failures(ip: str, name: str | None = None) -> None:
     of quiet (see _block and clean_up_blocks).
     """
     ip, target = _brake_key(ip), _target(name)
-    left = [a for a in _attempts.pop(ip, []) if a[1] != target]
-    if left:
-        _attempts[ip] = left
+    with attempts_lock:
+        left = [a for a in _attempts.pop(ip, []) if a[1] != target]
+        if left:
+            _attempts[ip] = left
 
 
 # A name's brake, beside the address's (login_blocks), per door (the owner's decisions of 14 Dec 2026):
@@ -336,6 +353,7 @@ class _NameBrake:
     last: float = 0.0           # _name_clock() of the last try
     last_at: str = ""           # UTC of the last try, for the list
     at_limit: bool = False      # Jellyfin's lockout edge: one more wrong password would lock it there
+    untold: float = 0.0         # seconds of a block the webhooks do not know yet (tell_name_block)
 
 
 _name_brakes: dict[str, _NameBrake] = {}
@@ -389,13 +407,25 @@ def take_name_try(door: str, name: str, known: bool = True) -> bool:
             brake.blocked_until = now + seconds
             brake.blocks += 1
             brake.tries = 0
-            if brake.known:             # a name without an account may be a mistyped password: never sent
-                from .webhooks import sources as webhook_sources
-
-                webhook_sources.name_blocked(brake.name, brake.blocks, seconds)
+            brake.untold = seconds
         _name_brakes[key] = _name_brakes.pop(key)          # the latest try last: the quietest go first
         _drop_unknown_names(now, key)
         return True
+
+
+def tell_name_block(door: str, name: str) -> None:
+    """The password of the last try proved wrong: the block that try started goes to the webhooks. Not sooner - the
+    block starts before the password is checked, and a right one takes it back (the audit of 22 Dec 2026)."""
+    with _name_brakes_lock:
+        brake = _name_brakes.get(name_key(door, name))
+        if brake is None or not brake.untold:
+            return
+        told, brake.untold = (brake.name, brake.blocks, brake.untold), 0.0
+        if not brake.known:             # a name without an account may be a mistyped password: never sent
+            return
+    from .webhooks import sources as webhook_sources
+
+    webhook_sources.name_blocked(*told)
 
 
 def give_back_name_try(door: str, name: str) -> None:
@@ -410,7 +440,7 @@ def give_back_name_try(door: str, name: str) -> None:
             brake.tries -= 1
         elif brake.blocks and now < brake.blocked_until:
             brake.blocks -= 1
-            brake.blocked_until = 0.0
+            brake.blocked_until = brake.untold = 0.0
             brake.tries = _tries_in_round(door, brake.blocks) - 1
 
 
@@ -491,7 +521,8 @@ def unblock(ip: str) -> bool:
     ip = _brake_key(ip)
     with db.connect() as conn:
         cursor = conn.execute("DELETE FROM login_blocks WHERE ip = ?", (ip,))
-    _attempts.pop(ip, None)
+    with attempts_lock:
+        _attempts.pop(ip, None)
     removed = bool(cursor.rowcount)
     if removed:
         log.info("block lifted for address %s", ip)
@@ -522,13 +553,26 @@ def convert_block_keys() -> int:
             for column in ("blocked_until", "last_failure"):
                 kept[column] = max(str(kept[column] or ""), str(row[column] or "")) or None
         if moved:
-            conn.execute("DELETE FROM login_blocks")
-            for row in by_key.values():
-                columns = list(row)
-                conn.execute(f"INSERT INTO login_blocks ({', '.join(columns)}) VALUES ({', '.join('?' for _ in columns)})",
-                             tuple(row[c] for c in columns))
-            conn.commit()
+            _store_blocks(conn, list(by_key.values()))
     return moved
+
+
+def _store_blocks(conn: Any, rows: list[dict[str, Any]]) -> None:
+    """Replaces every block by these rows of the table."""
+    conn.execute("DELETE FROM login_blocks")
+    for row in rows:
+        conn.execute(f"INSERT INTO login_blocks ({', '.join(row)}) VALUES ({', '.join('?' for _ in row)})", tuple(row.values()))
+
+
+def stored_blocks() -> list[dict[str, Any]]:
+    """The rows of the blocked addresses as they are - for put_blocks_back."""
+    return db.query_all("SELECT * FROM login_blocks")
+
+
+def put_blocks_back(rows: list[dict[str, Any]]) -> None:
+    """After a restored backup: these blocks hold instead of the backup's (tasks.restore_backup)."""
+    with db.connect() as conn:
+        _store_blocks(conn, rows)
 
 
 def block_permanently(ip: str) -> None:
@@ -565,11 +609,26 @@ def clean_up_blocks() -> int:
 # Passwords
 # ---------------------------------------------------------------------------
 
+# How long the last hash took - a quarter of a second, on a small computer two (web/login.py: how long a refusal takes).
+_hash_seconds = 0.0
+
+
+def hash_seconds() -> float:
+    return _hash_seconds
+
+
+def _digest(password: str, salt: bytes, iterations: int) -> bytes:
+    global _hash_seconds
+    began = time.perf_counter()
+    digest = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, iterations)
+    _hash_seconds = time.perf_counter() - began
+    return digest
+
+
 def hash_password(password: str) -> str:
     """Makes the hash of a password in the shape  algorithm$iterations$salt$hash."""
     salt = os.urandom(16)
-    digest = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, ITERATIONS)
-    return f"{ALGORITHM}${ITERATIONS}${salt.hex()}${digest.hex()}"
+    return f"{ALGORITHM}${ITERATIONS}${salt.hex()}${_digest(password, salt, ITERATIONS).hex()}"
 
 
 def verify_password(password: str, stored: str) -> bool:
@@ -578,9 +637,7 @@ def verify_password(password: str, stored: str) -> bool:
         algorithm, iterations, salt_hex, digest_hex = stored.split("$")
         if algorithm != ALGORITHM:
             return False
-        digest = hashlib.pbkdf2_hmac(
-            "sha256", password.encode("utf-8"), bytes.fromhex(salt_hex), int(iterations)
-        )
+        digest = _digest(password, bytes.fromhex(salt_hex), int(iterations))
     except (ValueError, TypeError):
         return False
 
@@ -668,7 +725,6 @@ def save_permissions(account_id: int, permissions: str | None) -> None:
     with db.connect() as conn:
         conn.execute("UPDATE accounts SET permissions = ? WHERE id = ?",
                      (permissions, account_id))
-        conn.commit()
     log.info("account %s: rights %s", account["username"],
              "own" if permissions else "by group")
 
@@ -690,27 +746,34 @@ def local_admin_count() -> int:
                               " AND (jellyfin_user_id IS NULL OR jellyfin_user_id = '')"))
 
 
-def is_last_local_admin(account: dict[str, Any]) -> bool:
-    return bool(account.get("is_admin")) and not account.get("jellyfin_user_id") and local_admin_count() <= 1
-
-
 # ---------------------------------------------------------------------------
 # Changes
 # ---------------------------------------------------------------------------
 
-def create(username: str, password: str, again: str | None = None, is_admin: bool = False) -> int:
+class AlreadySetUp(AccountError):
+    """The first account exists already: somebody else (or the first of two clicks) made it a moment ago."""
+
+
+# Looking whether the name (the first account) is free and the insert are one step; the application is one process.
+_creating = threading.Lock()
+
+
+def create(username: str, password: str, again: str | None = None, is_admin: bool = False, first: bool = False) -> int:
+    """A new local account. `first` = the one of the first run: AlreadySetUp when there is any account by now."""
     username = validate_username(username)
-    password = validate_password(password, again)
+    password_hash = hash_password(validate_password(password, again))       # takes a while: outside the lock
 
-    if get_by_name(username) is not None:
-        raise AccountError("An account named '{user}' already exists.", user=username)
-
-    with db.connect() as conn:
-        account_id = conn.insert_returning_id(
-            "INSERT INTO accounts (username, password_hash, is_admin, created_at)"
-            " VALUES (?,?,?,?)",
-            (username, hash_password(password), 1 if is_admin else 0, db.utcnow()),
-        )
+    with _creating:
+        if first and any_exists():
+            raise AlreadySetUp("An account exists already.")
+        if get_by_name(username) is not None:
+            raise AccountError("An account named '{user}' already exists.", user=username)
+        with db.connect() as conn:
+            account_id = conn.insert_returning_id(
+                "INSERT INTO accounts (username, password_hash, is_admin, created_at)"
+                " VALUES (?,?,?,?)",
+                (username, password_hash, 1 if is_admin else 0, db.utcnow()),
+            )
     log.info("account %s created (%s)", username,
              "admin" if is_admin else "reader")
     return account_id
@@ -746,14 +809,12 @@ def _password_fits(account: dict[str, Any], password: str) -> bool:
 
 
 def authenticate(username: str, password: str) -> dict[str, Any] | None:
-    """Returns the account when both the name and the password fit. None otherwise."""
+    """Returns the account when both the name and the password fit. None otherwise.
+
+    An unknown name - or an account from Jellyfin, which has no password here - is refused at once, without a hash: that
+    the time of the answer does not tell which names exist is up to web/login.py."""
     account = get_by_name(username or "")
     if account is None or not account["password_hash"]:
-        # Even when the account does not exist - or comes from Jellyfin and has
-        # no password here - the hash is computed for nothing. Without it the
-        # answer would come noticeably faster, and it would tell which names
-        # exist on the server.
-        hash_password(password or "")
         return None
 
     if not _password_fits(account, password):
@@ -789,7 +850,6 @@ def clear_jellyfin_passwords() -> int:
     with db.connect() as conn:
         cursor = conn.execute("UPDATE accounts SET password_hash = '' WHERE COALESCE(jellyfin_user_id, '') <> ''"
                               " AND COALESCE(password_hash, '') <> ''")
-        conn.commit()
     db.set_setting(JELLYFIN_PASSWORDS_KEY, "1")
     return int(cursor.rowcount or 0)
 
@@ -830,7 +890,6 @@ def from_jellyfin(details: dict[str, Any]) -> dict[str, Any]:
                 " VALUES (?,?,?,?,?,?)",
                 (name, "", 1 if details["is_admin"] else 0, now, now,
                  jellyfin_id))
-            conn.commit()
         log.info("account created from Jellyfin: %s (%s)", name,
                  "admin" if details["is_admin"] else "viewer")
         return by_jellyfin_id(jellyfin_id) or {}
@@ -844,12 +903,11 @@ def from_jellyfin(details: dict[str, Any]) -> dict[str, Any]:
         conn.execute(
             "UPDATE accounts SET is_admin = ?, last_login = ? WHERE id = ?",
             (1 if details["is_admin"] or keeps_rights else 0, now, account["id"]))
-        conn.commit()
+    _named_as_in_jellyfin(account, details["name"])
     if bool(account["is_admin"]) != bool(details["is_admin"]) and not keeps_rights:
         log.info("account %s: rights taken from Jellyfin (%s)", account["username"],
                  "admin" if details["is_admin"] else "viewer")
-    return db.query_one("SELECT * FROM accounts WHERE id = ?",
-                        (account["id"],)) or {}
+    return get(account["id"]) or {}
 
 
 def _note_enabled(jellyfin_id: str) -> None:
@@ -858,14 +916,13 @@ def _note_enabled(jellyfin_id: str) -> None:
     The table changes only with the sync: a user enabled again in Jellyfin signed in and was signed out at the
     very next request (disabled_in_jellyfin reads the table). Best-effort like refresh_image.
     """
-    bare = bare_id(str(jellyfin_id or ""))
+    bare = bare_id(jellyfin_id)
     if not bare:
         return
     try:
         with db.connect() as conn:
             conn.execute("UPDATE users SET is_disabled = 0 WHERE REPLACE(LOWER(id), '-', '') = ? AND is_disabled <> 0",
                          (bare,))
-            conn.commit()
     except Exception:  # noqa: BLE001 - signing in does not fail because of it; the sync writes it later
         log.warning("the enabled state cannot be written", exc_info=True)
 
@@ -886,7 +943,7 @@ def refresh_image(jellyfin_id: str, tag: str) -> bool:
     A database error (locked, a restored backup without the column) is only
     written to the log: signing in must not fail because of a picture.
     """
-    bare = bare_id(str(jellyfin_id or ""))
+    bare = bare_id(jellyfin_id)
     if not bare:
         return False
     try:
@@ -895,11 +952,16 @@ def refresh_image(jellyfin_id: str, tag: str) -> bool:
                 "UPDATE users SET image_tag = ? WHERE REPLACE(LOWER(id), '-', '') = ?"
                 " AND COALESCE(image_tag, '') <> ?",
                 (tag or None, bare, tag or "")).rowcount
-            conn.commit()
     except Exception:  # noqa: BLE001 - the picture is cosmetics, signing in does not fail because of it
         log.warning("profile picture tag cannot be written", exc_info=True)
         return False
     return bool(changed)
+
+
+def _jellyfin_accounts() -> list[dict[str, Any]]:
+    """The accounts from Jellyfin - what the three functions below keep as Jellyfin has it, at every users' sync."""
+    return db.query_all("SELECT id, username, is_admin, jellyfin_user_id FROM accounts"
+                        " WHERE jellyfin_user_id IS NOT NULL AND jellyfin_user_id <> '' ORDER BY id")
 
 
 def remove_without_jellyfin(live_ids: set[str] | list[str]) -> list[str]:
@@ -930,11 +992,8 @@ def remove_without_jellyfin(live_ids: set[str] | list[str]) -> list[str]:
         return []
 
     deleted: list[str] = []
-    for account in db.query_all(
-            "SELECT id, username, is_admin, jellyfin_user_id FROM accounts"
-            " WHERE jellyfin_user_id IS NOT NULL AND jellyfin_user_id <> ''"):
-        account = dict(account)
-        if bare_id(str(account["jellyfin_user_id"])) in live:
+    for account in _jellyfin_accounts():
+        if bare_id(account["jellyfin_user_id"]) in live:
             continue
         if account["is_admin"] and admin_count() <= 1:
             log.warning("account %s no longer exists in Jellyfin, but it is the last "
@@ -942,11 +1001,17 @@ def remove_without_jellyfin(live_ids: set[str] | list[str]) -> list[str]:
             continue
         with db.connect() as conn:
             conn.execute("DELETE FROM accounts WHERE id = ?", (account["id"],))
-            conn.commit()
         log.info("account %s deleted: the user no longer exists in Jellyfin",
                  account["username"])
         deleted.append(str(account["username"]))
     return deleted
+
+
+def follow_jellyfin_names(names: dict[str, str]) -> None:
+    """The names of accounts from Jellyfin follow Jellyfin at every users' sync: {Jellyfin id: name}."""
+    by_id = {bare_id(jellyfin_id): name for jellyfin_id, name in names.items() if jellyfin_id}
+    for account in _jellyfin_accounts():
+        _named_as_in_jellyfin(account, by_id.get(bare_id(account["jellyfin_user_id"]), ""))
 
 
 def follow_jellyfin_rights(admins: dict[str, bool]) -> list[str]:
@@ -960,11 +1025,8 @@ def follow_jellyfin_rights(admins: dict[str, bool]) -> list[str]:
     """
     wanted_by_id = {bare_id(jellyfin_id): bool(is_admin) for jellyfin_id, is_admin in admins.items() if jellyfin_id}
     changed: list[str] = []
-    for account in db.query_all(
-            "SELECT id, username, is_admin, jellyfin_user_id FROM accounts"
-            " WHERE jellyfin_user_id IS NOT NULL AND jellyfin_user_id <> ''"):
-        account = dict(account)
-        wanted = wanted_by_id.get(bare_id(str(account["jellyfin_user_id"])))
+    for account in _jellyfin_accounts():
+        wanted = wanted_by_id.get(bare_id(account["jellyfin_user_id"]))
         if wanted is None or wanted == bool(account["is_admin"]):
             continue
         if not wanted and admin_count() <= 1:
@@ -973,7 +1035,6 @@ def follow_jellyfin_rights(admins: dict[str, bool]) -> list[str]:
             continue
         with db.connect() as conn:
             conn.execute("UPDATE accounts SET is_admin = ? WHERE id = ?", (1 if wanted else 0, account["id"]))
-            conn.commit()
         log.info("account %s: rights taken from Jellyfin (%s)", account["username"],
                  "admin" if wanted else "viewer")
         changed.append(str(account["username"]))
@@ -993,37 +1054,36 @@ def disabled_in_jellyfin(account: dict[str, Any]) -> bool:
         return False
     # By every form of the id (Jellyfin sends it with dashes and without) - on the primary key, this runs on
     # every request; were there two rows, the one synced last counts (COALESCE: NULL sorts last on both databases).
-    bare = bare_id(jellyfin_id)
-    dashed = f"{bare[:8]}-{bare[8:12]}-{bare[12:16]}-{bare[16:20]}-{bare[20:]}" if len(bare) == 32 else bare
-    row = db.query_one("SELECT is_disabled FROM users WHERE id IN (?, ?, ?)"
-                       " ORDER BY COALESCE(synced_at, '') DESC LIMIT 1", (jellyfin_id, bare, dashed))
-    if not (row and dict(row).get("is_disabled")):
+    forms = [jellyfin_id, *id_forms(jellyfin_id)]
+    row = db.query_one(f"SELECT is_disabled FROM users WHERE id IN ({', '.join('?' * len(forms))})"
+                       " ORDER BY COALESCE(synced_at, '') DESC LIMIT 1", forms)
+    if not (row and row["is_disabled"]):
         return False
     # No local administrator is left (an older installation): the last administrator is not shut out.
     return not (account.get("is_admin") and admin_count() <= 1)
 
 
-def bare_id(jellyfin_id: str) -> str:
-    """The id without dashes and in lower case.
-
-    Jellyfin sends the same id once with dashes, once without - depending on
-    which endpoint answers. It has to be compared cleaned, otherwise this
-    tidying up would delete an account whose person is in Jellyfin just fine.
-    The one function for the whole application is `jellyfin.id_without_dashes`.
-    """
-    return id_without_dashes(jellyfin_id)
-
-
-def _free_name(base: str) -> str:
-    """A name nobody has yet. To a taken one it adds a number."""
+def _free_name(base: str, own_id: int | None = None) -> str:
+    """A name nobody has yet - but the account `own_id`, which may keep its own. To a taken one it adds a number."""
     base = (base or "jellyfin").strip() or "jellyfin"
-    if get_by_name(base) is None:
-        return base
-    for number in range(2, 100):
-        candidate = f"{base} ({number})"
-        if get_by_name(candidate) is None:
+    for candidate in (base, *(f"{base} ({number})" for number in range(2, 100))):
+        holder = get_by_name(candidate)
+        if holder is None or holder["id"] == own_id:
             return candidate
     return f"{base} ({db.utcnow()})"
+
+
+def _named_as_in_jellyfin(account: dict[str, Any], name: str) -> None:
+    """An account from Jellyfin takes the person's name there (with a number when somebody else has it here). A person
+    renamed in Jellyfin kept the old name here, the next one of that name got a number, and rights given to "petr" in
+    Settings went to the wrong person (the audit of 22 Dec 2026)."""
+    if not (name or "").strip():
+        return
+    wanted = _free_name(name, account["id"])
+    if wanted != account["username"]:
+        with db.connect() as conn:
+            conn.execute("UPDATE accounts SET username = ? WHERE id = ?", (wanted, account["id"]))
+        log.info("account %s is called %s now, as in Jellyfin", account["username"], wanted)
 
 
 def set_password(account_id: int, password: str, again: str | None = None) -> None:
@@ -1131,23 +1191,17 @@ def set_year_greeted(account_id: int, year: int) -> bool:
 
 
 def set_admin(account_id: int, is_admin: bool) -> None:
-    """Changes the permissions. Demoting the last admin is not allowed."""
+    """Changes the permissions. The last local administrator cannot be demoted (_write_keeping_admin)."""
     account = get(account_id)
     if account is None:
         raise AccountError("The account does not exist.")
     if account.get("jellyfin_user_id"):
         # They follow Jellyfin at every users' sync - a change here would be undone within minutes.
         raise AccountError("The rights of an account from Jellyfin are set in Jellyfin.")
-    if account["is_admin"] and not is_admin and is_last_local_admin(account):
-        raise AccountError("You cannot remove privileges from the last local administrator.")
-    if account["is_admin"] and not is_admin and admin_count() <= 1:
-        raise AccountError("You cannot remove privileges from the last administrator.")
 
     with db.connect() as conn:
         if is_admin:
             conn.execute("UPDATE accounts SET is_admin = 1 WHERE id = ?", (account_id,))
-        # The checks above and the write are two steps: two administrators demoting each other at once both
-        # passed them. The write checks again in the same statement, so one of them is refused.
         elif not _write_keeping_admin(conn, _DEMOTE_KEEPING_LOCAL, account_id):
             raise AccountError("You cannot remove privileges from the last local administrator.")
     log.info("account %s is now %s", account["username"],
@@ -1159,20 +1213,14 @@ def delete(account_id: int) -> None:
     account = get(account_id)
     if account is None:
         raise AccountError("The account does not exist.")
-    if is_last_local_admin(account):
-        raise AccountError("The last local administrator cannot be deleted: one must always stay, "
-                           "to get in when Jellyfin is not reachable.")
-    if account["is_admin"] and admin_count() <= 1:
-        raise AccountError("The last administrator cannot be deleted.")
-
     local = not account.get("jellyfin_user_id")
     with db.connect() as conn:
-        # Checked again in the write: somebody else may have changed the administrators since the checks above.
-        if not _write_keeping_admin(conn, _DELETE_KEEPING_LOCAL if local else _DELETE_KEEPING_ANY, account_id):
-            if local:
-                raise AccountError("The last local administrator cannot be deleted: one must always stay, "
-                                   "to get in when Jellyfin is not reachable.")
-            raise AccountError("The last administrator cannot be deleted.")
+        deleted = _write_keeping_admin(conn, _DELETE_KEEPING_LOCAL if local else _DELETE_KEEPING_ANY, account_id)
+    if not deleted and local:
+        raise AccountError("The last local administrator cannot be deleted: one must always stay, "
+                           "to get in when Jellyfin is not reachable.")
+    if not deleted:
+        raise AccountError("The last administrator cannot be deleted.")
     log.info("account %s deleted", account["username"])
 
 
@@ -1190,7 +1238,8 @@ _DELETE_KEEPING_ANY = ("DELETE FROM accounts WHERE id = ? AND (is_admin = 0"
 def _write_keeping_admin(conn: Any, sql: str, account_id: int) -> bool:
     """Runs one of the writes above, whose condition keeps an administrator. Returns whether it wrote.
 
-    The condition is part of the statement, so on SQLite the check and the write run under one write lock.
+    The condition is part of the statement: checked before it, two administrators demoting each other at once both
+    passed. On SQLite the check and the write run under one write lock.
     On PostgreSQL the administrators' rows are locked first: two such writes at once take turns, and the
     second one sees the first one's result.
     """

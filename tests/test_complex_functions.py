@@ -164,10 +164,6 @@ paths.clear()
 asyncio.run(scanner.run_tech_scan(only_missing=False, library_id="lib-b"))
 check(paths == ["/media/film-2.mkv"], f"library_id analyses only that library ({paths})")
 
-paths.clear()
-asyncio.run(scanner.run_tech_scan(only_missing=False, limit=1))
-check(len(paths) == 1, f"limit=1 analyses one item ({len(paths)})")
-
 before = task_count("tech")
 result = asyncio.run(scanner.run_tech_scan(item_ids=[]))
 check(result == {"status": "ok", "total": 0, "ok": 0, "failed": 0},

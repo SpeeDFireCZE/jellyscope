@@ -1,7 +1,7 @@
 """The demo's made-up Sonarr: the demo's series (demo_world.series) as Sonarr v4's API answers them.
 
 The demo (JELLYSCOPE_DEMO) shows Sonarr through its real code: the seed connects it at http://sonarr.demo and runs
-its real sync and counts (demo_apps.seed_apps), the page asks for the live state and the card "Stahuje se" for the
+its real sync and counts (demo_apps.seed_apps), the page asks for the live state and the card "Downloading" for the
 queue. `handler` answers them inside the process (httpx.MockTransport through demo_switch) in the shape of a real
 Sonarr (tests/sonarr_responses/, tests/_apps.py) - every path the package's client asks:
 

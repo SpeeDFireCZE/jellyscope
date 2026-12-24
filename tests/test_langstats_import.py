@@ -72,6 +72,8 @@ def insert(session_key: str, language: str | None, seconds: int = 3600,
         )
 
 
+# Nobody has chosen a preferred language: it is the server's, English here - the checks are about Czech.
+db.set_setting(langstats.PREFERRED_SETTING, "cs")
 print("--- our own collection: two hours in Czech, one in English ---")
 insert("relace-a:film-1", "cs")
 insert("relace-b:film-1", "cs")

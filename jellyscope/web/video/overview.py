@@ -13,16 +13,14 @@ from fastapi.responses import HTMLResponse
 
 from ... import cards, stats
 from ..periods import GENRES_KIND_SESSION_KEY, _days, _kind
-from ..dashboards import _card_choices
+from ..dashboards import _registry_page
 from ..base import _context, require_login, templates
 
 router = APIRouter()
 
 
 @router.get("/video/overview", response_class=HTMLResponse)
-def overview(request: Request, days: int | None = None, kind: str | None = None,
-             since: str | None = None, until: str | None = None,
-             top_kind: str | None = None,
+def overview(request: Request, days: int | None = None, since: str | None = None, until: str | None = None,
              account: dict[str, Any] = Depends(require_login)):
     """The overview: a fixed layout of registry cards.
 
@@ -32,13 +30,8 @@ def overview(request: Request, days: int | None = None, kind: str | None = None,
     guard the cards of other areas by hand; two of them slipped through.
     """
     days = _days(request, days, since, until)
-    allowed = cards.allowed([cards.BY_KEY[k] for k in cards.OVERVIEW], account)
     return templates.TemplateResponse(request, "video/overview.html", _context(
-        request, account,
-        days=days,
-        cards={card.key: card for card in allowed},
-        **cards.data_for(allowed, days, _card_choices(request, kind, top_kind), account),
-    ))
+        request, account, days=days, **_registry_page(request, account, cards.OVERVIEW, days)))
 
 
 @router.get("/video/partials/daily", response_class=HTMLResponse)

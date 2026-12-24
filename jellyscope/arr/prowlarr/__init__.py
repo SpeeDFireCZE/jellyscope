@@ -1,6 +1,6 @@
 """Prowlarr: indexers, queries and grabbed releases (the API client, settings, the sync, the live state).
 
-Prowlarr is the fourth app of the *Arr page (beside Sonarr, Radarr and Bazarr): it has a card in
+Prowlarr is one of the apps of the *Arr page: it has a card in
 Settings → *Arr and a tab on the *Arr page. It is a view of the indexers - what arrived in the library
 is still shown only by the Sonarr and Radarr tabs. Every app has a package of its own under `arr/`;
 nothing is added to another app's package. The door of the package - whoever writes
@@ -32,7 +32,6 @@ from .live import live_state, take_sample
 from .samples import delete_old_samples, how_measured, sample_interval, status_marker
 from .settings import check_connection, is_connected, save_settings, save_watch_settings, stored_settings, watch_settings
 from .sync import (
-    delete_data,
     delete_downloaded_data,
     event_count,
     event_from_history,
@@ -48,7 +47,6 @@ __all__ = [
     "ProwlarrClient",
     "ProwlarrError",
     "check_connection",
-    "delete_data",
     "delete_downloaded_data",
     "delete_old_samples",
     "event_count",

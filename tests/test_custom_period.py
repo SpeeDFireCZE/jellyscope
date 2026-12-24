@@ -183,8 +183,8 @@ print()
 print("--- the chart by day has as many rows as the period has days ---")
 check(len(stats.daily_activity_split(30)) == 30, "30 days = 30 rows")
 check(len(stats.daily_activity_split(7)) == 7, "7 days = 7 rows")
-week = stats.period_between((NOW - timedelta(days=6)).date().isoformat(),
-                            NOW.date().isoformat())
+TODAY = datetime.now(formatting.zone()).date()         # the days of the application's zone, as the range is typed in it
+week = stats.period_between((TODAY - timedelta(days=6)).isoformat(), TODAY.isoformat())
 check(len(stats.daily_activity_split(week)) == 7,
       f"a custom week seven too ({len(stats.daily_activity_split(week))})")
 
@@ -202,8 +202,12 @@ check(previous.since_local == shifted_start.strftime(db.TIME_FORMAT),
 check(abs((previous_end - (local_now - timedelta(days=30))).total_seconds()) < 5 and previous.until <= month.since,
       f"and ends at this clock time 30 days ago, before the chosen one starts ({previous.until_local})")
 check(previous.days == 30, "and is of the same number of days")
-check(stats.previous_period(week).until == week.since,
+over = stats.period_between((NOW - timedelta(days=9)).date().isoformat(), (NOW - timedelta(days=3)).date().isoformat())
+check(stats.previous_period(over).until == over.since,
       "a custom period's previous window ends where the chosen one starts")
+before_week, seven_days = stats.previous_period(week), stats.previous_period(7)
+check((before_week.since, before_week.until[:16]) == (seven_days.since, seven_days.until[:16]),
+      f"one that has not ended yet is compared like \"the last 7 days\": up to this clock time ({before_week.until_local})")
 
 print()
 print("--- 'the last N days' are whole calendar days, the days the chart by day draws ---")
@@ -295,8 +299,7 @@ class _Morning(_Clock):
 
 
 db.set_setting("app_timezone", "Europe/Prague")
-real_overview_datetime = stats.overview_page.datetime
-stats.periods.datetime = stats.overview_page.datetime = _Morning
+stats.periods.datetime = _Morning
 try:
     for ago in range(14):
         morning = datetime(2030, 2, 20, 7, 0) - timedelta(days=ago)          # 08:00 CET
@@ -308,7 +311,7 @@ try:
     length_now, length_before = side_by_side["a"]["days"] * 86400, side_by_side["b"]["days"] * 86400
     bars_now = sum(row["hours"] for row in stats.daily_activity_split(7))
 finally:
-    stats.periods.datetime, stats.overview_page.datetime = real_datetime, real_overview_datetime
+    stats.periods.datetime = real_datetime
     db.set_setting("app_timezone", "")
     with db.connect() as conn:
         conn.execute("DELETE FROM playback WHERE session_key LIKE 'qs4-%'")

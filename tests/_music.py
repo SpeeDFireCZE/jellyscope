@@ -92,6 +92,12 @@ def fake_jellyfin(libraries: list[dict[str, Any]] | None = None,
             await asyncio.sleep(0)          # like a real request: another task gets its turn meanwhile
             return copy.deepcopy(self.DATA["libraries"])
 
+        async def saved_since(self, *_: Any) -> list[str]:
+            return []
+
+        async def items_by_ids(self, ids: list[str], fields: str | None = None) -> list[dict[str, Any]]:
+            return [copy.deepcopy(i) for i in [i for kind in ("MusicArtist", "MusicAlbum", "Audio") for i in self.DATA[kind]] if i.get("Id") in ids]
+
         async def items_page(self, start_index: int, limit: int, item_types: str = "Movie,Episode",
                              user_id: str | None = None, parent_id: str | None = None,
                              sort_by: str = "SortName", sort_order: str = "Ascending",

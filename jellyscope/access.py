@@ -165,7 +165,7 @@ class Area:
     def heading(self) -> tuple[str, ...]:
         """The area's name for places without the tree's headings.
 
-        A section with one area of its own is named by the section alone (("Knihovna",)); in
+        A section with one area of its own is named by the section alone (("Library",)); in
         one with more, or for a sub-area, the label follows (("Movies & series", "Overview")) -
         "Overview" alone could be any overview. Translation keys; a template translates the
         parts and joins them with " · ". The tree draws the section as a heading and the label
@@ -195,7 +195,7 @@ USERS = "Users"
 # (navigation.py): every area under the heading of its section, what is `parent` something
 # indented under it. The keys are stored with accounts and never change.
 # A change of what an area means for an account already set up needs a one-off conversion
-# (keep_dashboard_with_overview, split_music_rights).
+# (keep_dashboard_with_overview, split_network_rights).
 #
 # "My statistics" are not on the list on purpose. A viewer always sees their
 # own numbers - without them signing in would make no sense, and there is
@@ -217,7 +217,7 @@ AREAS: tuple[Area, ...] = (
          ("/video/compare",), parent="overview", section=VIDEO),
     Area("now_playing", "Now playing",
          "Who is watching what right now. Names can be hidden by anonymising.",
-         ("/partials/now-playing", "/api/now-playing"), parent="overview", section=VIDEO),
+         ("/partials/now-playing",), parent="overview", section=VIDEO),
     Area("charts", "Insights and title charts",
          "What gets played most on the server, what lies unused. About titles, not people.",
          ("/video/insights", "/video/partials/top-items"), default=True, section=VIDEO),
@@ -334,7 +334,7 @@ def _default(who: str, area: Area) -> bool:
     is taken away. A viewer from Jellyfin came on their own; they are allowed
     things bit by bit.
     """
-    return True if who == READER else area.default
+    return who == READER or area.default
 
 
 # ---------------------------------------------------------------------------
@@ -399,9 +399,7 @@ def keep_dashboard_with_overview() -> bool:
         return False
     overview, dashboard = BY_KEY["overview"], BY_KEY["dashboard"]
     for group in (READER, VIEWER):
-        def ticked(area: Area, group: str = group) -> bool:
-            return db.get_setting(area_key(group, area), "1" if _default(group, area) else "0") == "1"
-        if ticked(dashboard) and not ticked(overview):
+        if _ticked(group, dashboard) and not _ticked(group, overview):
             db.set_setting(area_key(group, dashboard), "0")
     for row in db.query_all(f"SELECT id, {ACCESS_COLUMN} FROM accounts WHERE {ACCESS_COLUMN} IS NOT NULL"):
         own = own_permissions(row)
@@ -412,78 +410,18 @@ def keep_dashboard_with_overview() -> bool:
 
 
 # Done once: the setting says the conversion below ran (any non-empty value).
-CONVERSION_MUSIC_KEY = "conversion_music_pages"
-_UNSTORED = "\x00unstored"           # get_setting's default: no value of the group was ever stored
-MUSIC_SPLIT = ("music_comparison", "music_insights")
-
-
-def split_music_rights() -> bool:
-    """One-off at start: whoever saw Music sees its comparison and insights too.
-
-    Until 22. 11. 2026 one area "music" opened the whole of Music - its overview held the charts. Now the comparison
-    and the insights have areas of their own, like the video ones; without this a group or an account would lose
-    the charts it saw, or (the insights being on by default) a group with Music off would gain them. So the stored
-    value of "music" is written into both, once; whatever an administrator sets afterwards stays. A group whose Music
-    was never stored follows the defaults (Music and its insights on, the comparison like the video one) - nothing
-    is written for it, so a fresh install keeps the declared defaults. True = it ran now.
-    """
-    if db.get_setting(CONVERSION_MUSIC_KEY, ""):
-        return False
-    music = BY_KEY["music"]
-    for group in (READER, VIEWER):
-        stored = db.get_setting(area_key(group, music), _UNSTORED)
-        if stored == _UNSTORED:
-            continue
-        for key in MUSIC_SPLIT:
-            db.set_setting(area_key(group, BY_KEY[key]), "1" if stored == "1" else "0")
-    for row in db.query_all(f"SELECT id, {ACCESS_COLUMN} FROM accounts WHERE {ACCESS_COLUMN} IS NOT NULL"):
-        own = own_permissions(row)
-        if own is not None and music.key in own["areas"]:
-            accounts.save_permissions(int(row["id"]), pack_permissions(own["areas"] | set(MUSIC_SPLIT), own["anonymise"]))
-    db.set_setting(CONVERSION_MUSIC_KEY, "1")
-    return True
-
-
-CONVERSION_BOOKS_KEY = "conversion_books_rights"
-BOOKS_FROM_MUSIC = (("music_who", "books_who"), ("music_comparison", "books_comparison"))
-
-
-def split_books_rights() -> bool:
-    """One-off at start: a group's stored Music rights for names and the comparison are copied to Books.
-
-    A reader group with stored rights falls back to "on" for an area never stored (`_default`), so the Books areas
-    that came later (the readers' names, the comparison) would open for a group that switched the music ones off.
-    So the stored value of `music_who` / `music_comparison` is written into `books_who` / `books_comparison`, once.
-    `books` and `books_insights` stay at their defaults; a group on the defaults gets nothing written; an account's
-    own list is untouched (it gains nothing). True = it ran now.
-    """
-    if db.get_setting(CONVERSION_BOOKS_KEY, ""):
-        return False
-    for group in (READER, VIEWER):
-        for source, target in BOOKS_FROM_MUSIC:
-            # The EFFECTIVE value (the parent counts): the form stores sub-boxes independently, so Music off with
-            # "...who listened" still ticked is stored as music=0, music_who=1 and a plain copy would open Books.
-            parent = BY_KEY[source].parent
-            # Written when the area is stored, or when its parent is stored off (an unstored child then differs
-            # from the defaults of Books).
-            if db.get_setting(area_key(group, BY_KEY[source]), _UNSTORED) != _UNSTORED \
-                    or (parent and db.get_setting(area_key(group, BY_KEY[parent]), _UNSTORED) == "0"):
-                db.set_setting(area_key(group, BY_KEY[target]), "1" if sees(group, source) else "0")
-    db.set_setting(CONVERSION_BOOKS_KEY, "1")
-    return True
-
-
 CONVERSION_NETWORK_KEY = "conversion_network_origin"
+_UNSTORED = "\x00unstored"           # get_setting's default: no value of the group was ever stored
 
 
 def split_network_rights() -> bool:
-    """One-off at start: whoever had Network gets "...including where they watch from" too.
+    """One-off at start: until 27. 11. 2026 one area "network" opened the traffic and the addresses with the map
+    together. The addresses, the map and the countries are a sub-area now, and the stored value of the whole is written
+    into it too. Root keys: api.add_network_origin_to_keys.
 
-    Until 27. 11. 2026 one area "network" opened the traffic and the addresses with the map together. Now the
-    addresses, the map and the countries are a sub-area of their own; without this a group or an account would lose
-    what it saw. So a group's stored value of "network" is written into the sub-area and an account's own list with
-    Network gets it, once; a group on the defaults gets nothing written (the sub-area follows the same defaults).
-    Root keys: api.add_network_origin_to_keys. True = it ran now.
+    Without it a group or an account would lose what it saw. A group that never stored the area follows the defaults -
+    nothing is written for it, so a fresh install keeps the declared ones. Whatever an administrator sets afterwards
+    stays. True = it ran now.
     """
     if db.get_setting(CONVERSION_NETWORK_KEY, ""):
         return False
@@ -551,19 +489,18 @@ def may_have_key(account: dict[str, Any] | None) -> bool:
     return group_may_have_key(who)
 
 
+def _ticked(who: str, area: Area, own: dict[str, Any] | None = None) -> bool:
+    """Is the area's own box on: in the account's `own` permissions, without them in the group's? What it needs above it is up to sees()."""
+    if own is not None:
+        return area.key in own["areas"]
+    return db.get_setting(area_key(who, area), "1" if _default(who, area) else "0") == "1"
+
+
 def sees(who: str, key: str, account: dict[str, Any] | None = None) -> bool:
     if who == ADMIN:
         return True
     area = BY_KEY.get(key)
-    if area is None:
-        return False
-    own = own_permissions(account)
-    if own is not None:
-        enabled = area.key in own["areas"]
-    else:
-        default = "1" if _default(who, area) else "0"
-        enabled = db.get_setting(area_key(who, area), default) == "1"
-    if not enabled:
+    if area is None or not _ticked(who, area, own_permissions(account)):
         return False
     # A sub-area applies only when the one above it is on as well. Otherwise
     # "…including who watched it" would let names through on a page the person
@@ -735,24 +672,15 @@ def tree(who: str, account: dict[str, Any] | None = None) -> list[dict[str, Any]
     area), because a checkbox is to show what is stored, not what follows from it.
     """
     own = own_permissions(account)
-    rows = []
-    for area in AREAS:
-        if own is not None:
-            enabled = area.key in own["areas"]
-        else:
-            enabled = db.get_setting(
-                area_key(who, area),
-                "1" if _default(who, area) else "0") == "1"
-        rows.append({
-            "key": area.key,
-            "settings": area_key(who, area),
-            "name": area.name,
-            "description": area.description,
-            "parent": area.parent,
-            "section": area.section,
-            "enabled": enabled,
-        })
-    return rows
+    return [{
+        "key": area.key,
+        "settings": area_key(who, area),
+        "name": area.name,
+        "description": area.description,
+        "parent": area.parent,
+        "section": area.section,
+        "enabled": _ticked(who, area, own),
+    } for area in AREAS]
 
 
 # ---------------------------------------------------------------------------
@@ -773,9 +701,8 @@ NAME_KEYS = ("user_name", "user")
 LABEL_KEY = "label"
 ADDRESS_KEYS = ("remote_address", "ip")
 
-# `url` is also the name of a link to a release and of Jellyfin's address,
-# so the key by itself means nothing. It is hidden only in a row that really
-# is about a connection - told by the neighbouring columns.
+# `address` by itself could be a server's: it is hidden only in a row that
+# really is about a viewer's connection - told by the neighbouring columns.
 ADDRESS_NEIGHBOURS = ("home", "people", "country", "city", "last_at")
 
 HIDDEN_ADDRESS = "—"
@@ -894,13 +821,15 @@ def anonymise(value: Any, own_id: str,
                     or (key == LABEL_KEY and "user_id" in value)
                     or (key == "name" and is_viewer_row)):
                 result[key] = nickname(other_id, order)
-            elif foreign and other_id and key in ("user_id",) or (
-                    foreign and other_id and key == "id" and is_viewer_row):
+            elif foreign and other_id and content and (key == "user_id" or (key == "id" and is_viewer_row)):
                 # Even the id alone is a trace: by it a person can be recognised
                 # in an address, in a link and across pages. It is replaced by a
                 # stable placeholder, so the rows can still be told apart - they
-                # just lead to nobody in particular.
+                # just lead to nobody in particular. A play without a person stays
+                # without one: a placeholder would be a link to a page of nobody.
                 result[key] = _placeholder_id(other_id, order)
+            elif foreign and key == "is_administrator":
+                result[key] = 0      # everybody knows who runs the server: the badge would name one of them
             elif foreign and isinstance(content, str) and (
                     key in ADDRESS_KEYS
                     or (key == "address" and _is_address_row(value))):
@@ -932,11 +861,10 @@ def _is_viewer(row: dict[str, Any]) -> bool:
                 "last_activity"))
 
 
-def _placeholder_id(user_id: str, order: dict[str, int] | None = None) -> str:
-    numbers = _order() if order is None else order
-    return f"hidden-{numbers.get(str(user_id), 0) or '?'}"
+def _placeholder_id(user_id: str, order: dict[str, int]) -> str:
+    return f"hidden-{order.get(user_id, 0) or '?'}"
 
 
 def _is_address_row(row: dict[str, Any]) -> bool:
-    """Is `url` in this row a viewer's IP address, or a link?"""
+    """Is `address` in this row a viewer's IP address, or a server's?"""
     return any(key in row for key in ADDRESS_NEIGHBOURS)

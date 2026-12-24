@@ -42,7 +42,7 @@ os.environ["SECRET_KEY"] = "testovaci-klic"
 os.environ["JELLYFIN_URL"] = "http://127.0.0.1:1"
 os.environ["JELLYFIN_API_KEY"] = "test-key"
 
-from jellyscope import db, scanner  # noqa: E402
+from jellyscope import db, same_title, scanner  # noqa: E402
 
 failures = 0
 db.init_db()
@@ -336,6 +336,9 @@ class FakeJellyfin:
         # The second library starts a second later - as with a real, larger library.
         await asyncio.sleep(1.1)
 
+    async def saved_since(self, *_: Any) -> list[str]:
+        return []
+
     async def items_by_ids(self, ids: list[str]) -> list[dict[str, Any]]:
         id_queries.append(sorted(ids))
         return [item for library in JELLYFIN.values() for item in library if item["Id"] in ids]
@@ -399,6 +402,48 @@ check(without_recount.get("status") == "ok" and without_recount.get("items") == 
       f"a quick sync marks the copies at the end ({after_run_without} -> {main_copies()})")
 
 print()
+print("--- E2) HD and 4K in one library are one title, before and after a better file; another library is another title ---")
+# The owner (22. 12. 2026): whoever has a film in one library in 4K and in HD must see one record and click between the
+# files; only in different libraries they are two records - each with its own plays.
+for table in ("playback", "item_versions", "items", "libraries"):
+    db_exec(f"DELETE FROM {table}")
+JELLYFIN.clear()
+JELLYFIN.update({"both": [from_jellyfin("hd", "Dune", "438631"), from_jellyfin("uhd", "Dune", "438631", added="2026-02-01T00:00:00.0000000Z")],
+                 "only-4k": [from_jellyfin("other", "Dune", "438631")]})
+for item, path in (("hd", "/both/Dune/Dune-1080p.mkv"), ("uhd", "/both/Dune 4K/Dune-2160p.mkv"), ("other", "/only-4k/Dune.mkv")):
+    next(i for library in JELLYFIN.values() for i in library if i["Id"] == item)["Path"] = path
+
+
+def record(library: str) -> list[tuple[str, int, int]]:
+    """The library's tiles: (the id it leads to, its files, its plays)."""
+    return [(r["id"], r["file_count"], r["plays"]) for r in stats.library_rows(50, 0, library)]
+
+
+def switch(item: str) -> list[str]:
+    """Where the file switch on the title's page leads."""
+    page = admin.get(f"/item/{item}").text
+    return [f["item_id"] for f in stats.title_files(item) if f'href="{f["href"]}"' in page]
+
+
+asyncio.run(scanner.sync_library())
+for number, item in enumerate(("hd", "uhd", "uhd", "other")):
+    play(f"dune-{number}", item)
+check(record("both") == [("hd", 2, 3)] and switch("hd") == ["hd", "uhd"] == switch("uhd"),
+      f"one library with HD and 4K: one title, both files to click, the plays together ({record('both')}, {switch('hd')})")
+check(record("only-4k") == [("other", 1, 1)] and switch("other") == [], f"the same film in another library is its own title ({record('only-4k')})")
+JELLYFIN["both"][1] = {**from_jellyfin("uhd-better", "Dune", "438631", added="2026-05-01T00:00:00.0000000Z"), "Path": "/both/Dune 4K/Dune-remux.mkv"}
+time.sleep(1.1)
+asyncio.run(scanner.sync_library())
+check(record("both") == [("hd", 2, 3)] and switch("hd") == ["hd", "uhd-better"] == switch("uhd-better"),
+      f"a better 4K file: still one title with both files and all its plays ({record('both')}, {switch('hd')})")
+check(record("only-4k") == [("other", 1, 1)], f"and nothing went to the other library ({record('only-4k')})")
+JELLYFIN["only-4k"][0] = {**from_jellyfin("other-better", "Dune", "438631", added="2026-06-01T00:00:00.0000000Z"), "Path": "/only-4k/Dune-remux.mkv"}
+time.sleep(1.1)
+asyncio.run(scanner.sync_library())
+check(record("only-4k") == [("other-better", 1, 1)] and record("both") == [("hd", 2, 3)],
+      f"a better file in the other library keeps its plays there ({record('only-4k')}, {record('both')})")
+
+print()
 print("--- F) an item that stopped being a copy does not lead to somebody else's record even for a moment ---")
 # The final review: between archiving or merging an item and the next recount `main_id` stayed
 # old. The tile then led to an archived detail (or to an id that no longer exists) and the archived
@@ -421,7 +466,7 @@ check(main_copies() == {} and {r["id"] for r in stats.library_rows(50, 0, "filmy
       and stats.title_items("f1") == ["f1"] and stats.item_playback_summary("f1")["plays"] == 1,
       f"after the main copy disappears the tile leads to the live item, not into the archive ({main_copies()}, "
       f"{[r['id'] for r in stats.library_rows(50, 0, 'filmy')]})")
-# A file swap of the main copy: the old item g1 is renamed to the new g9 - the secondary g2 must not
+# A file swap of the main copy: the old item g1 goes into the new g9 - the secondary g2 must not
 # keep pointing at an id that no longer exists.
 for table in ("playback", "items"):
     db_exec(f"DELETE FROM {table}")
@@ -429,11 +474,12 @@ film("g1", "300")
 film("g2", "300", added="2026-02-01 10:00:00")
 scanner.recount_copies()
 play("g-1", "g1")
-scanner._merge_by_tmdb([(("300", -1, -1), "g9")], protected={"g2"})
+film("g9", "300")
+same_title.take_over({"g1": "g9"})
 existing = {r["id"] for r in db.query_all("SELECT id FROM items")}
 check(existing == {"g9", "g2"} and set(main_copies().values()) <= existing
       and {r["id"] for r in stats.library_rows(50, 0, "filmy")} <= existing,
-      f"after the main copy is renamed nobody points at an id that does not exist ({main_copies()}, {sorted(existing)})")
+      f"after the main copy is replaced nobody points at an id that does not exist ({main_copies()}, {sorted(existing)})")
 check(scanner.recount_copies() == 1 and main_copies() == {"g2": "g9"}, f"and the recount then joins the copies again ({main_copies()})")
 
 print()

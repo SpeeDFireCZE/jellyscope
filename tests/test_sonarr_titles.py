@@ -46,7 +46,7 @@ from _apps import (  # noqa: E402
 )
 from _package import substitute  # noqa: E402
 from jellyscope import db, stats  # noqa: E402
-from jellyscope.arr import sonarr  # noqa: E402
+from jellyscope.arr import history_sync, sonarr  # noqa: E402
 from jellyscope.jellyfin import JellyfinError  # noqa: E402
 
 failures = 0
@@ -262,7 +262,7 @@ check(after_first == before + 1 and requests.count("series") == after_first and 
 
 print()
 print("--- D) stats.sonarr_detail_links: where a link leads ---")
-check(stats.sonarr_detail_links() == {} and stats.sonarr_library() == {}, "an empty library: no series has a link")
+check(stats.sonarr_detail_links(range(1000)) == {} and stats.sonarr_library(range(1000)) == {}, "an empty library: no series has a link")
 now = db.utcnow()
 with db.connect() as conn:
     # Series: GoT has an id with dashes in the library, Chernobyl without; Dark has only an episode that left Jellyfin.
@@ -273,8 +273,8 @@ with db.connect() as conn:
     # A movie with the same name as a series has no say in it: a series is looked up through its episodes.
     conn.execute("INSERT INTO items (id, name, type, tmdb_id, is_missing, synced_at) VALUES ('f-got', 'Game of Thrones', 'Movie', '1399', 0, ?)", (now,))
     conn.commit()
-check(stats.sonarr_detail_links() == {1: f"/series/{with_dashes(GOT)}", 2: f"/series/{CHERNOBYL}"},
-      f"a series: /series/<id as the library has it>; not a series with only episodes that left ({stats.sonarr_detail_links()})")
+check(stats.sonarr_detail_links(range(1000)) == {1: f"/series/{with_dashes(GOT)}", 2: f"/series/{CHERNOBYL}"},
+      f"a series: /series/<id as the library has it>; not a series with only episodes that left ({stats.sonarr_detail_links(range(1000))})")
 check(stats.sonarr_library([1])[1]["poster_id"] == with_dashes(GOT), "the poster is the series' poster")
 # The card asks only about the series it draws - not about Sonarr's whole library (thousands of series
 # would mean thousands of ids in the query on every page load).
@@ -310,7 +310,7 @@ check(state["queue"]["with_error"][0]["title_id"] == 1 and {k["title_id"] for k 
 print()
 print("--- E) deleting the downloaded data ---")
 before_deletion = len(titles())
-check(before_deletion == len(SERIES) and sonarr.delete_data() > 0 and titles() == {}
+check(before_deletion == len(SERIES) and asyncio.run(sonarr.delete_downloaded_data()) > 0 and titles() == {}
       and (db.forget_settings() or True) and db.get_setting("arr_sonarr_titles", "") == "" and db.get_setting("arr_sonarr_titles_version", "") == "",
       "deleting Sonarr's data deletes its series and the list's fetch mark")
 
@@ -326,7 +326,7 @@ except ValueError as error:
 check(isinstance(odd_ids, list) and [(r["tmdb_id"], r["tvdb_id"]) for r in odd_ids] == [("", ""), ("603", "")],
       f"ids of digits outside ASCII are stored empty and the list of titles does not crash ({odd_ids})")
 try:
-    source: object = sonarr.sync._source("²")
+    source: object = history_sync.source("²")
 except ValueError as error:
     source = f"exception {error}"
 check(source == "²", f"an event's source of a digit outside ASCII stays a text and the history's conversion does not crash ({source})")

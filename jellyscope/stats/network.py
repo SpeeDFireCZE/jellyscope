@@ -8,7 +8,7 @@ from typing import Any
 
 from .. import db, formatting
 from .viewers import VIEWER_NAME, VIEWER_GROUP
-from .periods import _bounds, _as_period
+from .periods import _bounds, _as_period, local_days
 
 
 # ---------------------------------------------------------------------------
@@ -23,7 +23,7 @@ from .periods import _bounds, _as_period
 # outside Jellyfin. The page says so too, so that nobody takes it for a measurement.
 #
 # Pauses are subtracted, though: `watched_seconds` is counted, i.e. the time of real watching. A paused play pulls
-# no data, so the chart would otherwise show it as running - see bandwidth_timeline().
+# no data, so the chart would otherwise show it as running - see _flow_events().
 # ---------------------------------------------------------------------------
 
 def _network_rows(days: int) -> list[dict[str, Any]]:
@@ -51,7 +51,7 @@ def _seconds(text: Any) -> float | None:
     earlier in summer than it really was.
 
     The rest of the app does it the same way, see formatting._parse_any(). fromisoformat first: a year of plays
-    means hundreds of thousands of times, and strptime is about ten times slower (shared.local_fast).
+    means hundreds of thousands of times, and strptime is about twenty times slower (shared._time).
     """
     candidate = str(text).replace("T", " ")[:19]
     try:
@@ -109,48 +109,6 @@ def network_flows(days: Any) -> _Flows:
     return rows, _flow_events(rows)
 
 
-def bandwidth_timeline(days: int, points: int = 120) -> list[dict[str, Any]]:
-    """The concurrent flow over time - how many Mbit/s flowed from the server at once.
-
-    It is computed **by walking the events**, not by sampling: every play adds its bitrate at the start and takes
-    it away at the end. Sorting the events by time gives the exact curve of the concurrent flow, whether a play
-    lasted a minute or five hours.
-
-    The chart takes the maximum of every step from it - an average would smooth the peaks, and the peak is exactly
-    what interests: the line is sized by it.
-    """
-    events = _flow_events(_network_rows(days))
-    if not events:
-        return []
-
-    first_ts, last_ts = events[0][0], events[-1][0]
-    step = max((last_ts - first_ts) / max(1, points), 1.0)
-
-    chart_points: list[dict[str, Any]] = []
-    total = 0
-    boundary = first_ts + step
-    peak = 0
-    for moment, change in events:
-        while moment > boundary:
-            chart_points.append({"time": boundary - step / 2, "mbit": round(peak / 1e6, 2)})
-            boundary += step
-            peak = total
-        total += change
-        peak = max(peak, total)
-    chart_points.append({"time": boundary - step / 2, "mbit": round(peak / 1e6, 2)})
-
-    for point in chart_points:
-        # The same zone as for times elsewhere - see formatting.zone(). The chart's axis and the column "when" in the
-        # history must say the same, otherwise a person looks for the same record at two different times.
-        point["label"] = datetime.fromtimestamp(
-            point["time"], formatting.zone()).strftime("%d.%m. %H:%M")
-        # How long a step one point stands for. People often ask the chart "how often is it measured" - it is not
-        # measured at all, the starts and ends of plays are walked and the peak of every step is taken. Without
-        # this value the curve looks random; with it one sees that one peak can be the only hour out of six.
-        point["step_minutes"] = round(step / 60)
-    return chart_points
-
-
 def flow_now() -> dict[str, Any]:
     """How much flows from the server RIGHT NOW - from the running plays.
 
@@ -198,9 +156,9 @@ LONGEST_FLOW_SECONDS = 2 * 24 * 3600
 def bandwidth_live(days: Any = None, points: int | None = None) -> list[dict[str, Any]]:
     """The flow over time for the live window - by the chosen period, at least 24 hours.
 
-    Why separately and not just another range of the curve below: that one takes plays by when they STARTED, so a
-    stream started the day before yesterday would not fall into the window at all, although it flows right now.
-    Here plays that **overlap** the window are looked for.
+    Not over the period's plays (network_flows): those are taken by when they STARTED, so a stream started the day
+    before yesterday would not fall into the window at all, although it flows right now. Here plays that **overlap** the
+    window are looked for.
 
     `is_active = 1` (the query's first half) is no extra safety. A running play flows even when the collector last
     reported a while ago - say because Jellyfin did not answer for a moment. Without it the curve would drop to
@@ -234,7 +192,8 @@ def bandwidth_live(days: Any = None, points: int | None = None) -> list[dict[str
     # The plays flowing now, and the ended ones that reach into the window - two halves, each through an index: the
     # end has none, so the whole history used to be read at every refresh (audit 14 Dec 2026, A8-04), and with an OR
     # the start's bound still scanned the table on SQLite (the final review). A play lasts at most
-    # LONGEST_FLOW_SECONDS, so an ended one that reaches the window started at most that long before it.
+    # LONGEST_FLOW_SECONDS, so an ended one that reaches the window started at most that long before it. And before its
+    # end: a window picked in the past read everything since then.
     columns = "started_at, ended_at, last_seen_at, watched_seconds, bitrate, is_paused, is_active"
     measured = "bitrate IS NOT NULL AND bitrate > 0 AND watched_seconds > 0"
     rows = db.query_all(
@@ -243,12 +202,12 @@ def bandwidth_live(days: Any = None, points: int | None = None) -> list[dict[str
          WHERE is_active = 1 AND {measured}
         UNION ALL
         SELECT {columns} FROM playback
-         WHERE started_at >= ? AND is_active <> 1 AND {measured}
+         WHERE started_at >= ? AND started_at <= ? AND is_active <> 1 AND {measured}
            AND COALESCE(ended_at, last_seen_at) >= ?
          ORDER BY started_at
         """,
-        (datetime.fromtimestamp(window_start - LONGEST_FLOW_SECONDS, UTC).strftime(db.TIME_FORMAT),
-         datetime.fromtimestamp(window_start, UTC).strftime(db.TIME_FORMAT)),
+        tuple(datetime.fromtimestamp(moment, UTC).strftime(db.TIME_FORMAT)
+              for moment in (window_start - LONGEST_FLOW_SECONDS, window_end, window_start)),
     )
 
     events: list[tuple[float, int]] = []
@@ -290,14 +249,14 @@ def bandwidth_live(days: Any = None, points: int | None = None) -> list[dict[str
         middle = boundary - step / 2
         # For a short window the hour and minute are enough; as soon as the curve exceeds two days, the date must show
         # too - otherwise Wednesday and Thursday cannot be told apart on the axis.
-        fmt = "%H:%M" if window <= 48 * 3600 else "%d.%m. %H:%M"
+        moment = datetime.fromtimestamp(middle, formatting.zone())
         chart_points.append({
             "time": middle,
             "mbit": round(max(0, peak) / 1e6, 2),
             # How many streams made that peak. In the bubble it answers the second question one has about a peak: was
             # it many people, or one movie in 4K?
             "stream_count": max(0, peak_streams),
-            "label": datetime.fromtimestamp(middle, formatting.zone()).strftime(fmt),
+            "label": f"{moment:%H:%M}" if window <= 48 * 3600 else formatting.moment_label(moment),
             "step_minutes": round(step / 60) or 1,
         })
     return chart_points
@@ -308,7 +267,8 @@ def bandwidth_daily_peaks(days: int, flows: _Flows | None = None) -> list[dict[s
 
     Over a longer period drawing every minute makes no sense - there would be more points than pixels and the
     curve would look like noise. One day = one number, the highest one: the line is sized by the peak, an average
-    would smooth it. `flows` are the period's network_flows when the caller has them already.
+    would smooth it. `flows` are the period's network_flows when the caller has them already. Only the period's own days: a
+    film that runs on past its end belongs to a day nobody asked for.
     """
     _rows, events = flows if flows is not None else network_flows(days)
     if not events:
@@ -341,10 +301,9 @@ def bandwidth_daily_peaks(days: int, flows: _Flows | None = None) -> list[dict[s
         day_key = when.strftime("%Y-%m-%d")
         peaks[day_key] = max(peaks.get(day_key, 0), total)
 
-    return [{"day": day,
-             "label": datetime.strptime(day, "%Y-%m-%d").strftime("%d.%m."),
-             "mbit": round(value / 1e6, 2)}
-            for day, value in sorted(peaks.items())]
+    last_day = local_days(days)[1].isoformat()
+    return [{"day": day, "label": formatting.day_label(date.fromisoformat(day)), "mbit": round(value / 1e6, 2)}
+            for day, value in sorted(peaks.items()) if day <= last_day]
 
 
 def bandwidth_summary(days: int, flows: _Flows | None = None) -> dict[str, Any]:
@@ -370,8 +329,9 @@ def bandwidth_summary(days: int, flows: _Flows | None = None) -> dict[str, Any]:
             peak, peak_at = flowing, moment
     return {
         "peak_mbit": round(peak / 1e6, 2),
-        "peak_at": (datetime.fromtimestamp(peak_at, formatting.zone()).strftime("%d.%m. %H:%M")
-                    if peak_at is not None else ""),
+        # For the API, in numbers for good; the page writes peak_time its own way.
+        "peak_at": formatting.moment_label(datetime.fromtimestamp(peak_at, formatting.zone()), numbers=True) if peak_at is not None else "",
+        "peak_time": datetime.fromtimestamp(peak_at, UTC).strftime(db.TIME_FORMAT) if peak_at is not None else None,
         "byte_count": int(total_bytes),
         "byte_count_transcode": int(transcode_bytes),
         "transcode_share": round(transcode_bytes / total_bytes * 100, 1) if total_bytes else 0.0,
@@ -399,8 +359,6 @@ def bandwidth_by(days: int, column: str, limit: int = 12) -> list[dict[str, Any]
         f"""
         SELECT {label_sql}                                       AS label,
                SUM(p.watched_seconds * p.bitrate) / 8.0        AS byte_count,
-               MAX(p.bitrate)                                  AS peak,
-               COUNT(*)                                        AS plays,
                -- The id of the user for the link to their detail. MIN, because
                -- PostgreSQL allows no column outside GROUP BY; for viewers
                -- user_id is in the group, so it is always the same person.
@@ -411,18 +369,17 @@ def bandwidth_by(days: int, column: str, limit: int = 12) -> list[dict[str, Any]
            AND p.watched_seconds > 0
            AND p.bitrate IS NOT NULL AND p.bitrate > 0
          GROUP BY {group_sql}
-         ORDER BY SUM(p.watched_seconds * p.bitrate) DESC
+         ORDER BY SUM(p.watched_seconds * p.bitrate) DESC, label
          LIMIT ?
         """,
         (*_bounds(days), limit),
     )
     # The chart gets gigabytes, not bytes: a column labelled "98 739 089 379 B" cannot be read, and precision to a
-    # byte is of no use here.
+    # byte is of no use here. Of 1024 like every size of the application (formatting.bytes_human): in thousands the one
+    # viewer of a server streamed more than the tile beside says was transferred in total.
     # user_id only for people: a link to "Chrome" or "Shield TV" leads nowhere, and a row with the key is a viewer's
     # row for the anonymising - every app was "Viewer ?" (audit 14 Dec 2026, A8-02).
     return [{"label": r["label"], "byte_count": int(r["byte_count"] or 0),
-             "gb": round(float(r["byte_count"] or 0) / 1e9, 1),
-             "peak_mbit": round(float(r["peak"] or 0) / 1e6, 2),
-             "plays": int(r["plays"] or 0),
-             **({"user_id": r["user_id"]} if column == "user_name" else {})}
+             "gb": round(float(r["byte_count"] or 0) / 1024 ** 3, 1),
+             **({"user_id": r["user_id"]} if by_viewer else {})}
             for r in rows]

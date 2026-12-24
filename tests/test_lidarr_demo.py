@@ -145,7 +145,7 @@ MBID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}
 INCLUDE = {"includeAlbum": "true", "includeArtist": "true"}
 
 db.init_db()
-demodata.prepare(quiet=True)
+demodata.prepare()
 catalog = demo_world.albums()
 seed_warnings = list(WARNINGS)
 titles = {entry["title"] for entry in catalog}
@@ -202,7 +202,7 @@ check(all(tracks.get(entry["number"]) == entry["tracks"] for entry in catalog),
       f"every album was imported track by track, as many tracks as the library has ({[(e['number'], tracks.get(e['number']), e['tracks']) for e in catalog if tracks.get(e['number']) != e['tracks']][:3]})")
 stored_titles = {row["title"] for row in db.query_all("SELECT DISTINCT title FROM lidarr_event")}
 check(stored_titles == titles, f"the history names the demo's albums, each once ({sorted(stored_titles ^ titles)})")
-library = stats.lidarr_library()
+library = stats.lidarr_library(range(1000))
 own = {n: library[n] for n in library if n in by_number}
 check(sorted(own) == sorted(by_number)
       and all(own[n]["album_id"] == by_number[n]["jellyfin_id"] and own[n]["artist_id"] == by_number[n]["artist_jellyfin_id"] for n in own),
@@ -311,7 +311,7 @@ base = datetime.now(UTC).replace(microsecond=0)
 
 def downloading_at(at: datetime) -> str:
     demo_world.now = lambda: at
-    lidarr.progress._memory = None      # the card reads the queue again
+    lidarr.progress.QUEUE.memory = None      # the card reads the queue again
     return card("arr_lidarr_downloading")[1]
 
 
@@ -356,7 +356,7 @@ check(isinstance(recent, list) and bool(recent) and all(moment(r["date"]) >= sin
 
 demo_world.now = lambda: base
 whole_queue = answer("GET", "queue", page=1, pageSize=200, includeUnknownArtistItems="true", **INCLUDE) or {}
-blocks = lidarr.progress.blocks(whole_queue.get("records") or [])
+blocks = lidarr.progress.QUEUE.blocks(whole_queue.get("records") or [])
 states = [block["state"] for block in blocks]
 check(2 <= len(blocks) <= 4 and whole_queue.get("totalRecords") == len(whole_queue.get("records") or []),
       f"the queue: 2-4 downloads ({len(blocks)}, {whole_queue.get('totalRecords')} records)")

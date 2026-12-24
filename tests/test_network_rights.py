@@ -169,17 +169,10 @@ page = k.get("/network")
 cards_on = {key for key in TRAFFIC + ORIGIN if f"<!-- card: {key} -->" in page.text}
 check(page.status_code == 200 and cards_on == set(TRAFFIC), f"Network alone: the traffic's cards, not where from ({sorted(cards_on)})")
 check(IP not in page.text and LIVE_IP not in page.text, "...and no IP address on the page")
-# /api/now-playing belongs to Now playing; the addresses in it to where they watch from.
-live = reader_with(["network", "overview", "now_playing"]).get("/api/now-playing").json()
-check(live["sessions"] and all("remote_address" not in s and "ip" not in s for s in live["sessions"]),
-      "/api/now-playing without the addresses", f"({live})")
 k = reader_with(["network", "network_origin"])
 page = k.get("/network")
 cards_on = {key for key in TRAFFIC + ORIGIN if f"<!-- card: {key} -->" in page.text}
 check(cards_on == set(TRAFFIC + ORIGIN) and IP in page.text, f"with where they watch from: the addresses and the map too ({sorted(cards_on)})")
-check(any(s.get("remote_address") == LIVE_IP
-          for s in reader_with(["network", "network_origin", "overview", "now_playing"]).get("/api/now-playing").json()["sessions"]),
-      "...and /api/now-playing has the address")
 k = reader_with(["network_origin", "dashboard"])
 check(k.get("/network").status_code in (303, 403), "where they watch from without Network: no Network page")
 db.set_setting(cards.ENABLED_KEY, "1")

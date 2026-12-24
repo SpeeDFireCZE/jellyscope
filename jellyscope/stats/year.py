@@ -20,11 +20,11 @@ from typing import Any
 
 from .. import db, formatting
 from .books_listening import work_key
-from .genres import _split
+from .genres import split_genres
 from .kinds import only_books, only_music, watching_only
 from .periods import Period, _bounds, period_between
 from .shared import local_fast
-from .titles import TITLE_GROUP_COLUMNS, TITLE_GROUP_KEY, series_by_name, title_key
+from .titles import RECORD_KIND, TITLE_GROUP_COLUMNS, TITLE_GROUP_KEY, series_by_name, title_key
 
 YEAR_OPENS = (12, 15)           # (month, day) from which the current year's review is open
 MIN_HOURS = 1.0                 # a year with less watching is no year to review (nor to compare with)
@@ -40,7 +40,7 @@ PARTS_OF_DAY = ((5, 11, "morning"), (12, 17, "afternoon"), (18, 21, "evening"))
 
 # One row per play, with the columns title_key() builds a title from; `{who}` narrows it to one viewer.
 _ROWS = f"""
-    SELECT p.user_id, p.item_id, p.item_name, p.item_type, p.series_name, p.started_at, p.watched_seconds,
+    SELECT p.user_id, p.item_id, p.item_name, {RECORD_KIND} AS kind, p.series_name, p.started_at, p.watched_seconds,
            p.device_name, p.client, i.id AS existing_id, i.main_id, i.series_id, i.series_name AS i_series_name,
            i.name AS i_name, i.type AS i_type, i.genres
       FROM playback p
@@ -102,14 +102,6 @@ def server_has_year(year: int) -> bool:
     return _has_hours(None, year)
 
 
-def _name_map(rows: list[dict[str, Any]]) -> dict[str, Any]:
-    """series_by_name over the distinct episodes of the plays - a year repeats each of them many times, and the map
-    reads only the rows with a series id."""
-    distinct = {(row["series_id"], row["series_name"], row["i_series_name"], row["item_name"]): row
-                for row in rows if row["series_id"]}
-    return series_by_name(distinct.values())
-
-
 def _poster_owner(key: str, row: Mapping[str, Any]) -> str | None:
     """Whose poster stands for the title: the series', the main copy's, the item's; None for a play without an item."""
     if key.startswith("series:"):
@@ -132,12 +124,13 @@ def _summary(rows: list[dict[str, Any]], who: bool = False) -> dict[str, Any]:
     """Everything the story shows of one year's watching (a viewer's or the server's). `who` names the viewers behind
     the first and the last title, the longest binge and the favourite device - for the server's year, its
     administrator's (see _name_who)."""
-    by_name = _name_map(rows)
+    by_name = series_by_name(rows)
     zone = formatting.zone()
     by_title: dict[str, float] = defaultdict(float)
     names: dict[str, str] = {}
     owners: dict[str, str | None] = {}
     shows: set[str] = set()                                         # the titles that are series
+    films: set[str] = set()                                         # and films: a TV channel or a home video is neither
     genres: dict[str, str] = {}
     episodes: dict[tuple[str, str, str], set[str]] = defaultdict(set)    # (local day, series, viewer) -> episodes played
     hours_of_day: dict[int, float] = defaultdict(float)
@@ -150,6 +143,8 @@ def _summary(rows: list[dict[str, Any]], who: bool = False) -> dict[str, Any]:
         key, name, is_series = title_key(row, by_name)
         if is_series:
             shows.add(key)
+        elif (row["i_type"] or row["kind"] or "Movie") == "Movie":
+            films.add(key)
         seconds, moment = float(row["watched_seconds"] or 0), local_fast(str(row["started_at"])[:19], zone)
         viewer = row["user_id"] or ""                               # "" = an imported play without a viewer
         by_title[key] += seconds
@@ -168,11 +163,9 @@ def _summary(rows: list[dict[str, Any]], who: bool = False) -> dict[str, Any]:
         first, last = first or (key, moment, viewer), (key, moment, viewer)
     total = sum(by_title.values())
     # Films and shows apart: a show adds up the hours of all its episodes and would always win a mixed list.
-    films = {key: seconds for key, seconds in by_title.items() if key not in shows}
-    series = {key: seconds for key, seconds in by_title.items() if key in shows}
     binge, binger = _binge(episodes, names)
     summary = {"hours": total / 3600, "plays": len(rows), "titles": len(by_title),
-               "top_movies": _top(films, names, owners), "top_series": _top(series, names, owners),
+               "top_movies": _top(films, by_title, names, owners), "top_series": _top(shows, by_title, names, owners),
                "genres": _genres(by_title, genres, total),
                "binge": binge, **_when(hours_of_day, months),
                "first": _moment(first, names), "last": _moment(last, names),
@@ -182,8 +175,8 @@ def _summary(rows: list[dict[str, Any]], who: bool = False) -> dict[str, Any]:
     return summary
 
 
-def _top(by_title: dict[str, float], names: dict[str, str], owners: dict[str, str | None]) -> list[dict[str, Any]]:
-    ordered = sorted(by_title, key=lambda key: (-by_title[key], names[key].casefold()))[:TOP_TITLES]
+def _top(keys: set[str], by_title: dict[str, float], names: dict[str, str], owners: dict[str, str | None]) -> list[dict[str, Any]]:
+    ordered = sorted(keys, key=lambda key: (-by_title[key], names[key].casefold(), key))[:TOP_TITLES]
     return [{"title": names[key], "hours": by_title[key] / 3600,
              "poster": f"/image/{owners[key]}?kind=Primary&w={POSTER_WIDTH}" if owners[key] else None}
             for key in ordered]
@@ -193,7 +186,7 @@ def _genres(by_title: dict[str, float], genres: dict[str, str], total: float) ->
     """The top genres with the share of the watched time spent on titles of each (a title counts in each genre)."""
     hours: dict[str, float] = defaultdict(float)
     for key, text in genres.items():
-        for genre in _split(text):
+        for genre in split_genres(text):
             hours[genre] += by_title[key]
     ordered = sorted(hours, key=lambda genre: (-hours[genre], genre.casefold()))[:TOP_GENRES]
     return [{"label": genre, "percent": min(100.0, hours[genre] / total * 100) if total else 0.0} for genre in ordered]
@@ -350,7 +343,7 @@ def _firsts(user_id: str, year: int) -> list[str]:
                AND p.user_id IS NOT NULL AND p.user_id <> '' {watching_only('p.')}
              GROUP BY p.user_id, {TITLE_GROUP_KEY}""",
         _bounds(year_period(year)))
-    by_name = _name_map(rows)
+    by_name = series_by_name(rows)
     earliest: dict[str, dict[str, str]] = defaultdict(dict)     # title -> viewer -> their first start
     names: dict[str, str] = {}
     for row in rows:

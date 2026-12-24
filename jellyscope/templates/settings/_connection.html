@@ -1,0 +1,112 @@
+{# A connection to an app: what the sections *Arr (settings/arr.html) and Seerr (settings/seerr.html)
+   have in common.
+
+   `app` is the card's data (_section_arr() and _section_seerr() in web/settings/page.py), `address` where its form
+   goes - its sync and its deletion lie under it -, `field` what the fields' ids start with and `window` the id of the
+   deletion's form (`modal-` before it is the window's).
+
+   The key is never written into the page - it only shows whether there is one
+   (`has_key`). An empty field on saving therefore means "keep the saved one". #}
+
+{% macro connection_head(name, app) %}
+    <div class="card-head">
+        <h2>{{ name }}</h2>
+        {% if app.connected %}
+            <span class="badge good">{{ _("connected") }}</span>
+        {% elif app.enabled %}
+            <span class="badge warning">{{ _("enabled, not connected") }}</span>
+        {% else %}
+            <span class="badge neutral">{{ _("off") }}</span>
+        {% endif %}
+    </div>
+{% endmacro %}
+
+{# The form and the buttons under it. What the app has of its own (Prowlarr's measuring) the caller writes into the form. #}
+{% macro connection_form(app, address, field, window, example, address_hint, key_hint) %}
+    {# Both buttons are in this form: the test works with what is filled in,
+       not with what is saved (the same as the connection to Jellyfin). #}
+    <form method="post" action="{{ address }}">
+        <label style="display:flex; align-items:center; gap:7px; cursor:pointer; margin-bottom:12px">
+            <input type="checkbox" name="enabled" value="1" {{ 'checked' if app.enabled }}>
+            <span>{{ _("on") }}</span>
+        </label>
+
+        <div class="field">
+            <label for="{{ field }}_url">{{ _("App address") }}</label>
+            <input type="text" id="{{ field }}_url" name="url" value="{{ app.url }}"
+                   placeholder="{{ example }}">
+            <p class="hint">{{ address_hint }}</p>
+        </div>
+
+        <div class="field">
+            <label for="{{ field }}_api_key">{{ _("API key") }}</label>
+            <input type="password" id="{{ field }}_api_key" name="api_key" autocomplete="new-password"
+                   placeholder="{{ _('the saved key is not shown') if app.has_key else '' }}">
+            <p class="hint">
+                {{ key_hint }}
+                {% if app.has_key %}<br>{{ _("Leave empty to keep the current key.") }}{% endif %}
+            </p>
+        </div>
+
+        {% if caller %}{{ caller() }}{% endif %}
+
+        {% if app.draft %}
+            <p class="hint">{{ _("The form shows the details you tested; they are not saved yet.") }}</p>
+        {% endif %}
+
+        <div class="btn-row">
+            <button data-keep-scroll class="btn primary" type="submit" name="action" value="save">
+                {{ _("Save") }}
+            </button>
+            <button data-keep-scroll class="btn" type="submit" name="action" value="test">
+                {{ _("Test connection") }}
+            </button>
+        </div>
+    </form>
+    {# A sync works with the saved settings, not with the form -
+       hence it is apart (as with Jellyfin). #}
+    <div class="btn-row" style="margin-top:14px; padding-top:14px; border-top:1px solid var(--border)">
+        <form method="post" action="{{ address }}/sync">
+            <button data-keep-scroll class="btn" type="submit" {{ 'disabled' if not app.connected }}>
+                {{ _("Sync now") }}
+            </button>
+        </form>
+        {% if app.count %}
+            <button class="btn danger" type="button" data-modal="modal-{{ window }}">
+                {{ _("Delete downloaded data") }}
+            </button>
+        {% endif %}
+    </div>
+{% endmacro %}
+
+{# How much is stored (`stored`, a finished text) and how the last sync ended. #}
+{% macro last_sync(stored, state) %}
+    <p class="card-note" style="margin-top:12px">
+        {{ stored }}
+        {% if state.at %}
+            &middot; {{ _("Last synchronisation") }}: {{ state.at | relative }}
+            {% if state.result == 'ok' %}
+                &middot; {{ _("{n} added").format(n=state.new_count | number) }}
+            {% else %}
+                <br><span class="badge critical">{{ _("error") }}</span> {{ state.error }}
+            {% endif %}
+        {% endif %}
+    </p>
+{% endmacro %}
+
+{# Confirming the delete. A window of our own instead of the browser's confirm(): it says what
+   is deleted and what is not (the caller's paragraphs), and Cancel has the focus - Enter out of habit deletes nothing. #}
+{% macro delete_window(address, window, title) %}
+    <form method="post" action="{{ address }}/delete" id="{{ window }}"></form>
+    <dialog id="modal-{{ window }}" class="dialog" aria-labelledby="modal-{{ window }}-title">
+        <h2 id="modal-{{ window }}-title">{{ title }}</h2>
+        {{ caller() }}
+        <p class="card-note">{{ _("A database backup is made right before.") }}</p>
+        <div class="btn-row">
+            <form method="dialog">
+                <button class="btn" type="submit" autofocus>{{ _("Cancel") }}</button>
+            </form>
+            <button data-keep-scroll class="btn danger" type="submit" form="{{ window }}">{{ _("Yes, delete") }}</button>
+        </div>
+    </dialog>
+{% endmacro %}

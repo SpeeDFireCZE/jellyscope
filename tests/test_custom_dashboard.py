@@ -616,13 +616,17 @@ LIVE_STATES = tuple(importlib.import_module(f"jellyscope.{path}.live")
 
 @contextlib.contextmanager
 def hold_live_state():
-    """For the duration of the block the applications' live state in the cache does not expire."""
+    """For the duration of the block the applications' live state in the cache does not expire, and what is measured up to
+    now (the indexers' availability) ends at the same second - on a busy machine the pages are minutes apart."""
     original = [module.TTL for module in LIVE_STATES]
     for module in LIVE_STATES:
         module.TTL = float("inf")
+    clock, moment = db.utcnow, db.utcnow()
+    db.utcnow = lambda: moment
     try:
         yield
     finally:
+        db.utcnow = clock
         for module, ttl in zip(LIVE_STATES, original):
             module.TTL = ttl
 

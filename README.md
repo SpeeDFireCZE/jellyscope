@@ -212,8 +212,10 @@ libraries comes from Jellyfin either way.
 
 Which language people actually pick, per user and per title, including
 "they had a choice and picked Czech anyway" against "there was nothing
-else". Titles whose audio track has no language code at all get their own
-page, so you can fix the files rather than guess.
+else". The page turns around the preferred language: the server's own, when
+the library has it, otherwise the most frequent one - an administrator can
+pick another on the page. Titles whose audio track has no language code at all
+get their own page, so you can fix the files rather than guess.
 
 ### Music
 
@@ -263,7 +265,10 @@ An artist's page shows the numbers of the period, the albums, the most
 played tracks and who listened; an album opens its page in the Library (see
 [Library and file detail](#library-and-file-detail)). Artists and albums
 are links everywhere they appear. An artist or album that disappeared from
-Jellyfin keeps its page and says so.
+Jellyfin keeps its page and says so. A track whose file got another path -
+renamed by a tag editor, replaced by a better copy, moved with its library -
+is a new item for Jellyfin; the nightly full sync tells it within its library
+by its artist, album, disc, number and name, and its listening goes along.
 
 Every card is also offered in the [dashboards](#dashboards). The rights are
 split like those of Movies & series: *Overview* (the overview and the
@@ -427,8 +432,9 @@ cards, one question per card:
 - **In the app right now**, live from the app and on top, because that is
   what gets stuck: tiles for the queue, missing and cutoff-unmet counts and
   warnings; queue items with an error or warning; what comes out in the
-  next 7 days; the app's health warnings. The page waits for the app at
-  most 3 seconds. The missing and cutoff-unmet counts (and Bazarr's missing
+  next 7 days; the app's health warnings. The page waits for the app
+  about 3 seconds, for several apps in a dashboard at once. The missing
+  and cutoff-unmet counts (and Bazarr's missing
   subtitles by language) change slowly and a big library takes long to
   count them, so the *Arr sync counts them in the background and the tiles
   say when ("counted 20 min ago"). When the app does not answer, these
@@ -490,7 +496,16 @@ default). The app's own texts - error details, health warnings, queue
 messages, which carry internal addresses and paths - are shown to admins
 only; everyone else sees that there is a warning, not what it says.
 *Delete downloaded data* removes the copy (a backup is taken first); the
-history stays in the app.
+next sync downloads again what the app still has. The app deletes the
+history of a title together with the title, so records of titles it no
+longer has do not come back.
+
+After a reinstall of the app, or a restore of its older backup, its record
+numbers start over. Jellyscope notices (the same number with another time)
+and keeps both: the old records stay with their titles, the new ones are
+added. A different instance at a new address is another matter: Settings
+warns when the address changes while data are stored - use *Delete
+downloaded data* if it really is a different one.
 
 **Lidarr** (music) is the third app of the same kind: the same card in
 *Settings → \*Arr* (address, by default `http://localhost:8686`; the API key
@@ -587,7 +602,9 @@ Sonarr, Radarr, Lidarr and Readarr pages. The page has four sections:
 - **Queries**: searches and RSS queries of the period, how many failed and
   the average response time; per day, a weekday × hour grid of searches,
   and who asks: Sonarr, Radarr, or a manual search in Prowlarr itself;
-- **Indexer performance**: per indexer the number of queries, the share
+- **Indexer performance**: how long each indexer was available, its
+  outages, the longest one and a strip day by day, the most troublesome
+  first; per indexer the number of queries, the share
   of them that failed, the average response time, how many answered
   searches found anything and how many releases were grabbed (failed
   logins to an indexer are shown apart, they are not queries); response
@@ -606,6 +623,16 @@ interrupted sync leaves nothing behind, and two Jellyscope processes over
 one database cannot both add the same events. If the history changes while
 it is being read in a way that could skip something, the read is repeated;
 a history that cannot be read reliably is an error, never a partial write.
+
+**Availability** is measured, because the history says nothing about it: an
+indexer that refuses connections leaves no event there. Every minute (the
+interval and a switch are in Prowlarr's card in *Settings → \*Arr*)
+Jellyscope asks which indexers Prowlarr skips because of failures. Prowlarr
+skips one for a minute first, then for longer and longer, and between two
+such blocks waits for the next query; when that fails too, the outage goes
+on - an indexer dead for a day is one outage of a day, however rarely it was
+asked. The time Jellyscope did not run, or Prowlarr did not answer, is not
+measured and counts neither way.
 
 Three things to know about the numbers:
 
@@ -642,8 +669,13 @@ Connect Seerr (the merged Overseerr/Jellyseerr; both work too) in
 a reverse proxy) and the API key from Seerr's *Settings → General*. **Test
 connection** checks that the address really leads to Seerr. The *Seerr
 sync* task then downloads all requests every hour; a request deleted in
-Seerr stays in Jellyscope, marked. The **Seerr** page (in the menu once
-Seerr is connected) is laid out in small cards, one question per card:
+Seerr stays in Jellyscope, marked. After a reinstall of Seerr, or a restore
+of its older backup, its requests are numbered from a smaller number again:
+the stored ones stay (as deleted in Seerr) and the new ones are new. A
+request for a further season of a series counts as in the library once some
+of that season is there, not because the older seasons are. The **Seerr**
+page (in the menu once Seerr is connected) is laid out in small cards, one
+question per card:
 
 - **Waiting for approval**, live from Seerr: pending requests as blocks
   with a poster, the longest waiting first;
@@ -813,7 +845,7 @@ two or more disks, *All* is the whole storage: the free space of every disk
 together (two volumes that look like one disk count once until the admin
 answers) and how long it lasts at the growth of the library's files on
 those disks, and a tile **Fills first** names the disk whose space runs out
-first (the free-space notification watches that disk). Chips above the
+first (the free-space notification watches every disk). Chips above the
 chart switch from *All* to one disk: the library's files on it day by day
 (the past reconstructed from the files on that disk) and its own "space
 runs out", the same number as the Disks card; until a disk has two daily
@@ -856,13 +888,16 @@ only.
 The application runs in the background and knows when something breaks,
 but it needs somewhere to say so. *Settings → Notifications* has the
 channels (**SMTP**, **Discord**, **Telegram**, each with a test button)
-and three events that can be switched on and off separately:
+and four events. Each has its own switch and is off until you turn it on.
+The checking is done by the **Notifications** task, which has to be
+switched on in *Settings → Tasks and backups* as well:
 
 - **the collector has stopped collecting**: nothing has been recorded for
   a while, so the history is quietly getting a hole
 - **space is running out**, judged from the growth of the library and the
-  free space that is known, per disk: the message names the disk that runs
-  out first
+  free space that is known: every disk by itself, with its name in the
+  message
+- **the backup failed**, with the reason and the time of the last good one
 - **a weekly summary**, on a day and at a time you choose
 
 A message is only sent **when something changes**, including "it works
@@ -892,19 +927,20 @@ a moment later without its beginning.
 
 The same section can **forget one viewer**: everything recorded about them
 goes, and nobody else is touched. The account itself lives in Jellyfin, so
-the next synchronisation sees it again, just without the history.
+the next synchronisation sees it again, just without the history. Requests
+from Seerr keep the viewer's name: they can be deleted only in Seerr.
 
 ### The archive
 
 Titles that disappear from Jellyfin are not deleted. They go to the
 library's **archive**, so their history does not turn into nameless rows.
-When a file comes back under a new id, Jellyscope finds it by its tmdb id
-and the history follows on its own.
+When a title is in Jellyfin again under a new id, Jellyscope finds it (by
+its file, the same name and size, by its TMDB id, an episode by its series
+and number) and the history follows on its own.
 
-That fails when Jellyfin identified a title wrongly (say as *Behind the
-scenes*) and created it again after the fix, with a new name, a new id and
-nothing to match on. An archived item can then be **assigned to another
-title** by hand: its history and statistics move to the chosen title and
+That fails when nothing of that is left, say when Jellyfin identified a
+title wrongly (as *Behind the scenes*) and another file came with the fix.
+An archived item can then be **assigned to another title** by hand: its history and statistics move to the chosen title and
 the archived item is removed. This works for one item from its detail, or
 for many at once from the archive view, each with a search in the live
 library and a small poster beside every target. The search takes words in
@@ -919,6 +955,17 @@ from its detail, or many at once from the archive view. Tick the items
 summary and confirm. Only archived items of that library can go this way,
 never a title that is still in the library. A database backup is taken
 before every assignment or deletion.
+
+**A library removed from Jellyfin** does not disappear while anything is
+left in it: its tile stays on the Library page, marked *Not in Jellyfin*,
+and leads to the archive. **Merge into another library** then moves the
+history of every archived title the other library has as well, all at once
+(handy when a 4K library goes and the same films stay in HD), and only the
+rest is left for assigning by hand. The same film in two libraries is two
+titles with a history each, so nothing of this happens by itself; only a
+title that was really moved to another library takes its history along.
+What is not worth keeping can be deleted with the library, music and books
+too. Once nothing is left, the tile goes.
 
 ### On a phone
 
@@ -938,8 +985,8 @@ card takes the full width.
 |---|---|---|
 | Library sync | daily at a set time | Downloads users, libraries and titles. With ffprobe selected, an analysis of files without technical data follows. |
 | Recently added titles | every N minutes | Only fetches what is not in the library yet. It barely touches Jellyfin, so it can run often. |
-| Data tidy-up | daily at a set time | Asks Jellyfin about records that lead nowhere in the library, links them by name and episode number, merges duplicates and aligns names with the library. It deletes nothing. |
-| Notifications | every N minutes | Checks whether the collector is collecting and whether space is running out, and sends the weekly summary on its day. |
+| Data tidy-up | daily at a set time | Asks Jellyfin about records that lead nowhere in the library, links them by name and episode number, aligns names with the library, and of a viewing that was written down twice (by two import sources, or by an import and Jellyscope itself) keeps one record. What one source has repeatedly was played repeatedly and stays. |
+| Notifications | every N minutes | Checks whether the collector is collecting, whether space is running out and how the last backup ended, and sends the weekly summary on its day. |
 | \*Arr sync | every N minutes (60 by default) | Downloads new history from the connected Sonarr, Radarr, Lidarr and Readarr, the subtitle history from Bazarr, and the indexer queries and grabbed releases from Prowlarr. Does nothing until an app is connected. |
 | Music sync | every N minutes (60 by default) | Downloads artists, albums and tracks from Jellyfin's music libraries: format, size, length and genres. Each run reads only what was added; once a day it goes through everything and notices what disappeared. Does nothing without a music library. |
 | Books sync | every N minutes (60 by default) | Downloads e-books and audiobooks from Jellyfin's books libraries: author, format, size and length. Each run reads only what was added; once a day it goes through everything and notices what disappeared. Does nothing without a books library. |
@@ -968,8 +1015,9 @@ included, and has no lower limit (the library sync every minute, if you
 want). Log rotation stays daily, since it turns the logs after N days, and
 so does Clearing out the history: it makes a full backup before it deletes,
 and on an interval those backups would push the kept ones out within hours.
-Notifications stay every N minutes: they watch the collector and the free
-space, and the weekly summary has its own day and time in Notifications.
+Notifications stay every N minutes: they watch the collector, the free
+space and the last backup, and the weekly summary has its own day and time in
+Notifications.
 
 **A task never runs twice at once.** The scheduler starts the due tasks one
 after another and skips one that is running (a task at a time of day that
@@ -978,13 +1026,18 @@ starts a task at once, beside any other, unless that same task is running
 already; then it says so and starts nothing.
 
 Backups can be downloaded, deleted and restored from the same page.
-Restoring saves the current state first, so a misclick costs nothing.
+Restoring saves the current state first, so a misclick costs nothing. It
+is refused while a task runs, and nothing starts beside it. Everything goes
+back to that time, accounts, passwords and API keys included (also those
+deleted or changed since), and everybody signs in again. Blocked sign-in
+addresses stay as they are today.
 Logs work the same way: **Settings → Log** shows the application log or
 the API log, either can be downloaded whole, and the older ones that Log
 rotation put aside wait there for download until it deletes them. The log
 file is always written in English; the page shows it in your language.
 SQLite backups use the built-in snapshot function rather than a file copy,
-because a copy taken mid-write can be corrupt.
+because a copy taken mid-write can be corrupt, and each one is checked
+before it counts.
 
 ### Read-only API
 
@@ -1063,6 +1116,9 @@ and an address outside the key's rights (`key_disabled`,
 title (`not_found`) and 400 for a malformed request (see *Filtering and
 sorting* below).
 
+Four requests of a key are worked on at a time; a dashboard that asks for
+more at once gets the rest in turn, and the pages stay quick meanwhile.
+
 The key travels in a header and never in the address, because the address
 ends up in the proxy log, in the browser history and in the link somebody
 forwards.
@@ -1077,7 +1133,7 @@ curl -H "Authorization: Bearer js_your_key" http://localhost:8097/api/v1/summary
 | `GET /api/v1/summary?days=30` | Hours watched, plays, viewers, titles, transcode share, and how much is playing right now. |
 | `GET /api/v1/now-playing` | What is playing: who, what, on what, transcoded or not, how far in. |
 | `GET /api/v1/library` | Size of the library (music and books included), item counts (movies and episodes), free space (all disks together), growth over a period. |
-| `GET /api/v1/libraries` | Every library on its own: items, size, hours of content. |
+| `GET /api/v1/libraries` | Every video library on its own: items, size, hours of content. Music and books have addresses of their own. |
 | `GET /api/v1/top-items?days=30&limit=10&kind=both` | Most watched titles; episodes of a series add up. `kind` is `both`, `movies` or `series`. |
 | `GET /api/v1/least-played?days=365&limit=25&min_size_mb=0&order=size` | Files from the least played up, never played first, with the last time each was played. Within the same play count the largest come first; `order=oldest` or `order=newest` sorts them by date added instead. Without `order` nothing changes. |
 | `GET /api/v1/unwatched?days=365&limit=25` | What nobody watched over the period and how much space it takes, also as a share of the library. |
@@ -1086,8 +1142,8 @@ curl -H "Authorization: Bearer js_your_key" http://localhost:8097/api/v1/summary
 | `GET /api/v1/recently-added?limit=18` | What came into the library last. |
 | `GET /api/v1/play-methods?days=30` | Direct play against transcoding, and the clients people watch with. |
 | `GET /api/v1/insights?days=30&limit=15` | The Insights page in numbers: transcode offenders, upgrade candidates, oversized and rarely watched, never finished, and the conversion speed in fps (average, slowest, fastest, by hardware). |
-| `GET /api/v1/bandwidth?days=30` | Data sent out, the peak, transcode share, home against internet, and by country (home against internet and the countries only with *…including where they watch from*, otherwise `null`). Without addresses. |
-| `GET /api/v1/item/<id>` | One title: the file, its versions and who watched it. |
+| `GET /api/v1/bandwidth?days=30` | Data sent out, the peak and when it was (`peak_time`), transcode share, home against internet, and by country (home against internet and the countries only with *…including where they watch from*, otherwise `null`). Without addresses. |
+| `GET /api/v1/item/<id>` | One title: the file, its versions, how much it was watched and by how many viewers. |
 | `GET /api/v1/languages?days=30` | Audio languages by watched time, and how much was watched with and without subtitles, and in which. |
 | `GET /api/v1/music/summary?days=30` | Music over the period: listening time, plays, listeners, tracks, albums, artists. |
 | `GET /api/v1/music/top?days=30&kind=tracks` | The most listened tracks, albums or artists (`kind`). |
@@ -1098,11 +1154,11 @@ curl -H "Authorization: Bearer js_your_key" http://localhost:8097/api/v1/summary
 | `GET /api/v1/disks?days=30` | Every disk: capacity, free space, what the library takes, daily growth and when it fills up. |
 | `GET /api/v1/arr` | The *Arr apps: which are connected, warnings, the last sync. |
 | `GET /api/v1/arr/<app>/queue` | Live: what Sonarr, Radarr, Lidarr or Readarr is downloading, and the downloads that failed. |
-| `GET /api/v1/arr/<app>/calendar?days=7` | Live: what comes out in the next days (Sonarr, Radarr, Lidarr, Readarr), at most the 7 days the live state holds; `days` in the answer says the window. |
+| `GET /api/v1/arr/<app>/calendar?days=7` | Live: what comes out in the next days (Sonarr, Radarr, Lidarr, Readarr), at most the 7 days the live state holds; `days` in the answer says the window. It begins with today: `release` and `has_file` tell what is out and downloaded already. |
 | `GET /api/v1/arr/<app>/health` | Live: the app's health warnings. |
-| `GET /api/v1/arr/<app>/stats?days=30` | The app over the period: downloads, how soon after release, upgrades, failures, missing, and each indexer's reliability; Bazarr's subtitles and providers; Prowlarr's queries. |
-| `GET /api/v1/arr/prowlarr/indexers?days=30` | Every indexer's availability, outages and state right now. |
-| `GET /api/v1/seerr/requests?days=30&status=waiting` | Requests, newest first, with their state. |
+| `GET /api/v1/arr/<app>/stats?days=30` | The app over the period: `grabbed` episodes, films, albums or books, `downloads` (releases: a season pack is one), how many of them `failed`, `imported` files, how soon after release, upgrades, missing, and each indexer's reliability; Bazarr's subtitles and providers; Prowlarr's queries. |
+| `GET /api/v1/arr/prowlarr/indexers?days=30` | Every indexer's availability, outages and state right now (`status_now`: `ok`, `failing`, `disabled`, or `null` while Prowlarr does not answer). |
+| `GET /api/v1/seerr/requests?days=30&status=waiting` | Requests, newest first, with their state at the last Seerr sync: `waiting`, `approved`, `available`, `declined`, `failed`, `removed` (gone from the library) or `deleted` (in Seerr). |
 | `GET /api/v1/seerr/pending` | Live: the requests waiting for approval and how long they have waited. |
 | `GET /api/v1/seerr/stats?days=30` | Requests over the period: counts by state, how soon approved and in the library, watched by the requester or not. |
 
@@ -1114,7 +1170,8 @@ addresses follow the same areas as their pages. `<app>` is `sonarr`,
 connected, or an address the app does not have (a queue in Bazarr), is a
 404 with `app_not_connected` or `not_available_for_app`. A live address
 whose app does not answer is a 200 with `"available": false` and a
-`reason`, never an old answer passed off as a new one. The apps' own
+`reason`, never an old answer passed off as a new one; in the statistics
+what only the app knows is `null` then. The apps' own
 messages (health warnings, why a download failed) are only in an admin's
 answers, as on the pages; other keys get the type without the text. The
 requester of a Seerr request needs *…including who requested*, and every
@@ -1176,7 +1233,10 @@ GET /api/v1/play-methods?clients.hours[gte]=1
 
 In `/api/v1/unwatched` a filter also narrows the totals (`count`,
 `size_bytes`, `share_percent`), so `?path[starts_with]=/media/series`
-says how much space the unwatched files in that folder take. `/api/v1/`
+says how much space the unwatched files in that folder take. Its
+`history_complete` is `false` while the history is younger than the period
+(it begins at `history_from`): what was watched before is unknown then, so a
+script that deletes files by this answer has to check it. `/api/v1/`
 lists the fields and types of every list the key may use.
 `/api/v1/summary`, `/api/v1/library` and `/api/v1/item/<id>` return one
 object and take no filters.
@@ -1241,40 +1301,45 @@ test message at once, and each webhook shows its last 20 deliveries (kept
 in memory, so a restart empties the list).
 
 A message goes once, when something changes, not again while it lasts. It
-is sent at once; if the receiver does not answer or answers with an error,
-Jellyscope tries twice more within about a minute and then drops the
-message and writes a line to the log. There is no queue to catch up later:
-an hour-old "playback started" is no use to an automation. What waits
-behind a receiver that is down is dropped once it has waited 90 seconds,
-and at most 100 messages wait for one webhook. Redirects are not followed.
-The demo sends nothing.
+is sent at once; if the receiver does not answer within 10 seconds or
+answers with an error, Jellyscope tries twice more within about a minute
+and then drops the message and writes a line to the log. The messages
+behind it do not wait for that. A receiver should therefore answer first
+and do its work after; a repeated try carries the same `id`. There is no
+queue to catch up later: an hour-old "playback started" is no use to an
+automation. What waits behind a receiver that is down is dropped once it
+has waited 90 seconds, and at most 100 messages wait for one webhook.
+Redirects are not followed. The demo sends nothing.
 
 | Event | When | Data |
 |---|---|---|
 | `jellyscope.collector.silent` / `.recovered` | the collector brought nothing for longer than the quiet set in Notifications / collects again | `since`, `minutes`, `error` |
-| `jellyscope.disk.running_out` | a disk runs out of space within the days set in Notifications | `disk`, `days`, `free_bytes` |
-| `jellyscope.summary` | the weekly summary, at the day and time set in Notifications | `watched_hours`, `plays`, `viewers`, `top_titles`, `top_users` |
+| `jellyscope.disk.running_out` | a disk runs out of space within the days set in Notifications (each disk its own message) | `disk`, `days`, `free_bytes` |
+| `jellyscope.summary` | the weekly summary, at the day and time set in Notifications (it has to be on there) | `watched_hours`, `plays`, `viewers`, `top_titles`, `top_users` |
 | `jellyscope.task.failed` | a task ends with an error (once - not again until a run of it works) | `task`, `message` |
-| `jellyscope.update.available` | a newer version is found (once per version) | `version`, `current` |
+| `jellyscope.update.available` | a newer version is found (once per version; the check has to be on in Tasks) | `version`, `current` |
 | `jellyscope.signin.blocked` | an address, or the name of an account, is blocked for wrong passwords | `kind`, `address` or `name`, `level` / `blocks`, `seconds` |
 | `jellyfin.unreachable` / `.recovered` | Jellyfin stops / starts answering | `url_host`, `error` |
-| `playback.started` / `playback.stopped` | the collector sees a playback start / end | `user`, `item` (`name`, `type`, `series`, `season`, `episode`), `client`, `device`, `method`; `resumed` at the start (a player that vanished on a pause goes on); `watched_seconds` at the end |
-| `library.added` | a sync adds titles to a library it knew (one message per run) | `count`, `items` (up to 50: `name`, `type`, `series`, `year`, `library`) |
-| `arr.health.problem` / `.resolved` | an *Arr app reports a new health problem / the problem is gone | `app`, `type`, `message`, `source`, `wiki_url` |
+| `playback.started` / `playback.stopped` | the collector sees a playback start / end; a restart of Jellyscope is neither | `playback_id` (the same in the start and the end), `user`, `item` (`name`, `type`, `series`, `season`, `episode`; for a song `series` is the artist), `client`, `device`, `method`; `resumed` at the start (a player that vanished on a pause goes on, maybe on another device); `watched_seconds` at the end |
+| `library.added` | a sync adds titles to a library it knew (one message per run; a better file of a title it had is no new title) | `count`, `items` (up to 50: `name`, `type`, `series` - for an album the artist -, `year`, `library`) |
+| `arr.health.problem` / `.resolved` | an *Arr app reports a new health problem, or a known one gets worse (another `type`) / the problem is gone | `app`, `type`, `message`, `source`, `wiki_url` |
 | `arr.sync.failed` / `.recovered` | syncing an *Arr app fails / works again | `app`, `error` |
-| `arr.download.failed` / `.imported` | a download fails / is imported (records since the app's previous sync, at least the last 6 hours; up to 20 per sync) | `app`, `title`, `quality`, `reason` / `size_bytes` |
+| `arr.download.failed` / `.imported` | a download fails / is imported (what happened since the app's last sync that worked, at most 8 days back; a season pack is one message; up to 20 per sync, the oldest first) | `app`, `title`, `episode` / `artist` / `author`, `quality`, `happened_at`, `reason` / `size_bytes` |
 | `prowlarr.indexer.down` / `.up` | Prowlarr starts / stops leaving an indexer out | `indexer`, `since`, `until` |
-| `seerr.request.new` / `.status` | a new request / a request is approved, declined or available | `title`, `type`, `requested_by`, `status` / `from`, `to` |
+| `seerr.request.new` / `.status` | a new request / a request changes its state | `title`, `type`, `requested_by`, `status` / `from`, `to` - as on the Seerr page: `pending`, `approved`, `available`, `declined`, `failed`, `removed` |
 
 The health of the apps, the indexers, Jellyfin, the collector, the disks
 and the summary are looked at every 5 minutes, and only when a webhook
 wants them. The first look is only the starting point: a new webhook does
-not get everything that is going on at that moment.
+not get everything that is going on at that moment. What was seen last is
+kept over a restart, so a problem that went away while the server was off
+is still told as gone.
 
 Every message is a JSON `POST`:
 
 ```json
-{"event": "arr.health.problem", "time": "2026-12-18T21:30:00Z", "schema": 1,
+{"id": "6f1c0d5e0f2b4b0e9d0c7a5b3e8f4a21",
+ "event": "arr.health.problem", "time": "2026-12-18T21:30:00Z", "schema": 1,
  "source": {"app": "jellyscope", "version": "1.9.6"},
  "data": {"app": "sonarr", "type": "warning", "message": "Indexers unavailable due to failures"}}
 ```
@@ -1481,7 +1546,7 @@ configure:
 ```bash
 python3 -m venv .venv
 .venv/bin/python -m pip install -r requirements.txt
-.venv/bin/python demo.py
+.venv/bin/python demo.py                           # Windows: .venv\Scripts\python demo.py
 ```
 
 Open <http://127.0.0.1:8098> and sign in as `demo` / `demodemo`. It writes
@@ -1660,8 +1725,7 @@ converted the same way.
   new, carries a view named like the bin of 1.8.x (`playback_kos`, the one
   old name kept on purpose): a start of 1.8.x stops on it with an error
   and writes no row and no setting. On SQLite it leaves a few empty old
-  tables and columns behind; the next start of 1.9.0 removes them (a
-  backup comes first, as above).
+  tables and columns behind; the next start of 1.9.0 removes them.
 
 **Going back to 1.8.x** means restoring that backup. What was recorded
 after the conversion is lost.
@@ -1672,8 +1736,9 @@ after the conversion is lost.
    in `DATABASE_PATH`) with the backup `…-before-conversion.db`, and delete
    `jellyscope.db-wal` and `jellyscope.db-shm` beside it if they are there.
    *PostgreSQL:* point 1.8.x at an empty database (`data/database.json`),
-   start it, set the backup folder to the one with the file and restore
-   the backup in **Settings → Tasks and backups**.
+   start it, set the backup folder to one that holds only this file (1.8.x
+   lists just the ten newest backups) and restore the backup in
+   **Settings → Tasks and backups**.
 3. Start 1.8.x (in Docker, `docker compose up -d --build`, so the image is
    built from the old code).
 
@@ -1690,6 +1755,10 @@ whole server: English (the source language), Czech, German or Spanish. A
 new installation starts in English; one updated from 1.8.x keeps the
 language it had. Each account can pick its own on the **My account** page,
 and the server language stays the default for everyone who has not.
+
+Dates look the same in every language, `1.8.2026` (day, month, year).
+**Settings → Interface → Dates** switches them to the language of the page:
+`1 Aug 2026` in English, `1 ago 2026` in Spanish, numbers in the others.
 
 **The Spanish and German translations have not been proofread by the
 maintainer** (the German one comes from a contributor). If something reads
@@ -1844,6 +1913,8 @@ jellyscope/
     ├── web_sessions.py     sign-in sessions kept on the server, so signing out ends them
     ├── jellyfin.py         talking to Jellyfin
     ├── content_kinds.py    where files of content outside video live (music, books)
+    ├── kind_sync.py        what the syncs of music and of books share
+    ├── same_title.py       which titles are the same one: a replaced file, a moved title, a merged library
     ├── probe.py            ffprobe
     ├── languages.py        unifying language codes
     ├── collector.py        background playback collection
@@ -1853,7 +1924,6 @@ jellyscope/
     │   ├── sync.py         the full library sync
     │   ├── refresh.py      one item, one series, recent changes
     │   ├── writing.py      writing items, versions, images, streams
-    │   ├── merging.py      merging by TMDB, duplicates, history transfer
     │   ├── copies.py       copies of a movie in one library: which item stands for the record
     │   ├── tech_scan.py    file analysis (ffprobe or Jellyfin), video range
     │   ├── stream_languages.py  filling in stream languages
@@ -1861,7 +1931,7 @@ jellyscope/
     │   ├── disks.py        library disks: device ids, virtual disks, files by disk
     │   ├── disk_snapshots.py  the daily disk snapshot and the library's free space
     │   ├── disk_settings.py  what the admin changes on the Disks card
-    │   ├── series_genres.py  an episode without genres takes its series' genres (Jellyfin keeps them on the series)
+    │   ├── from_series.py  what an episode takes from its series: genres, the TMDB id
     │   └── item_types.py   which item types Jellyscope keeps
     ├── tasks.py            scheduler and backups
     ├── images.py           the one image store: Jellyfin item images and provisional posters
@@ -1873,13 +1943,15 @@ jellyscope/
     ├── arr/                the apps of the *Arr section, each in its own folder
     │   ├── __init__.py     describes the tree; imports nothing, so taking one app does not load the others
     │   ├── registry.py     the apps in one list: settings, connection test, sync and cards of each
+    │   ├── history_sync.py  a history -> the database, the same for the four apps that download (upsert, one-hour overlap, one run at a time)
+    │   ├── download_queue.py  live downloads, the same for the four: a queue grouped by title with progress, the refresh command only while downloading
     │   ├── sonarr/         Sonarr (series): API client, settings, history sync, live state
     │   │   ├── __init__.py     the entry point: every sonarr.X used elsewhere
     │   │   ├── client.py       the API v3 client; errors never contain the key
     │   │   ├── settings.py     address and key, "connected", connection test
-    │   │   ├── sync.py         history -> the database (upsert, one-hour overlap)
+    │   │   ├── sync.py         what a record of its history means and what else its sync does; the rest is history_sync.py
     │   │   ├── live.py         the live state (queue, calendar, health; 3 s, cached a minute) plus the counts the sync stored
-    │   │   ├── progress.py     live downloads: the queue grouped into series with progress, the refresh command only while downloading
+    │   │   ├── progress.py     whose a record of its queue is and which episodes a download carries; the rest is download_queue.py
     │   │   ├── posters.py      provisional posters for series that are still downloading, from Sonarr itself; posters for Seerr requests
     │   │   ├── titles.py       the series with their TVDB/TMDB/IMDb ids, matched to Jellyfin series (links into the library)
     │   │   ├── api_data.py     its statistics for the API (/api/v1/arr/sonarr/stats)
@@ -1888,9 +1960,9 @@ jellyscope/
     │   │   ├── __init__.py     the entry point: every radarr.X used elsewhere
     │   │   ├── client.py       the API v3 client; errors never contain the key
     │   │   ├── settings.py     address and key, "connected", connection test
-    │   │   ├── sync.py         history -> the database (upsert, one-hour overlap)
+    │   │   ├── sync.py         what a record of its history means and what else its sync does; the rest is history_sync.py
     │   │   ├── live.py         the live state (queue, release calendar, health; 3 s, cached a minute) plus the counts the sync stored
-    │   │   ├── progress.py     live downloads: the queue grouped into movies with progress, the refresh command only while downloading
+    │   │   ├── progress.py     which movie a record of its queue is; the rest is download_queue.py
     │   │   ├── posters.py      provisional posters for movies that are still downloading, from Radarr itself; posters for Seerr requests
     │   │   ├── titles.py       the movies with their TMDB/IMDb ids (links into the library)
     │   │   ├── api_data.py     its statistics for the API (/api/v1/arr/radarr/stats)
@@ -1962,6 +2034,7 @@ jellyscope/
     │                        stats/books_listening.py, stats/books_library.py, stats/books_comparison.py: the same for reading and listening to books,
     │                        stats/prowlarr.py: indexer queries from the hourly sums, grabbed releases,
     │                        stats/genres.py: the genres watched and the genres of the video library,
+    │                        stats/forecast.py: in how many days a disk and the storage run out,
     │                        stats/year.py: the Year in review of a viewer and of the server)
     ├── insights.py         behaviour meets technique ← the core idea
     ├── langstats.py        language statistics
@@ -2022,8 +2095,7 @@ jellyscope/
     │   │   ├── overview.py   the overview: listening, the short chart, how it is played
     │   │   ├── compare.py    two periods side by side
     │   │   ├── insights.py   the full charts and what nobody listens to
-    │   │   ├── artist.py     an artist's page
-    │   │   └── details.py    what the artist and album pages share
+    │   │   └── artist.py     an artist's page
     │   ├── books/          the Books section (/books/...)
     │   │   ├── overview.py   the overview: reading and listening, the short chart, how it is played
     │   │   ├── compare.py    two periods side by side
@@ -2034,11 +2106,13 @@ jellyscope/
     │   ├── books_library.py a books library in the Library: Overview, Books, Activity
     │   ├── library_kinds.py libraries that are not video: their page and Library section
     │   ├── dashboards.py   custom dashboards (shared and My overview), shared partials
-    │   ├── library.py      library, titles, items, archive, images
+    │   ├── library.py      library, titles, items, images
+    │   ├── library_archive.py what is done with the archive: assigning, merging, deleting
     │   ├── users.py        users
     │   ├── history.py      playback history
     │   ├── network.py      the Network page and its map
-    │   ├── status.py       /health and /api/now-playing
+    │   ├── status.py       /health
+    │   ├── key_line.py     one API key's questions in a line of their own, four at a time
     │   ├── disks.py        the Disks card's forms: capacity, virtual disks, same-disk answers
     │   ├── arr.py          the *Arr pages: one per connected app (Sonarr, Radarr, Lidarr, Readarr, Bazarr, Prowlarr)
     │   ├── seerr.py        the Seerr page: requests, handling, who, watched
@@ -2089,7 +2163,9 @@ Seerr), the downloads you start with a button (GeoLite2, the detailed map)
 and the optional OpenStreetMap background of the map, it is the only
 connection to anything other than Jellyfin, so that is your call. Updating
 stays with `deploy/update.sh` (or the **Update and restart** button in that
-window, outside Docker; see [DEPLOY.md](DEPLOY.md)).
+window, outside Docker). Both take the newest release, not what `main` has
+beyond it; `UNRELEASED=1 bash deploy/update.sh` takes that too. See
+[DEPLOY.md](DEPLOY.md), *Updates*.
 
 ---
 
@@ -2102,7 +2178,7 @@ window, outside Docker; see [DEPLOY.md](DEPLOY.md)).
 | Collector reports 401 | Wrong API key. Create a new one in Jellyfin. |
 | Collector reports a connection error | Wrong Jellyfin address, or Jellyfin is not running. |
 | Analysis fails on every file | Jellyscope cannot see the paths Jellyfin reports. Set up Path mapping. |
-| Insights page is empty | Not enough history yet. Let it run for a few days. |
+| Insights page is empty, or *Storage nobody uses* lists nearly everything | Not enough history yet. Let it run, or [import](#history-import) what you have; the card says since when the history tells. |
 | Charts and library are both empty | The library sync has not run yet. |
 | Everyone was signed out | The signing key changed; see `SECRET_KEY` in [Configuration](#configuration). |
 | The **Update and restart** button will not update | The message names what is in the way, or quotes git. When 1.9.5 or 1.10.0 under supervisord says there are local changes over a clean folder, the app has no `HOME` of its own; see [DEPLOY.md](DEPLOY.md#when-it-will-not-start). |

@@ -25,6 +25,15 @@ services:
     container_name: jellyscope
     restart: unless-stopped
 
+    # What the app prints, a line for every request. Docker keeps it without an
+    # end by default - hundreds of megabytes a year. The app's own log
+    # (Settings -> Log) turns by itself.
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
     ports:
       # BIND=127.0.0.1 (the default) means "only through a reverse proxy".
       # Without a proxy put BIND=0.0.0.0 into `.env`, so the app can be
@@ -61,8 +70,8 @@ services:
       SECURE_COOKIES: "${SECURE_COOKIES:-0}"
       FORWARDED_ALLOW_IPS: "${FORWARDED_ALLOW_IPS:-}"
 
-      # For the times in charts and in the history. Without it the container
-      # runs in UTC and the evening peak moves by two hours.
+      # For the times in charts and in the history. Set your own in `.env`;
+      # Settings -> General has a time zone too, and that one wins.
       TZ: "${TZ:-Europe/Prague}"
 
     volumes:

@@ -14,10 +14,9 @@ The first one was guarded from the start, the other two were not. CodeQL
 found it (`py/clear-text-storage-sensitive-data`) and was right: the care was
 in one place and missing a bit further on.
 
-On Windows `chmod` sets no rights - so the test watches that the application
-**asks** for them, and on Linux it also checks how the file really ended up.
-Live use runs on Linux, development was on Windows; the test must hold on
-both, otherwise someone turns it off.
+And a full disk must not cost the password: the file is written whole or not at all (22 Dec 2026).
+
+Rights are checked on Linux only: Windows has none, the access to the folder holds there.
 
 Run:
     .venv/bin/python tests/test_file_permissions.py
@@ -53,19 +52,6 @@ def check(condition: bool, label: str) -> None:
         failures += 1
 
 
-# On Windows chmod sets nothing, so the rights alone would not prove the test.
-# So we watch the calls - and on Linux we then ask the file itself too.
-calls: list[tuple[str, int]] = []
-original_chmod = Path.chmod
-
-
-def watched_chmod(self, mode, *a, **kw):  # noqa: ANN001
-    calls.append((self.name, mode))
-    return original_chmod(self, mode, *a, **kw)
-
-
-Path.chmod = watched_chmod  # type: ignore[method-assign]
-
 db.init_db()
 
 print("--- database.json: it holds the database password ---")
@@ -77,24 +63,82 @@ file = dialect.config_path(Path(_tmp))
 check(file.is_file(), "the file came about")
 check("tajne-heslo" in file.read_text(encoding="utf-8"),
       "the password really is in it (hence the rights)")
-check(("database.json", 0o600) in calls, "the application asked for the rights 600")
 if POSIX:
     check(oct(file.stat().st_mode)[-3:] == "600",
           f"and the file has them ({oct(file.stat().st_mode)[-3:]})")
 
 print()
+print("--- database.json on a full disk, behind a link, mounted by itself ---")
+# The file was cut to nothing and then written: with the disk full nothing was left of it - the next start was the
+# outage page, and the only copy of the password was gone (the audit of 22 Dec 2026, A3-18).
+import errno  # noqa: E402
+
+real_fdopen = os.fdopen
+
+
+class FullDisk:
+    """A file on a disk with no room: it opens, nothing can be written into it."""
+
+    def __init__(self, descriptor, *a, **kw):  # noqa: ANN001
+        self.file = real_fdopen(descriptor, *a, **kw)
+
+    def __enter__(self):  # noqa: ANN204
+        return self
+
+    def __exit__(self, *a):  # noqa: ANN002, ANN204
+        self.file.close()
+
+    def write(self, text: str) -> int:
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+
+before = file.read_text(encoding="utf-8")
+os.fdopen = FullDisk  # type: ignore[misc, assignment]
+try:
+    dialect.save_config(Path(_tmp), dialect.DatabaseConfig(kind=dialect.POSTGRES, password="another"))
+    outcome = "saved"
+except OSError as error:
+    outcome = error.strerror
+finally:
+    os.fdopen = real_fdopen  # type: ignore[misc]
+check(outcome == "No space left on device" and file.read_text(encoding="utf-8") == before,
+      f"the old file stays whole ({outcome}, {file.stat().st_size} bytes)")
+check([p.name for p in file.parent.glob("*.partial")] == [], "and nothing half-written is left beside it")
+
+elsewhere = Path(_tmp) / "elsewhere.json"
+file.replace(elsewhere)
+if POSIX:
+    file.symlink_to(elsewhere)
+    dialect.save_config(Path(_tmp), config)
+    check(file.is_symlink() and "tajne-heslo" in elsewhere.read_text(encoding="utf-8"), "a link stays a link, its file is written")
+    file.unlink()
+elsewhere.replace(file)
+real_replace = Path.replace
+
+
+def mounted(self, target):  # noqa: ANN001, ANN201
+    raise OSError(errno.EBUSY, "Device or resource busy")
+
+
+Path.replace = mounted  # type: ignore[method-assign]
+try:
+    dialect.save_config(Path(_tmp), dialect.DatabaseConfig(kind=dialect.POSTGRES, password="on-its-own-mount"))
+finally:
+    Path.replace = real_replace  # type: ignore[method-assign]
+check("on-its-own-mount" in file.read_text(encoding="utf-8") and not list(file.parent.glob("*.partial")),
+      "a file mounted into a container by itself is written in place")
+dialect.save_config(Path(_tmp), config)
+
+print()
 print("--- a backup: the whole database in one file ---")
 backups = Path(_tmp) / "backups"
 db.set_setting("backup_path", str(backups))
-calls.clear()
 result = asyncio.run(tasks._run_backup())
 check(result.get("status") == "ok", f"the backup ran ({result.get('message', '')})")
 
 if result.get("status") == "ok":
     backup = Path(result["file"])
     check(backup.is_file(), f"the file is on the disk ({backup.name})")
-    check(any(name == backup.name and mode == 0o600 for name, mode in calls),
-          "the application asked for the rights 600")
     if POSIX:
         check(oct(backup.stat().st_mode)[-3:] == "600",
               f"and the file has them ({oct(backup.stat().st_mode)[-3:]})")
@@ -109,8 +153,8 @@ original_connect = tasks.sqlite3.connect
 
 
 def watched_connect(target, *a, **kw):  # noqa: ANN001
-    """The rights of a backup's file at the moment SQLite opens it to copy into it."""
-    if Path(str(target)).name.startswith("jellyscope-"):
+    """The rights of a backup's file at the moment SQLite opens it to copy into it (the check of the copy opens an address)."""
+    if not kw.get("uri") and Path(str(target)).name.startswith("jellyscope-"):
         modes_while_copying.append(oct(Path(target).stat().st_mode)[-3:] if Path(target).exists() else "none")
     return original_connect(target, *a, **kw)
 
@@ -118,7 +162,7 @@ def watched_connect(target, *a, **kw):  # noqa: ANN001
 tasks.sqlite3.connect = watched_connect
 try:
     result = asyncio.run(tasks._run_backup())
-    safety = tasks._backup_before_restore(db.database_config())
+    safety = tasks.make_backup(Path(tasks.backup_folder(tasks.BACKUP_BEFORE_RESTORE)), tasks.BACKUP_BEFORE_RESTORE)
 finally:
     tasks.sqlite3.connect = original_connect
 if POSIX:
@@ -352,6 +396,9 @@ print()
 print("--- on Windows it must not fail ---")
 # `chmod` sets no rights there and for some files it can even raise an error.
 # Were it not caught, the database settings would not be stored at all.
+original_chmod = Path.chmod
+
+
 def exploding_chmod(self, mode, *a, **kw):  # noqa: ANN001
     raise OSError("chmod tu není")
 

@@ -1,14 +1,12 @@
-"""A small JSON interface: /health and /api/now-playing.
+"""A small JSON interface: /health.
 
 A part of the web package (see jellyscope/web/__init__.py)."""
 from __future__ import annotations
 
-from typing import Any
-
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Request
 
 from .. import __version__, access, collector, db, formatting, scanner, stats
-from .base import STARTED_AT, _self_refresh, change_markers, current_account, require_login
+from .base import STARTED_AT, _self_refresh, change_markers, current_account
 
 router = APIRouter()
 
@@ -33,6 +31,7 @@ def health(request: Request):
 
     versions = scanner.versions()
     last_poll = db.get_setting(collector.LAST_POLL_KEY, "")
+    playing = stats.active_session_count() if access.account_sees(account, "now_playing") else None
     return {
         **basics,
         # The version of the running process. The waiting room after an update waits
@@ -44,8 +43,8 @@ def health(request: Request):
         "last_poll": last_poll,
         # The left panel's "Last run" as it writes it (in the reader's language), so an open page can keep it current.
         "last_poll_text": formatting.relative_human(last_poll) if last_poll else "",
-        # How much is being watched right now - only with the right "Now playing".
-        **({"active_sessions": stats.active_session_count()} if access.account_sees(account, "now_playing") else {}),
+        # How much is being watched right now - only with the right "Now playing"; the text is the left panel's again.
+        **({"active_sessions": playing, "active_text": formatting.plural("{n} active playbacks", playing)} if playing is not None else {}),
         "task_running": scanner.is_scan_running(),
         "stop_pending": scanner.stop_requested(),
         "progress": scanner.progress(),
@@ -60,18 +59,3 @@ def health(request: Request):
         # (Settings -> Interface): switched off, no page asks for them.
         **({"markers": change_markers(account, versions)} if _self_refresh() else {}),
     }
-
-
-@router.get("/api/now-playing")
-def api_now_playing(account: dict[str, Any] = Depends(require_login)):
-    """The plays running right now as JSON for whoever is signed in (outside the API with keys).
-
-    With hidden names anonymised like the "Now playing" page - raw data with
-    names, devices and IP addresses used to be here.
-    """
-    # Music and books only with "who listened" and "who read".
-    sessions = access.visible_plays(stats.active_sessions(), account)
-    # Where somebody connects from belongs to Network's "...where they watch from", not to "Now playing".
-    if not access.account_sees(account, "network_origin"):
-        sessions = [{k: v for k, v in r.items() if k not in access.ADDRESS_KEYS} for r in sessions]
-    return access.anonymise_for({"sessions": sessions}, account)

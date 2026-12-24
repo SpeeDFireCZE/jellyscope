@@ -1,7 +1,7 @@
 """The demo's made-up Lidarr: the demo's albums (demo_world.albums) as Lidarr v3's API answers them.
 
 The demo (JELLYSCOPE_DEMO) shows Lidarr through its real code: the seed connects it at http://lidarr.demo and runs
-its real sync and counts (demo_apps.seed_apps), the page asks for the live state and the card "Stahuje se" for the
+its real sync and counts (demo_apps.seed_apps), the page asks for the live state and the card "Downloading" for the
 queue. `handler` answers them inside the process (httpx.MockTransport through demo_switch) in the shape of a real
 Lidarr (tests/lidarr_responses/, tests/_apps.py) - every path the package's client asks. The unit is the album:
 

@@ -166,9 +166,9 @@ print("--- the Playback Reporting plugin: only SELECT ---")
 # is sent in it does. Hence the safeguard.
 importer_code = "\n".join(code(f"importers/{p.name}") for p in sorted((PACKAGE / "importers").glob("*.py")))
 posts = re.findall(r"_client\.post\(", importer_code)
-check(len(posts) == 2, f"POST is only in two places (there are {len(posts)})")
-check(importer_code.count("read_only(") >= 3,
-      "both calls go through the read_only() safeguard")
+check(len(posts) == 1, f"POST is only in one place (there are {len(posts)})")
+check('"CustomQueryString": read_only(' in importer_code,
+      "it goes through the read_only() safeguard")
 
 check(read_only("SELECT * FROM PlaybackActivity") == "SELECT * FROM PlaybackActivity",
       "SELECT passes")

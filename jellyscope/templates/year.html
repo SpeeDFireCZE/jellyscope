@@ -142,7 +142,7 @@
     {{ counted(story.binge.episodes, _n("{n} episodes", story.binge.episodes), " year-punch") }}
     <div class="year-frames" aria-hidden="true">{% for number in range([story.binge.episodes, 12] | min) %}<span class="year-frame" style="--i: {{ number }}"></span>{% endfor %}</div>
     <p class="year-line year-strong">{{ story.binge.title }}</p>
-    <p class="year-line">{{ story.binge.day | czech_date }}</p>
+    <p class="year-line">{{ story.binge.day | date }}</p>
     {% if server and story.binge.who %}<p class="year-line">{{ _("Played by {name}").format(name=story.binge.who) }}</p>{% endif %}
     {% if story.binge.episodes <= 3 %}{% set binge_quip = _("Just one more episode...") %}
     {% elif story.binge.episodes <= 6 %}{% set binge_quip = _("Sleep can wait.") %}
@@ -178,13 +178,13 @@
         <div class="year-ticket year-ticket-first">
             <p class="year-ticket-label">{{ _("The first title of the year") }}</p>
             <p class="year-ticket-title">{{ story.first.title }}</p>
-            <p class="year-ticket-date">{{ story.first.at[:10] | czech_date }}</p>
+            <p class="year-ticket-date">{{ story.first.at | date }}</p>
             {% if server and story.first.who %}<p class="year-ticket-who">{{ _("Played by {name}").format(name=story.first.who) }}</p>{% endif %}
         </div>
         <div class="year-ticket year-ticket-last">
             <p class="year-ticket-label">{{ _("The last one so far") }}</p>
             <p class="year-ticket-title">{{ story.last.title }}</p>
-            <p class="year-ticket-date">{{ story.last.at[:10] | czech_date }}</p>
+            <p class="year-ticket-date">{{ story.last.at | date }}</p>
             {% if server and story.last.who %}<p class="year-ticket-who">{{ _("Played by {name}").format(name=story.last.who) }}</p>{% endif %}
         </div>
     </div>

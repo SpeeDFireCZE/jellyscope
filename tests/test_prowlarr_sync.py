@@ -257,7 +257,7 @@ check(sums()[("2026-11-15 09:00:00", QUERY["indexerId"], QUERY["data"]["source"]
 
 print()
 print("--- C) pages, interruptions, a history that changes during the read ---")
-check(prowlarr.delete_data() == len(HISTORY) + 7 and prowlarr.event_count() == 0 and (mark(), mark_time()) == ("", "")
+check(asyncio.run(prowlarr.delete_downloaded_data()) == len(HISTORY) + 7 and prowlarr.event_count() == 0 and (mark(), mark_time()) == ("", "")
       and prowlarr.sync_state()["result"] == "" and db.query_all("SELECT 1 FROM prowlarr_indexer") == [],
       "deleting the data empties the three tables, both marks and the state")
 sync.PAGE_SIZE = 5
@@ -275,7 +275,7 @@ def fail_on_third(request: httpx.Request) -> None:
         raise httpx.ConnectError("Connection refused", request=request)
 
 
-prowlarr.delete_data()
+asyncio.run(prowlarr.delete_downloaded_data())
 before_request.append(fail_on_third)
 failed = attempt()
 before_request.clear()
@@ -345,7 +345,7 @@ def added_before_third(request: httpx.Request) -> None:
         answers["history"] = [*BIG, *ADDED]
 
 
-prowlarr.delete_data()
+asyncio.run(prowlarr.delete_downloaded_data())
 answers["history"] = list(BIG)
 before_request.append(added_before_third)
 requests.clear()
@@ -365,7 +365,7 @@ def flood_before_second(request: httpx.Request) -> None:
         answers["history"] = [*BIG, *FLOOD]
 
 
-prowlarr.delete_data()
+asyncio.run(prowlarr.delete_downloaded_data())
 answers["history"] = list(BIG)
 before_request.append(flood_before_second)
 requests.clear()
@@ -385,7 +385,7 @@ def influx_before_third(request: httpx.Request) -> None:
         answers["history"] = [*BIG, *INFLUX]
 
 
-prowlarr.delete_data()
+asyncio.run(prowlarr.delete_downloaded_data())
 answers["history"] = list(BIG)
 before_request.append(influx_before_third)
 requests.clear()
@@ -405,7 +405,7 @@ def added_after_records(request: httpx.Request) -> None:
         answers["history"] = [*answers["history"], following]
 
 
-prowlarr.delete_data()
+asyncio.run(prowlarr.delete_downloaded_data())
 answers["history"] = list(BIG)
 answers["po_zaznamech"] = added_after_records
 requests.clear()
@@ -415,7 +415,7 @@ check(sums() == ALL and run["new_count"] == len(BIG) and pages() == [str(i) for 
       f"a count computed only after the records (one event more): it reads on, no repeating from the start ({run}, pages {pages()})")
 check(synchronize() == {"new_count": 2, "total": 2} and sums() == expected([*BIG, *MEANWHILE]), "and the next run counts the events added meanwhile")
 # A server that returns at most three records per page however many are asked for: a short page is no end of the history.
-prowlarr.delete_data()
+asyncio.run(prowlarr.delete_downloaded_data())
 answers["history"] = list(BIG)
 answers["strop"] = 3
 requests.clear()
@@ -424,7 +424,7 @@ del answers["strop"]
 check(sums() == ALL and run == {"new_count": len(BIG), "total": len(BIG)} and pages() == [str(i) for i in range(1, 12)],
       f"a server that shortens the page: the history is read whole, the end is only an empty page ({run}, {len(pages())} pages)")
 # A history longer than how many pages are read at most: an error, not a partial write (the mark would skip the rest).
-prowlarr.delete_data()
+asyncio.run(prowlarr.delete_downloaded_data())
 answers["history"] = list(BIG)
 sync.MAX_PAGES = 3
 failed = attempt()
@@ -433,7 +433,7 @@ check(bool(failed) and sums() == {} and mark() == "", f"more pages than may be r
 # Something disappears from the history during the read (Prowlarr deletes old history by itself; with a deleted indexer
 # its events disappear too). The rest moves and a piece would be skipped - it is recognised by the count and read again.
 for label, rest in (("newest (a deleted indexer)", BIG[:-4]), ("oldest (a history clean-up)", BIG[4:])):
-    prowlarr.delete_data()
+    asyncio.run(prowlarr.delete_downloaded_data())
     answers["history"] = list(BIG)
     happened = {"yet": False}
 
@@ -450,7 +450,7 @@ for label, rest in (("newest (a deleted indexer)", BIG[:-4]), ("oldest (a histor
           and mark() == str(max(r["id"] for r in rest)),
           f"four {label} events disappeared during the read: it reads again from the start and the sums match what is left (pages {pages()})")
 # A history that changes on every read: after three attempts an error, nothing is written.
-prowlarr.delete_data()
+asyncio.run(prowlarr.delete_downloaded_data())
 shrinking = list(BIG)
 answers["history"] = list(shrinking)
 
@@ -487,7 +487,7 @@ def time_from_now(offset: timedelta) -> str:
 
 TOMORROW = [make(i + 1, time_from_now(timedelta(days=1, seconds=i)), elapsedTime="10", queryResults="1") for i in range(8)]
 TODAY = [make(9 + i, time_from_now(timedelta(hours=-1, seconds=i)), elapsedTime="10", queryResults="1") for i in range(12)]
-prowlarr.delete_data()
+asyncio.run(prowlarr.delete_downloaded_data())
 answers["history"] = list(TOMORROW)
 synchronize()
 answers["history"] = [*TOMORROW, *TODAY]
@@ -498,7 +498,7 @@ check(after_clock == {"new_count": 12, "total": 12} and sums() == expected([*TOM
 requests.clear()
 check(synchronize() == {"new_count": 0, "total": 0} and len(pages()) <= 3, f"and a further run without news does not read the whole history (pages {pages()})")
 # A server that does not sort from the newest (it ignores the sorting parameter): after the first run it would never find anything new.
-prowlarr.delete_data()
+asyncio.run(prowlarr.delete_downloaded_data())
 answers["history"] = list(BIG)
 answers["vzestupne"] = True
 requests.clear()
@@ -508,7 +508,7 @@ check(bool(failed) and sums() == {} and mark() == "" and pages() == ["1"],
       f"a server that sorts from the oldest: an error right on the first page, nothing written ({failed[:70]})")
 # A run with only events of an unknown kind: the mark stays (if Prowlarr renamed the kinds, the history must not be
 # thrown away silently) - a few such are fine, many are an error the admin notices.
-prowlarr.delete_data()
+asyncio.run(prowlarr.delete_downloaded_data())
 answers["history"] = list(BIG)
 synchronize()
 UNKNOWN = [make(NEWEST_ID + 100 + i, f"2026-11-15T14:{i // 60:02d}:{i % 60:02d}Z", "uplneNovyDruh") for i in range(100)]
@@ -537,7 +537,7 @@ without_time = synchronize()
 check(without_time == {"new_count": 0, "total": 100} and mark() == str(NEWEST_ID + 699) and prowlarr.sync_state()["result"] == "ok",
       f"a hundred queries with an unreadable time: they are skipped, but they are no \"unknown events\" ({without_time})")
 # The count of counted events must match the tables even when a grabbed release is not inserted (it is there already).
-prowlarr.delete_data()
+asyncio.run(prowlarr.delete_downloaded_data())
 answers["history"] = list(BIG)
 synchronize()
 with db.connect() as conn:
@@ -557,7 +557,7 @@ check(prowlarr.event_count() == in_tables == int(db.get_setting("arr_prowlarr_co
 # and pages of one record (by the neighbouring pages).
 SAME_SECOND = [make(2000 + i, "2026-11-15T18:00:00Z", elapsedTime="10", queryResults="1") for i in range(12)]
 for label, cap, page_list in (("events in the same second", None, ["1"]), ("pages of one record", 1, ["1", "2"])):
-    prowlarr.delete_data()
+    asyncio.run(prowlarr.delete_downloaded_data())
     answers["history"] = list(SAME_SECOND) if cap is None else list(BIG)
     answers["vzestupne"] = True
     if cap:
@@ -571,7 +571,7 @@ for label, cap, page_list in (("events in the same second", None, ["1"]), ("page
 # Two processes over one database (two Jellyscope instances): both read the same new events. Only one may write
 # them - the mark moves only from the value the run started with; the second writes nothing.
 for label, start in (("the first run", []), ("a further run", BIG)):
-    prowlarr.delete_data()
+    asyncio.run(prowlarr.delete_downloaded_data())
     answers["history"] = list(start)
     synchronize()
     answers["history"] = [*BIG, *MORE]
@@ -597,7 +597,7 @@ for label, start in (("the first run", []), ("a further run", BIG)):
     check(second_process is not None and second_process.template is services.SYNC_ALREADY_RUNNING and (sums(), grabbed()) == before
           and mark() == "999999" and prowlarr.sync_state()["result"] != "error",
           f"{label}: another process moved the mark meanwhile - this run adds nothing and reports \"already running\", not an error")
-prowlarr.delete_data()
+asyncio.run(prowlarr.delete_downloaded_data())
 answers["history"] = [*BIG, make(NEWEST_ID + 50, "2026-11-15T13:00:00Z", "indexerInfo"), make(NEWEST_ID + 51, "2026-11-15T13:01:00Z", "novyDruh")]
 unknown = synchronize()
 check(unknown == {"new_count": len(BIG), "total": len(BIG) + 2} and mark() == str(NEWEST_ID + 51) and sums() == ALL,
@@ -652,7 +652,7 @@ check(sums() == {**{(h, A if i == OLD["id"] else i, a, d): v for (h, i, a, d), v
 del answers["indexer"]
 check(synchronize() == {"new_count": 0, "total": 0} and indexer_names()[A] == (OLD["name"], 1), "a further run does not touch the indexer set aside")
 # An indexer with the same number and name is still the same one: a restore from a backup moves nothing (see above, "the numbers started again").
-prowlarr.delete_data()
+asyncio.run(prowlarr.delete_downloaded_data())
 answers["history"] = list(BIG)
 synchronize()
 sync.PAGE_SIZE = 1000
@@ -749,67 +749,6 @@ try:
 except prowlarr.ProwlarrError as error:
     without_address = str(error)
 check(bool(without_address), "a Prowlarr without an address is not synced")
-
-print()
-print("--- after the conversion to English names (database step 2) ---")
-# The sums cannot be counted again and the marks say what is in them: a sync right after the conversion counts
-# only what came after the mark. The old shape is made from today's by the map turned around.
-from datetime import datetime, timedelta  # noqa: E402
-
-from jellyscope import schema_names  # noqa: E402
-
-answers.clear()
-requests.clear()
-before_request.clear()
-answers["history"] = list(HISTORY)
-connect_prowlarr(KEY)
-prowlarr.delete_data()
-synchronize()
-
-
-def english_sums() -> dict[tuple, tuple]:
-    return {(r["hour"], r["indexer_id"], r["app"], r["kind"]): (r["event_count"], r["failed_count"], r["response_sum"],
-                                                                 r["response_count"], r["with_results"])
-            for r in db.query_all("SELECT * FROM prowlarr_hour")}
-
-
-def english_setting(key: str) -> str:
-    db.forget_settings()
-    return db.get_setting(key, "")
-
-
-before_sums, before_grabs = english_sums(), db.query_value("SELECT COUNT(*) FROM prowlarr_grab")
-before_marks = {k: english_setting(k) for k in ("arr_prowlarr_last_id", "arr_prowlarr_last_event_at", "arr_prowlarr_counted")}
-renames = {t.new: t for t in schema_names.TABLES if t.new.startswith("prowlarr_")}
-with db.connect() as conn:                 # the tables, the kinds and the keys as the dev before step 2 had them
-    old_column = {new: {n: o for o, n in t.columns.items()} for new, t in renames.items()}
-    conn.execute("UPDATE prowlarr_hour SET kind = 'dotaz' WHERE kind = 'query'")
-    conn.execute("UPDATE prowlarr_grab SET method = 'presmerovani' WHERE method = 'redirect'")
-    for new, table in renames.items():
-        for index in table.indexes.values():
-            conn.execute(f"DROP INDEX IF EXISTS {index}")
-        if table.old != new:
-            conn.execute(f"ALTER TABLE {new} RENAME TO {table.old}")
-        for column in conn.table_columns(table.old):
-            if column in old_column[new]:
-                conn.execute(f"ALTER TABLE {table.old} RENAME COLUMN {column} TO {old_column[new][column]}")
-    for old, new in schema_names.SETTING_KEYS.items():
-        if new.startswith("arr_prowlarr_"):
-            conn.execute("UPDATE settings SET key = ? WHERE key = ?", (old, new))
-    conn.commit()
-db.init_db()
-check(english_sums() == before_sums and db.query_value("SELECT COUNT(*) FROM prowlarr_grab") == before_grabs
-      and {k: english_setting(k) for k in before_marks} == before_marks and bool(before_sums),
-      f"converted: the sums, the grabbed releases and the marks as they were ({len(before_sums)} sums)")
-again = synchronize()
-check(again["new_count"] == 0 and english_sums() == before_sums, f"the sync right after the conversion counts nothing twice ({again})")
-later = (datetime.strptime(newest_time(HISTORY), "%Y-%m-%d %H:%M:%S") + timedelta(minutes=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
-answers["history"] = [*HISTORY, make(9_000_001, later)]
-more = synchronize()
-total = sum(v[0] for v in english_sums().values())
-check(more["new_count"] == 1 and total == sum(v[0] for v in before_sums.values()) + 1
-      and english_setting("arr_prowlarr_counted") == str(int(before_marks["arr_prowlarr_counted"] or 0) + 1),
-      f"and the next event is counted once, the count goes on ({more}, {total})")
 
 print()
 print(f"DONE - failures: {failures}")

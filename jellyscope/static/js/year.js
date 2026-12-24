@@ -31,7 +31,9 @@
 
     var story = document.querySelector(".year-story");
     var slides = story ? Array.prototype.slice.call(story.querySelectorAll(".year-slide")) : [];
-    if (!slides.length) {
+    // A browser that does not know `inset` (a TV of 2021 or 2022) would show an empty screen instead of the story: there
+    // the page stays as it came, a column of cards.
+    if (!slides.length || !(window.CSS && CSS.supports && CSS.supports("inset", "0px"))) {
         return;
     }
     var reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -288,14 +290,15 @@
     function showSound() {
         var on = soundOn();
         sound.setAttribute("aria-pressed", on ? "true" : "false");
-        sound.replaceChildren(icon(on ? ICONS.sound : ICONS.mute));
+        sound.textContent = "";
+        sound.appendChild(icon(on ? ICONS.sound : ICONS.mute));
         musicSwitch.setAttribute("aria-checked", on ? "true" : "false");
     }
 
     function showPause() {
         pause.textContent = playing ? "❚❚" : "▶";
         pause.setAttribute("aria-label", (playing ? story.dataset.labelPause : story.dataset.labelPlay) || "");
-        story.classList.toggle("year-paused", !started || !playing || holding);
+        story.classList.toggle("year-paused", !started || !playing || holding || document.hidden);
     }
 
     // Start: the countdown runs (CSS on .year-started), the bar fills, the music plays.
@@ -406,8 +409,12 @@
         }
     });
     close.addEventListener("click", leave);
-    // A hidden tab: the bar stands still (the browser holds the animations), so does the music.
+    // A hidden tab: the bar stands still, so does the music. The browser holds only what is drawn, not the time of an
+    // animation: a segment left half full was over on the way back and the slide turned at once. The question about
+    // the bar's width makes the browser take the pause in now - a hidden page draws nothing more.
     document.addEventListener("visibilitychange", function () {
+        showPause();
+        bar.getBoundingClientRect();
         if (music && document.hidden) {
             music.pause();
         } else if (music && playing && soundOn()) {
@@ -428,6 +435,9 @@
             event.preventDefault();
             start();
             show(index - 1);
+        } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+            event.preventDefault();             // a slide taller than the screen: the focus need not be on it
+            slides[index].scrollBy(0, event.key === "ArrowDown" ? 60 : -60);
         } else if (event.key === "Escape") {
             leave();
         }
@@ -447,10 +457,20 @@
             // an old browser: the release outside the story ends the hold at the next press
         }
     });
+    // After a finger's tap the browser sends a click to what lies under the finger by then: with "reduce motion" the
+    // next slide is there at once, and its Save as image was pressed.
+    var turned = 0;
+    story.addEventListener("click", function (event) {
+        if (Date.now() - turned < 300) {
+            event.preventDefault();
+            event.stopPropagation();
+        }
+    }, true);
     story.addEventListener("pointerup", function (event) {
         if (!press) {
             return;
         }
+        turned = Date.now();
         var moved = event.clientX - press.x;
         var tap = Date.now() - press.at <= TAP;
         var box = story.getBoundingClientRect();

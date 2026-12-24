@@ -15,40 +15,33 @@ from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Iterable, Mapping
-from datetime import UTC, datetime
 from typing import Any
 
-from .. import db, formatting
+from .. import db
 from ..jellyfin import id_without_dashes, id_forms
 from .periods import OLDEST_HISTORY, _as_period
-from .shared import _quantile
+from .shared import _local, _quantile, _time
 
 AVAILABLE = (4, 5)          # the title's state: partly available, available
+BLOCKLISTED = 6         # the title's state: on Seerr's blocklist (nobody may ask for it)
 DELETED = 7             # the title's state: it disappeared from the library (Seerr: DELETED)
 APPROVED = (2, 4, 5)      # the request's state: approved, failed (after approval), done
 DECLINED = 3
+COMPLETED = 5           # the request's state: done - the title (the seasons asked for) came into the library
 
 _COLUMNS = ("id, media_type, tmdb_id, jellyfin_id, title, is_4k, auto_request, status, media_status, requester_seerr_id, requester_name,"
             " requester_jellyfin_id,"
             " created_at, available_at, seen_pending, approved_at, deleted_at")
 
 
-def _time(text: str) -> datetime:
-    return datetime.strptime(text, db.TIME_FORMAT)
-
-
-def _local(text: str) -> datetime:
-    """A time from the database (UTC) in the app's zone."""
-    return _time(text).replace(tzinfo=UTC).astimezone(formatting.zone())
-
-
 def _in_library(request: dict[str, Any]) -> bool:
-    """The request's title is in the library and the request led to it.
+    """The request's title is in the library and the request led to it - the group "available" (seerr_group).
 
     A declined request does not count, even when the title is in the library: all requests for it share the title's
-    state, so a declined one would be "fulfilled" by someone else's request.
+    state, so a declined one would be "fulfilled" by someone else's request. Nor does one still waiting: for a further
+    season of a series the title's state speaks of the seasons that are there already.
     """
-    return request["media_status"] in AVAILABLE and request["status"] != DECLINED
+    return seerr_group(request["status"], request["media_status"]) == "available"
 
 
 def _items_by_id(ids: Iterable[str]) -> dict[tuple[str, str], list[str]]:
@@ -108,7 +101,7 @@ def _title_items(requests: list[dict[str, Any]]) -> dict[int, list[str]]:
 
 
 def _watching(requests: list[dict[str, Any]]) -> dict[int, str]:
-    """"Requested and watches?" for requests with the title in the library: {id: zadatel/jiny/nikdo}.
+    """"Requested and watches?" for requests with the title in the library: {id: requester/other/nobody}.
 
     A play counts with `watched_seconds > 0` (as with the viewers' statistics) and only after the request.
     """
@@ -217,20 +210,27 @@ def seerr_with_posters(rows: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]
     return result
 
 
-def seerr_events(days: Any = 30) -> dict[str, Any]:
-    """The period's requests (those deleted in Seerr too) with the local time, the requester's name and the result
-    of "Requested and watches?" - for all cards at once.
-
-    There is no poster from the library here: only the rows that are drawn need it (seerr_with_posters)."""
+def _period_requests(days: Any) -> list[dict[str, Any]]:
+    """The period's requests from the oldest (those deleted in Seerr too), with the requester's name."""
     period = _as_period(days)
     requests = [dict(r) for r in db.query_all(
         f"SELECT {_COLUMNS} FROM seerr_request WHERE created_at >= ? AND created_at < ? ORDER BY created_at, id",
         (period.since, period.until))]
     viewers = {id_without_dashes(r["id"]): (str(r["id"]), str(r["name"])) for r in db.query_all("SELECT id, name FROM users")}
+    for z in requests:
+        z["user_id"], z["user_name"] = viewers.get(z["requester_jellyfin_id"]) or ("", z["requester_name"])
+    return requests
+
+
+def seerr_events(days: Any = 30) -> dict[str, Any]:
+    """The period's requests with the local time, the requester's name and the result of "Requested and watches?" - for
+    all cards at once.
+
+    There is no poster from the library here: only the rows that are drawn need it (seerr_with_posters)."""
+    requests = _period_requests(days)
     watching = _watching(requests)
     for z in requests:
         z["local"] = _local(z["created_at"])
-        z["user_id"], z["user_name"] = viewers.get(z["requester_jellyfin_id"]) or ("", z["requester_name"])
         z["watching"] = watching.get(z["id"])
     return {"requests": requests}
 
@@ -280,24 +280,29 @@ def seerr_requesters(days: Any = 30, analysis: dict[str, Any] | None = None) -> 
         row["declined"] += z["status"] == DECLINED
         row["available"] += _in_library(z)
         row["watched_it_self"] += z["watching"] == "requester"
-    return sorted(people.values(), key=lambda r: (-r["count"], r["user_name"]))
+    # Equal counts by the viewer's id: the names' order would tell who is who where names are hidden.
+    return sorted(people.values(), key=lambda r: (-r["count"], str(r["user_id"] or ""), r["user_name"]))
+
+
+def seerr_group(status: Any, media_status: Any) -> str:
+    """One group per request, in the order: declined, failed, waiting, available, the title vanished from the library,
+    approved (not available yet). The webhooks tell the same states (webhooks/sources.seerr_state)."""
+    if status == DECLINED:
+        return "declined"
+    if status == 4:
+        return "failed"
+    if status == 1:
+        return "waiting"
+    if media_status in AVAILABLE:
+        return "available"
+    # A handled request whose title someone deleted from the library: "not available yet" would lie. A completed one
+    # stays such when the title is asked for again: the requests share it, and the new one takes it back to "pending".
+    return "removed" if media_status == DELETED or (status == COMPLETED and media_status) else "approved"
 
 
 def _group(request: dict[str, Any]) -> str:
-    """One group per request, in the order: deleted in Seerr, declined, failed, waiting, available, the title vanished
-    from the library, approved (not available yet)."""
-    if request["deleted_at"]:
-        return "deleted"
-    if request["status"] == DECLINED:
-        return "declined"
-    if request["status"] == 4:
-        return "failed"
-    if request["status"] == 1:
-        return "waiting"
-    if request["media_status"] in AVAILABLE:
-        return "available"
-    # A handled request whose title someone deleted from the library: "not available yet" would lie.
-    return "removed" if request["media_status"] == DELETED else "approved"
+    """The group of a stored request: one deleted in Seerr is a group of its own."""
+    return "deleted" if request["deleted_at"] else seerr_group(request["status"], request["media_status"])
 
 
 def seerr_handling(days: Any = 30, analysis: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -348,23 +353,32 @@ def seerr_watching(days: Any = 30, analysis: dict[str, Any] | None = None) -> di
     }
 
 
-def seerr_latest(days: Any = 30, limit: int = 100, analysis: dict[str, Any] | None = None) -> list[dict[str, Any]]:
-    """The period's requests from the newest - for the strip of posters "Latest requests".
-
-    With each how it ended (`group`, the same groups as seerr_handling), who requested and the poster from the
-    library if the title is in it (looked up only for the returned rows, not for all the period's requests). On the
-    same time the request's id decides (higher = newer), so that the order is the same every time.
+def _newest_first(requests: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Requests from the newest as the rows of a list: how each ended (`group`, see _group) and who asked. On the same
+    time the request's id decides (higher = newer), so that the order is the same every time.
 
     The request's id is under the key `request_id`, not `id`: the anonymising takes the `id` of a row with a name for
     a viewer's id (access.anonymise) and for a requester who is not a Jellyscope viewer it would make a link to a
-    page that does not exist.
+    page that does not exist."""
+    return [{"request_id": z["id"], "media_type": z["media_type"], "tmdb_id": z["tmdb_id"], "jellyfin_id": z["jellyfin_id"],
+             "title": z["title"], "group": _group(z), "created_at": z["created_at"], "is_4k": bool(z["is_4k"]),
+             "user_id": z["user_id"], "user_name": z["user_name"]}
+            for z in sorted(requests, key=lambda z: (z["created_at"], z["id"]), reverse=True)]
+
+
+def seerr_requests(days: Any = 30) -> list[dict[str, Any]]:
+    """All the period's requests from the newest, for the API: no poster and no look at who watched - over the years of
+    a big Seerr those are a second of work for rows that show neither."""
+    return _newest_first(_period_requests(days))
+
+
+def seerr_latest(days: Any = 30, limit: int = 100, analysis: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+    """The period's requests from the newest - for the strip of posters "Latest requests".
+
+    With each how it ended, who requested (_newest_first) and the poster from the library if the title is in it (looked
+    up only for the returned rows, not for all the period's requests).
     """
-    requests = sorted(_requests(days, analysis), key=lambda z: (z["created_at"], z["id"]), reverse=True)
-    return seerr_with_posters(
-        {"request_id": z["id"], "media_type": z["media_type"], "tmdb_id": z["tmdb_id"], "jellyfin_id": z["jellyfin_id"],
-         "title": z["title"], "group": _group(z), "created_at": z["created_at"], "is_4k": bool(z["is_4k"]),
-         "user_id": z["user_id"], "user_name": z["user_name"]}
-        for z in requests[:max(0, int(limit))])
+    return seerr_with_posters(_newest_first(_requests(days, analysis))[:max(0, int(limit))])
 
 
 def seerr_with_live(days: Any, fresh: Mapping[str, Any], analysis: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -377,7 +391,8 @@ def seerr_with_live(days: Any, fresh: Mapping[str, Any], analysis: dict[str, Any
     added. A stored request the page should hold and does not is gone from Seerr - deleted in Seerr, as the next sync
     marks it. The page speaks only for the ids from `span_from` up to its highest one: a request stored after the page
     went into the cache (a sync within its minute) is newer than all of it and is not gone, and an empty page marks
-    nothing. The older stored requests stay as they are. Returns `{"requests": [...]}`, an analysis seerr_latest
+    nothing. A request for a title on the blocklist is not gone either: Seerr leaves it out of the list (declined and
+    put on the blocklist, so that nobody asks again) and still has it. The older stored requests stay as they are. Returns `{"requests": [...]}`, an analysis seerr_latest
     takes; the other cards keep the stored requests. Nothing is changed in place: both inputs are shared.
     """
     period = _as_period(days)
@@ -389,7 +404,7 @@ def seerr_with_live(days: Any, fresh: Mapping[str, Any], analysis: dict[str, Any
         if z["id"] in live:
             continue
         gone = (span_from is not None and highest is not None and span_from <= z["id"] <= highest
-                and z["id"] not in seen and not z["deleted_at"])
+                and z["id"] not in seen and not z["deleted_at"] and z["media_status"] != BLOCKLISTED)
         merged.append({**z, "deleted_at": now} if gone else z)
     merged += [r for r in live.values() if period.since <= r["created_at"] < period.until]
     return {"requests": merged}

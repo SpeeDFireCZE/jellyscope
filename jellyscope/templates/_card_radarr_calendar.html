@@ -3,7 +3,7 @@
    Live from Radarr (cards_radarr.py, `d` = the live state for the account). The date
    carries the kind of release too (digital, on disc, in cinemas); "in the library" = Radarr
    has the file already. #}
-{% from "_macros.html" import link, row_class, whole_table_button with context %}
+{% from "_macros.html" import link, long_table with context %}
 <div class="card">
     <div class="card-head">
         <h2>{{ prefix }}{{ _(card.name) }}</h2>
@@ -14,21 +14,14 @@
     {% elif d.calendar is none %}
         <p class="chart-empty">{{ _("The calendar could not be loaded from the app.") }}</p>
     {% elif d.calendar %}
-    <div class="table-wrap"><table>
-        <tbody>
-        {% for c in d.calendar %}
-            <tr class="{{ row_class(loop.index, "arr") }}">
-                <td>{{ c.at | datetime }}</td>
-                <td class="strong">{% call link(c.detail_url) %}{{ c.title }}{% endcall %}</td>
-                <td class="muted">
-                    {% if c.kind == 'digital' %}{{ _("digital") }}{% elif c.kind == 'physical' %}{{ _("on disc") }}{% elif c.kind == 'cinema' %}{{ _("in cinemas") }}{% endif %}
-                    {% if c.has_file %}<span class="badge good">{{ _("in the library") }}</span>{% endif %}
-                </td>
-            </tr>
-        {% endfor %}
-        </tbody>
-    </table></div>
-    {{ whole_table_button(d.calendar | length, "arr") }}
+    {% call(c) long_table(d.calendar, where="arr") %}
+        <td>{{ (c.at | date) or "–" }}</td>
+        <td class="strong">{% call link(c.detail_url) %}{{ c.title }}{% endcall %}</td>
+        <td class="muted">
+            {% if c.kind == 'digital' %}{{ _("digital") }}{% elif c.kind == 'physical' %}{{ _("on disc") }}{% elif c.kind == 'cinema' %}{{ _("in cinemas") }}{% endif %}
+            {% if c.has_file %}<span class="badge good">{{ _("in the library") }}</span>{% endif %}
+        </td>
+    {% endcall %}
     {% else %}
         <p class="chart-empty">{{ _("Nothing comes out in the next 7 days.") }}</p>
     {% endif %}

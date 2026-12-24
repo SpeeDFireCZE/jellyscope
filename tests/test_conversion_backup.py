@@ -49,6 +49,9 @@ def check(condition: bool, label: str) -> None:
 
 NAMES = SimpleNamespace(TABLES=(TableRename("stara_tab", "new_tab", columns={"nazev": "name"}),),
                         SETTING_KEYS={}, VALUES={})
+# The made-up table counts as one of ours: another application's in a shared database are left out of the copy.
+known_tables = tasks._jellyscope_tables
+tasks._jellyscope_tables = lambda: known_tables() | {"stara_tab", "new_tab"}
 db.init_db()
 config = db.database_config()
 folder = Path(_tmp) / "zalohy-test"
@@ -236,9 +239,11 @@ answer = client.post("/settings/conversion-notice/close", follow_redirects=False
 check(answer.status_code == 303 and "data-conversion-notice" not in page("conv_admin"), "closed, it is gone")
 run("DELETE FROM settings WHERE key = 'conversion_notice_closed'")
 db.forget_settings()
-for leftover in folder.glob("*before-conversion*"):
-    leftover.unlink()
-check("data-conversion-notice" not in page("conv_admin"), "and when the backup file is gone, so is the stripe")
+client.post("/settings/backup/delete", data={"name": made[0].name})
+check(not made[0].exists() and "data-conversion-notice" not in page("conv_admin"), "deleted on the page, the stripe goes with it")
+run("DELETE FROM settings WHERE key = 'conversion_notice_closed'")
+db.set_setting("conversion_backup", json.dumps({"file": made[0].name, "until": (date.today() - timedelta(days=1)).isoformat()}))
+check("data-conversion-notice" not in page("conv_admin"), "and after its last day it is not said to be kept")
 
 print()
 print("--- the way back: the code of 1.8.4 restores the backup ---")

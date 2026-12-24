@@ -143,7 +143,7 @@ def prepare() -> tuple[dict, list[logging.LogRecord], float]:
     """demodata.prepare() the way run.py calls it: its counts, what it logged, how long it took."""
     first = len(RECORDS)
     started = time.perf_counter()
-    counts = demodata.prepare(quiet=True)
+    counts = demodata.prepare()
     took = time.perf_counter() - started
     return counts, RECORDS[first:], took
 
@@ -207,7 +207,7 @@ check(len(disk_days) >= 31 and disk_days[-1]["day"] == seed_day
 check(len(disk_days) >= 3 and all(d["free"] == d["total"] - d["library"] for d in disk_days)
       and disk_days[0]["free"] > disk_days[-2]["free"], "the free space is the capacity less the library, shrinking as it grew")
 for days in (7, 30, 365):
-    row = stats.disks_overview(days, stats.library_growth, stats.disk_growth)["disks"][0]
+    row = stats.disks_overview(days)["disks"][0]
     growth = stats.library_growth(days)
     check(row["source"] == "manual" and row["total"] and row["free"] and row["days_left"]
           and growth.get("free_space") == row["free"] and growth.get("days_left") == row["days_left"]
@@ -308,7 +308,7 @@ clean_database("earlier")
 original_load, original_seed = demo_apps.load_fakes, demo_apps.seed_apps
 demo_apps.load_fakes, demo_apps.seed_apps = (lambda: None), (lambda: {})
 try:
-    demodata.prepare(quiet=True)
+    demodata.prepare()
 finally:
     demo_apps.load_fakes, demo_apps.seed_apps = original_load, original_seed
 OLDER = "2"
@@ -330,6 +330,18 @@ check(list(summary) == [NAMES[key] for key in KEYS] and all(n > 0 for n in summa
 check(not lines(logged), f"it logs no warning and no error ({lines(logged)[:3]})")
 again, logged, took = prepare()
 check(again == {"items": 0, "plays": 0, "users": 0} and seven() == state, "the next start keeps what it made")
+# The demo 1.10.2 made (its content was number 14), updated: the start takes the episodes' TMDB ids (db._migrate), and Seerr's
+# page over a demo without them was a 500 until the next daily refresh.
+db.set_setting(demodata.CONTENT_KEY, "14")
+with db.connect() as conn:
+    conn.execute("ALTER TABLE items DROP COLUMN first_seen_at")
+db.init_db()
+db.forget_settings()
+prepare()
+visitor = TestClient(web.app, raise_server_exceptions=False)
+visitor.post("/login", data={"username": demodata.DEMO_USERNAME, "password": demodata.DEMO_PASSWORD}, follow_redirects=False)
+updated = {url: visitor.get(url).status_code for url in ("/seerr", "/dashboard", "/arr/sonarr")}
+check(set(updated.values()) == {200}, f"a demo made by 1.10.2 and updated opens Seerr and the overview ({updated})")
 
 print()
 print("--- (g) the daily refresh while the live cards are asked and Prowlarr's loop measures ---")

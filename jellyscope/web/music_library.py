@@ -23,6 +23,8 @@ from fastapi import Request
 from fastapi.responses import HTMLResponse
 
 from .. import access, cards_music
+from ..services import integer
+from ..stats import left_in
 from ..stats.music_library import ALBUM_SORTS, LIBRARY_CARDS, library_albums, library_listening, library_overview
 from .base import _context, templates
 from .periods import _days
@@ -53,31 +55,24 @@ def _card_data(overview: dict[str, Any], keys: tuple[str, ...]) -> dict[str, Any
     return data
 
 
-def _int(value: str | None) -> int | None:
-    try:
-        return int(value) if value else None
-    except ValueError:
-        return None
-
-
 def _albums_tab(request: Request, library: dict[str, Any]) -> dict[str, Any]:
     query = request.query_params
     search = (query.get("search") or "").strip()[:SEARCH_MAX]
     sort = query.get("sort") if query.get("sort") in ALBUM_SORTS else "added"
-    result = library_albums(library["id"], search=search, sort=sort, page=_int(query.get("page")) or 1)
+    result = library_albums(library["id"], search=search, sort=sort, page=integer(query.get("page")) or 1)
     albums = [{**album, "cover": cards_music.cover(album["id"], album["cover_tag"]),
                "link": cards_music.album_link(album["id"])} for album in result["albums"]]
-    return {"albums": albums, "search": search, "sort": sort, "page": result["page"],
+    return {"grid": albums, "search": search, "sort": sort, "page": result["page"],
             "pages": result["pages"], "total": result["total"]}
 
 
 def _activity_tab(request: Request, library: dict[str, Any], account: dict[str, Any]) -> dict[str, Any]:
     query = request.query_params
     # "Whole history" starts with the first listen, as everywhere in music.
-    days = cards_music.music_period(_days(request, _int(query.get("days")), query.get("since"), query.get("until")))
+    days = cards_music.music_period(_days(request, integer(query.get("days"), None), query.get("since"), query.get("until")))
     activity = library_listening(library["id"], days)
     if not access.account_sees(account, "music_who"):
-        activity["listeners"] = None
+        activity["people"] = None
         activity["recent"] = None
     else:
         activity["recent"] = [{**row, "link": cards_music.album_link(row["album_id"], row["item_id"])}
@@ -94,15 +89,15 @@ def library_page(request: Request, library: dict[str, Any], account: dict[str, A
     tabs = TABS if access.account_sees(account, AREA) else ("albums",)
     tab = request.query_params.get("tab")
     tab = tab if tab in tabs else tabs[0]
-    context: dict[str, Any] = {"library": library, "tab": tab, "tabs": tabs}
+    context: dict[str, Any] = {"library": library, "left": left_in(library["id"]), "tab": tab, "tabs": tabs}
     if tab == "albums":
         context.update(_albums_tab(request, library))
     elif tab == "activity":
         context.update(_activity_tab(request, library, account))
     else:
         overview = library_overview(library["id"])
-        context.update(overview=overview["numbers"], music_cards=_cards(),
-                       music_card_data=_card_data(overview, LIBRARY_CARDS))
+        context.update(overview=overview["numbers"], kind_cards=_cards(), card_keys=LIBRARY_CARDS,
+                       kind_card_data=_card_data(overview, LIBRARY_CARDS))
     return templates.TemplateResponse(request, "library/music.html", _context(request, account, **context))
 
 

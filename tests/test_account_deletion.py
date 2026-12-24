@@ -219,24 +219,24 @@ check("ctenar2" in question_text and "nejde vzít zpět" in question_text,
 
 print()
 print("--- two changes at once still leave one local administrator ---")
-# Two administrators demote (or delete) each other at the same moment: both checks used to see two local
-# administrators and both writes passed - nobody could open Settings. The barrier lets both checks run
-# before either change is written, the worst order the thread pool of the routes can produce.
+# Two administrators demote (or delete) each other at the same moment: both used to be checked first, saw two local
+# administrators, and both writes passed - nobody could open Settings. The barrier lets both requests read their
+# account before either change is written, the worst order the thread pool of the routes can produce.
 import threading  # noqa: E402
 
-real_local_admin_count = accounts.local_admin_count
+real_get = accounts.get
 
 
 def at_once(action, first: int, second: int) -> list[str]:
     barrier = threading.Barrier(2, timeout=5)
 
-    def counted() -> int:
-        count = real_local_admin_count()
+    def together(account_id: int) -> dict | None:
+        account = real_get(account_id)
         try:
             barrier.wait()
         except threading.BrokenBarrierError:
             pass
-        return count
+        return account
 
     refusals: list[str] = []
 
@@ -244,7 +244,7 @@ def at_once(action, first: int, second: int) -> list[str]:
         refusals.append(refused(action, account_id) if action is accounts.delete
                         else refused(action, account_id, False))
 
-    accounts.local_admin_count = counted
+    accounts.get = together
     try:
         threads = [threading.Thread(target=run, args=(account_id,)) for account_id in (first, second)]
         for thread in threads:
@@ -252,7 +252,7 @@ def at_once(action, first: int, second: int) -> list[str]:
         for thread in threads:
             thread.join(30)
     finally:
-        accounts.local_admin_count = real_local_admin_count
+        accounts.get = real_get
     return refusals
 
 

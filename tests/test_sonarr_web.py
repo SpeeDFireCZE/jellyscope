@@ -347,7 +347,7 @@ def recorded_with_limits(request: httpx.Request) -> httpx.Response:
 restore = substitute(sonarr, "SonarrClient", sonarr_client(recorded_with_limits))
 asyncio.run(registry.synchronize_all())   # the *Arr sync task counts (with the key D set)
 sonarr.live.CACHE.clear()
-sonarr.progress._memory = None      # the Downloading card reads the queue again
+sonarr.progress.QUEUE.memory = None      # the Downloading card reads the queue again
 asked.clear()
 limits.clear()
 s = admin.get("/arr/sonarr?days=365").text

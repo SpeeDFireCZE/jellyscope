@@ -125,7 +125,7 @@ def last_poll(minutes_ago: float) -> None:
     db.set_setting(collector.STATUS_KEY, "ok")
     db.set_setting(collector.ERROR_KEY, "")
     db.set_setting(collector.LAST_POLL_KEY,
-                   (NOW - timedelta(minutes=minutes_ago)).strftime(notifications.TIME_FORMAT))
+                   (NOW - timedelta(minutes=minutes_ago)).strftime(db.TIME_FORMAT))
     db.forget_settings()
 
 
@@ -224,7 +224,7 @@ print()
 print("--- the demo mode is not a fault ---")
 db.set_setting(collector.STATUS_KEY, "demo")
 db.forget_settings()
-stalled, _reason = notifications._collector_stalled()
+stalled = notifications.collector_state()["bad"]
 check(not stalled, "in the demo mode nothing is collected on purpose")
 last_poll(1)
 
@@ -243,22 +243,22 @@ def collector_error(text: str) -> None:
 db.set_setting("notify_quiet_minutes", "30")
 last_poll(1)
 collector_error("Jellyfin neodpovídá (timeout)")
-stalled, _reason = notifications._collector_stalled()
+stalled = notifications.collector_state()["bad"]
 check(not stalled, "an error a minute after the last successful query is not a fault yet")
 last_poll(40)
 collector_error("Jellyfin neodpovídá (timeout)")
-stalled, reason = notifications._collector_stalled()
+stalled, reason = (notifications.collector_state()[key] for key in ("bad", "reason"))
 check(stalled and "timeout" in reason, f"after the silence it is - and the reason is the error's text ({reason!r})")
 db.set_setting(collector.LAST_POLL_KEY, "")
 collector_error("Jellyfin odmítl klíč")
-stalled, _reason = notifications._collector_stalled()
+stalled = notifications.collector_state()["bad"]
 check(not stalled, "without a single successful query the silence counts from the first error - that is now")
-db.set_setting(notifications.ERROR_SINCE_KEY, (NOW - timedelta(minutes=40)).strftime(notifications.TIME_FORMAT))
+db.set_setting(notifications.ERROR_SINCE_KEY, (NOW - timedelta(minutes=40)).strftime(db.TIME_FORMAT))
 db.forget_settings()
-stalled, _reason = notifications._collector_stalled()
+stalled = notifications.collector_state()["bad"]
 check(stalled, "an error lasting over the silence is a fault even without a successful query")
 last_poll(1)
-notifications._collector_stalled()
+notifications.collector_state()
 check(db.get_setting(notifications.ERROR_SINCE_KEY, "") == "", "when the collector collects again, the error's start is forgotten")
 
 print()
@@ -329,12 +329,11 @@ sent.clear()
 outcome = asyncio.run(notifications.check())
 check(not sent and db.get_setting(notifications._state_key("collector"), "ok") == "ok",
       "every channel failed: the new state is not stored")
-check(outcome.get("status") == "error" and "failed" in outcome.get("message", "")
-      and not outcome.get("message", "").startswith("Sent"),
+check(outcome[0] == "error" and "failed" in str(outcome[1]) and not str(outcome[1]).startswith("Sent"),
       f"and the task does not claim it was sent ({outcome})")
 failing.clear()
 outcome = asyncio.run(notifications.check())
-check(len(sent) == 2 and outcome.get("status") == "ok", f"the next run delivers the alarm ({len(sent)}x, {outcome})")
+check(len(sent) == 2 and outcome[0] == "ok", f"the next run delivers the alarm ({len(sent)}x, {outcome})")
 sent.clear()
 asyncio.run(notifications.check())
 check(not sent, "and then it is quiet")

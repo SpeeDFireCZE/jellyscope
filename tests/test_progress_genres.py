@@ -147,7 +147,7 @@ with db.connect() as conn:
             (f"relace-{ident}", ident, db.utcnow(), db.utcnow(), seconds),
         )
 
-genres = {row["label"]: row for row in stats.user_genres("u1", 30)}
+genres = {row["label"]: row for row in stats.watched_genres(30, user_id="u1")}
 check(set(genres) == {"Akční", "Sci-Fi", "Drama"}, f"three genres: {set(genres)}")
 check(round(genres["Akční"]["hours"], 2) == 2.0, f"Akční 2 h ({genres['Akční']['hours']})")
 check(round(genres["Sci-Fi"]["hours"], 2) == 2.0, "Sci-Fi 2 h too (the same movie)")

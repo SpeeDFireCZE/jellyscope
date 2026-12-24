@@ -44,6 +44,7 @@ from .shared import (
     GRAB_WINDOW,
     UNKNOWN,
     _downloads,
+    _failed_downloads,
     _local,
     _pair_grabs,
     _quantile,
@@ -165,6 +166,7 @@ def _analysis(days: Any) -> dict[str, Any]:
         "upgrades": [i for i in imports if i["upgrade"] and in_period(i)],
         "grab_imports": grab_imports,
         "downloads": [d for d in downloads if in_period(d["grab"])],
+        "failed_downloads": _failed_downloads(grabs, [f for f in failed_by_end if in_period(f)]),
     }
 
 
@@ -384,38 +386,32 @@ def readarr_first() -> str:
                               (OLDEST_HISTORY,), default="") or "")
 
 
-def readarr_failures(days: Any = 30) -> int:
-    """How many downloads failed in the period."""
-    period = _as_period(days)
-    return int(db.query_value(
-        "SELECT COUNT(*) FROM readarr_event WHERE event_type = 'downloadFailed' AND happened_at >= ? AND happened_at < ?",
-        (period.since, period.until)) or 0)
+def readarr_failures(days: Any = 30, analysis: dict[str, Any] | None = None) -> int:
+    """How many downloads failed in the period - releases, as in readarr_indexer_reliability, not the items in them."""
+    return (analysis or _analysis(days))["failed_downloads"]
 
 
 # ---------------------------------------------------------------------------
 # Links into the library
 # ---------------------------------------------------------------------------
 
-def readarr_library(title_ids: Iterable[Any] | None = None) -> dict[int, dict[str, str]]:
+def readarr_library(title_ids: Iterable[Any]) -> dict[int, dict[str, str]]:
     """Readarr's books that have a counterpart in the books library: {the book's id in Readarr: its library data}.
 
     The value is `{"book_id", "cover_tag"}`: the book's id in Jellyfin and the fingerprint of its cover. The cards turn
     them into an address with the helpers of the books cards (cards_books.book_link, cover). There is no author page,
     so the author is always a text.
 
-    `title_ids` limits the search to the books the card really draws (a few dozen rows) - without them the whole
-    Readarr library would be looked up on every page load. Without them (`None`) all books. A book that is not in the
-    library is not in the result: the card leaves it without a link (a link leading nowhere is worse than none).
+    Only for `title_ids`, the books the card really draws (a few dozen rows) - the whole Readarr library would be
+    looked up on every page load otherwise. A book that is not in the library is not in the result: the card leaves it
+    without a link (a link leading nowhere is worse than none).
 
     It pairs by the Jellyfin id stored with Readarr's books (arr/readarr/titles.py: by ISBN, else by title and author),
     never by name here. A pairing is recomputed on every sync, so one can be stale in between: a book that has gone
     missing from the library meanwhile (`missing`) does not count.
     """
-    if title_ids is None:
-        rows = db.query_all("SELECT title_id, jellyfin_id FROM readarr_title WHERE jellyfin_id <> '' ORDER BY title_id")
-    else:
-        rows = db.query_all_in("SELECT title_id, jellyfin_id FROM readarr_title WHERE jellyfin_id <> '' AND title_id IN ({}) ORDER BY title_id",
-                               sorted({int(i) for i in title_ids if isinstance(i, int)}))
+    rows = db.query_all_in("SELECT title_id, jellyfin_id FROM readarr_title WHERE jellyfin_id <> '' AND title_id IN ({}) ORDER BY title_id",
+                           sorted({int(i) for i in title_ids if isinstance(i, int)}))
     books = {r["id"]: r["cover_tag"] for r in db.query_all_in(
         "SELECT id, cover_tag FROM book WHERE missing = 0 AND id IN ({}) ORDER BY id",
         sorted({r["jellyfin_id"] for r in rows}))}

@@ -3,17 +3,15 @@ r"""Radarr: the live downloads with progress (the card "Stahuje se").
 
 The card shows what Radarr downloads right now and how far it is, and refreshes itself. Radarr
 refreshes the progress from the download client only once a minute, so while something downloads
-Jellyscope sends it the command RefreshMonitoredDownloads - the only thing it sends to Radarr. Guarded:
+Jellyscope sends it the command RefreshMonitoredDownloads - the only thing it sends to Radarr. How the queue is read
+and remembered is shared (arr/download_queue.py) and guarded by tests/test_download_queue.py. Here, of Radarr's own:
 
 A) the client: the whole queue in one page and only with the fields used (the app's messages and
    paths are not read); the refresh command as a POST with the same protection of the key as a GET;
-B) grouping: queue records into downloads, downloads into blocks by movie; progress, state and the
-   order of blocks; a movie has no episodes;
-C) liveness: the rhythm 5 s / 60 s, the command only while downloading and at most once per read of
-   the queue, the cache, cancelling, an unavailable app;
-D) the library and the posters of movies in the queue;
-E) the card, its body and the slice;
-F) fixes from a review.
+B) grouping: queue records into downloads, downloads into blocks by movie; a movie has no episodes;
+C) the library and the posters of movies in the queue;
+D) the card, its body and the slice;
+E) fixes from a review; the quality, languages and indexer in the card.
 
 Radarr does not run: the queue is recorded from a real Radarr with a fake download client
 (tests/radarr_responses/queue_stahuje.json).
@@ -51,7 +49,7 @@ import httpx  # noqa: E402
 
 from _apps import RADARR_RESPONSES, no_network, card_html, recorded_response, login, connect_radarr, radarr_client  # noqa: E402
 from _package import substitute  # noqa: E402
-from jellyscope import access, accounts, cards, cards_base, cards_radarr, db, images, services, stats  # noqa: E402
+from jellyscope import access, accounts, cards, cards_radarr, db, images, stats  # noqa: E402
 from jellyscope.arr import radarr  # noqa: E402
 
 failures = 0
@@ -185,7 +183,7 @@ def movie(number: int, name: str, **changes: Any) -> dict[str, Any]:
 
 
 def blocks_of(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    return progress.blocks(records)
+    return progress.QUEUE.blocks(records)
 
 
 b = blocks_of(RADARR_QUEUE)
@@ -204,174 +202,12 @@ check(inception["client"] == "Klient s průběhem" and inception["protocol"] == 
       and inception["title_id"] == 6, f"a block carries the client, the protocol and the movie's id ({inception['client']}, {inception['tmdb_id']})")
 check(not any({"message", "statusMessages", "errorMessage", "outputPath"} & (set(x) | {k for d in x["downloads"] for k in d}) for x in b),
       "the app's messages do not get into the blocks")
-# `importBlocked` exists only in newer versions of the apps. Older ones report a stuck import as "completed
-# + importPending" with `trackedDownloadStatus` warning/error. Without a warning it is ordinary waiting for the import.
-finished = {s: blocks_of([record(status="completed", trackedDownloadState="importPending", trackedDownloadStatus=s, sizeleft=0)])[0]["state"]
-            for s in ("ok", "warning", "error", None)}
-check(finished == {"ok": "waiting_import", "warning": "stuck", "error": "stuck", None: "waiting_import"}
-      and blocks_of([record(trackedDownloadStatus="warning")])[0]["state"] == "downloading",
-      f"finished with a warning or an error at the import is stuck, without them it waits; what downloads keeps downloading ({finished})")
-# Two records of the same download (the same `downloadId`) are one download; two releases of the same movie are two.
-same = blocks_of([record(downloadId="A", size=1000, sizeleft=400), record(downloadId="A", size=1000, sizeleft=400)])[0]
-check((same["count"], same["size_bytes"], same["grabbed"], same["percent"]) == (1, 1000, 600, 60),
-      f"two records of one download: the size and the progress once ({same['count']}, {same['size_bytes']}, {same['percent']})")
-two = blocks_of([record(downloadId="A", size=1000, sizeleft=500, status="downloading", timeleft="00:10:00"),
-                 record(downloadId="B", size=3000, sizeleft=3000, status="paused", timeleft=None)])[0]
-check((two["percent"], two["state"], two["seconds_left"], two["count"], len(two["downloads"])) == (12, "downloading", 600, 2, 2),
-      f"a movie downloaded twice: one block, the progress from the sums, the state by the order ({two['percent']}, {two['state']}, {two['count']})")
-check(services.integer(float("inf")) == 0 and blocks_of([record(size=float("inf"), sizeleft=float("-inf"))])[0]["percent"] is None,
-      "infinity instead of a number (JSON allows it) is nonsense like any other, it does not bring the page down")
-VARIOUS_STATES = [movie(11, "E", status="completed", trackedDownloadState="importBlocked"),
-                  movie(12, "D", status="completed", trackedDownloadState="importPending"),
-                  movie(13, "C", status="paused"), movie(14, "B", status="queued"), movie(15, "A", status="downloading")]
-check([x["state"] for x in blocks_of(VARIOUS_STATES)] == ["downloading", "waiting_client", "paused", "waiting_import", "stuck"],
-      f"the order of blocks by state ({[x['state'] for x in blocks_of(VARIOUS_STATES)]})")
-ties = blocks_of([movie(21, "Zebra", timeleft="00:20:00"), movie(22, "alfa", timeleft="00:20:00"), movie(23, "Beta", timeleft="00:05:00")])
-check([x["title"] for x in ties] == ["Beta", "alfa", "Zebra"],
-      f"the same state: the shorter time left first, on a tie by the name regardless of case ({[x['title'] for x in ties]})")
-other_states = {(s, t): blocks_of([record(status=s, trackedDownloadState=t)])[0]["state"]
-                for s, t in (("delay", "downloading"), ("downloadClientUnavailable", "downloading"), ("completed", "importing"),
-                             ("completed", "failedPending"), ("failed", "failed"), ("warning", "downloading"), ("divny", "x"))}
-check(list(other_states.values()) == ["postponed", "client_not_responding", "importing", "stuck", "failed", "warnings", "divny"],
-      f"the other states; an unknown one as the app sent it ({list(other_states.values())})")
 without_title = blocks_of([record(movie=None, movieId=None, title="Vydani.2021.1080p")])[0]
 check((without_title["title"], without_title["title_id"], without_title["tmdb_id"]) == ("Vydani.2021.1080p", None, ""),
       "a record without a movie: a block with the release's name, without an id")
-check(len(blocks_of([record(movie=None, movieId=None, title="X", downloadId="N"), record(movie=None, movieId=None, title="Y", downloadId="N")])) == 2,
-      "two unpaired downloads are two blocks, even if they had the same download id")
-for size, left in ((0, 0), (100, 500), (100, -5), (None, None), ("x", "y")):
-    one_block = blocks_of([record(size=size, sizeleft=left)])[0]
-    check(one_block["percent"] is None or 0 <= one_block["percent"] <= 100, f"size {size!r}, left {left!r}: the progress within bounds ({one_block['percent']})")
-check([progress.seconds(x) for x in ("00:12:34", "1.02:03:04", "00:00:07.5000000", "", None, "x", 5)] == [754, 93784, 7, None, None, None, None],
-      "the time left in every shape")
-check(len(blocks_of([record(downloadId="M"), movie(2, "Dva", downloadId="M")])) == 2, "one download for two movies: two blocks")
 
 print()
-print("--- C) liveness: rhythm, the command only while downloading, the cache ---")
-clock = {"now": 1000.0}
-radarr.progress._now = lambda: clock["now"]
-live_queues: dict[str, Any] = {"radarr": RECORDED["radarr"], "command_fails": False, "down": False}
-
-
-def live_radarr(request: httpx.Request) -> httpx.Response:
-    path = request.url.path.split("/api/v3/", 1)[-1]
-    requests.append((request.method, path, dict(request.url.params), None, request.headers.get("X-Api-Key", ""), request.url.host))
-    if live_queues["down"]:
-        raise httpx.ConnectError("Connection refused", request=request)
-    if request.method == "POST":
-        return httpx.Response(500, text="nejde") if live_queues["command_fails"] else httpx.Response(201, json={"id": 1})
-    return httpx.Response(200, json=live_queues["radarr"])
-
-
-def move(seconds: float) -> None:
-    clock["now"] += seconds
-
-
-def commands() -> int:
-    return sum(r[0] == "POST" and r[1] == "command" for r in requests)
-
-
-def queue_reads() -> int:
-    return sum(r[0] == "GET" and r[1] == "queue" for r in requests)
-
-
-def read() -> dict[str, Any]:
-    return asyncio.run(radarr.download_state())
-
-
-async def in_one_loop(how_many: int) -> list[dict[str, Any]]:
-    return list(await asyncio.gather(*(radarr.download_state() for _ in range(how_many))))
-
-
-def cards_in_threads(how_many: int) -> None:
-    """Cards of several viewers at once: each in its own thread through live(), as when a page is drawn."""
-    threads = [threading.Thread(target=lambda: cards_base.live(radarr.download_state)) for _ in range(how_many)]
-    for thread in threads:
-        thread.start()
-    for thread in threads:
-        thread.join(10)
-
-
-restore_client = substitute(radarr, "RadarrClient", radarr_client(live_radarr))
-connect_radarr()
-requests.clear()
-s1 = read()
-check(s1["available"] and s1["live"] and s1["refresh"] == 5 and commands() == 0 and len(s1["blocks"]) == 4 and s1["more_count"] == 0,
-      f"the first read: something downloads, rhythm 5 s, no command is sent ({s1['refresh']}, {commands()})")
-move(5)
-read()
-# Since 23. 11. 2026 the command goes beside the read (a hung app must not cost two time limits): both in this read.
-check(commands() == 1 and queue_reads() == 2 and sorted(method for method, *_rest in requests[-2:]) == ["GET", "POST"],
-      "downloading: the next read sends the refresh command beside reading the queue")
-# The browser asks every 5 s measured on its side; the request arrives at the server a few ms earlier or later.
-# So the command goes with every real read of the queue - and thanks to the cache those are at least 4 s apart.
-move(4.99)
-read()
-check(commands() == 2 and queue_reads() == 3, f"a request a hair under 5 s: the queue is read and the command goes with it ({commands()})")
-move(1)
-read()
-read()
-check(commands() == 2 and queue_reads() == 3, "within 4 s it reads from the cache and sends no command")
-move(5)
-cards_in_threads(3)
-check(commands() == 3 and queue_reads() == 4, f"three viewers' cards at once: one request and one command ({queue_reads()}, {commands()})")
-move(5)
-asyncio.run(in_one_loop(3))
-check(commands() == 4 and queue_reads() == 5, f"three slices at once in one loop: one request and one command too ({queue_reads()}, {commands()})")
-before_pair = commands()
-for _ in range(4):
-    move(4.5)
-    read()               # the second viewer: a real read
-    move(0.5)
-    read()               # the first viewer: from the cache
-check(commands() - before_pair == 4, f"two viewers 4.5 s apart: the command with every read, not every other ({commands() - before_pair} in 20 s)")
-before_end = commands()
-live_queues["radarr"] = {**RECORDED["radarr"], "records": [], "totalRecords": 0}
-move(5)
-s = read()
-check(s["blocks"] == [] and not s["live"] and s["refresh"] == 60 and commands() == before_end + 1, "a cancelled download disappears at the next refresh, rhythm a minute")
-move(60)
-read()
-check(commands() == before_end + 1, "after a calm (an empty queue) no command is sent")
-live_queues.update(radarr=RECORDED["radarr"], command_fails=True)
-move(60)
-read()
-move(5)
-s = read()
-check(s["available"] and len(s["blocks"]) == 4 and commands() == before_end + 2, f"an error of the command does not stop reading the queue ({commands()})")
-live_queues.update(command_fails=False, down=True)
-move(5)
-s = read()
-# Since 23. 11. 2026 the first error during a download is retried at the fast rhythm: a single answer slower than the
-# short limit must not stop the live card for a minute. A second error in a row is calm.
-check(not s["available"] and s["refresh"] == progress.FAST_REFRESH,
-      f"the first error during a download: one more try at the fast rhythm ({s['refresh']})")
-move(progress.FAST_REFRESH)
-s = read()
-attempts = commands()
-move(60)
-read()
-check(not s["available"] and s["refresh"] == 60 and s["blocks"] == [] and "Connection refused" in s["error"] and KEY not in s["error"]
-      and commands() == attempts, f"the app does not answer: unavailable, a minute's rhythm; the next read sends no command any more ({s['error']})")
-live_queues["down"] = False
-db.set_setting("arr_radarr_url", "http://jinde.test")
-db.forget_settings()
-read()
-check(requests[-1][5] == "jinde.test", f"a change of the address in Settings: it reads from the new one at once, not from the cache ({requests[-1][5]})")
-db.set_setting("arr_radarr_url", "http://radarr.test")
-db.forget_settings()
-live_queues["radarr"] = {"records": [movie(100 + i, f"Film {i:02d}") for i in range(70)], "totalRecords": 250}
-move(10)
-s = read()
-check(len(s["blocks"]) == 60 and s["more_count"] == 10 and s["incomplete"], f"at most 60 blocks, the rest as a count; a queue over one page admits it ({len(s['blocks'])}, {s['more_count']}, {s['incomplete']})")
-live_queues["radarr"] = RECORDED["radarr"]
-move(10)
-read()
-check(radarr.progress.fresh_tmdb(6) == "27205" and radarr.progress.fresh_tmdb(999) == "",
-      "the movie's TMDB id from the queue read last (for the poster of a movie still downloading)")
-
-print()
-print("--- D) the library and the posters of movies in the queue ---")
+print("--- C) the library and the posters of movies in the queue ---")
 JPEG = b"\xff\xd8\xff\xe0" + b"jellyscope-test" * 8
 image: dict[str, Any] = {"body": JPEG, "code": 200}
 
@@ -391,6 +227,15 @@ def with_posters():
     return answer
 
 
+clock = {"now": 1000.0}
+progress.QUEUE.now = lambda: clock["now"]
+
+
+def fresh() -> None:
+    """The next read goes to the app, not to the memory (not even after an error, which is kept a minute)."""
+    clock["now"] += 61
+
+
 def fetched_posters() -> list[str]:
     return [r[1] for r in requests if r[1].startswith("mediacover/")]
 
@@ -401,8 +246,11 @@ def db_exec(sql: str, params: tuple = ()) -> None:
         conn.commit()
 
 
-restore_client()
 substitute(radarr, "RadarrClient", radarr_client(with_posters()))
+connect_radarr()
+asyncio.run(radarr.download_state())
+check(progress.fresh_tmdb(6) == "27205" and progress.fresh_tmdb(999) == "",
+      "the movie's TMDB id from the queue read last (for the poster of a movie still downloading)")
 now = db.utcnow()
 # Inception (6) is not in the library, The Matrix (5) is. Arrival (8) and Dune (9) are not in the list of
 # movies yet - only the queue just read knows them.
@@ -454,17 +302,12 @@ check(radarr.clean_up_posters() == 1 and not images.title_file("movie", "27205")
       and images.title_file("movie", "438631").exists(), "the movie arrived in the library: the clean-up deletes its provisional poster and leaves the others")
 
 print()
-print("--- E) the card Stahuje se, its body and the slice ---")
+print("--- D) the card Stahuje se, its body and the slice ---")
 check(len(cards_radarr.CARDS) == 24 and len(cards.ALL_CARDS) == 213,
       f"24 Radarr cards, 213 in the registry ({len(cards_radarr.CARDS)}, {len(cards.ALL_CARDS)})")
 check(cards_radarr.SECTIONS[0][1][:2] == ("live_numbers", "downloading"), "Stahuje se is the second card of the section Teď v aplikaci (now in the app)")
 accounts.create("viewer", "longpassword")                 # default permissions: it has the *Arr area, it is no admin
 viewer = login("viewer")
-
-
-def fresh() -> None:
-    """The next read goes to the app, not to the cache (not even after an error, which is kept a minute)."""
-    move(61)
 
 
 def whole_card(html: str, key: str) -> str:
@@ -548,44 +391,8 @@ check("Radarr · Stahuje se" in dashboard and dashboard.count('data-partial="/pa
       "on the dashboard the card with the app's prefix and with its slice")
 
 print()
-print("--- F) fixes from a review ---")
-# 1) An app that does not answer is not tried again within a minute. A success holds 4 s, but an error
-#    used to be kept just as briefly: a stuck app then cost a wait on every page load.
-image["down"] = True
-fresh()
-requests.clear()
-for _ in range(3):
-    bad = read()
-    move(15)
-check(queue_reads() == 1 and not bad["available"] and bad["refresh"] == 60,
-      f"the app does not answer: not tried again within a minute ({queue_reads()} requests in 45 s)")
-move(20)
-read()
-check(queue_reads() == 2, f"after a minute it is tried again ({queue_reads()})")
-image["down"] = False
-fresh()
-check(read()["available"], "and when it answers again, the card comes back")
-
-# 2) A queue of an unexpected shape is the app's error, not a crash of the page.
-real_blocks = progress.blocks
-
-
-def broken(*_a: Any) -> list[dict[str, Any]]:
-    raise TypeError("fronta v necekanem tvaru")
-
-
-progress.blocks = broken
-fresh()
-try:
-    odd = read()
-except Exception as exception:  # noqa: BLE001 - exactly what is guarded
-    odd = {"vyjimka": repr(exception)}
-progress.blocks = real_blocks
-check(odd.get("available") is False and odd.get("blocks") == [] and odd.get("refresh") == 60 and KEY not in str(odd.get("error")),
-      f"a queue of an unexpected shape: the card says the app does not answer, the page does not crash ({str(odd)[:90]})")
-fresh()
-
-# 3) A poster known to be missing is not offered again by the card: the body changes every 5 s and the
+print("--- E) fixes from a review ---")
+# 1) A poster known to be missing is not offered again by the card: the body changes every 5 s and the
 #    browser would ask for it at every swap (and the placeholder would flash in place of the poster every time).
 images.forget_title("movie", "438631")
 radarr.posters._MISSING.clear()
@@ -601,7 +408,7 @@ check('src="/arr/radarr/poster/9"' in with_poster and none == 404 and 'src="/arr
       "a poster the app does not have is not offered by the card for five minutes (a placeholder right away), then it is tried again")
 image["code"] = 200
 
-# 4) A finished download without a warning waits for the import; the line with the progress does not
+# 2) A finished download without a warning waits for the import; the line with the progress does not
 #    start with a separator when the size is unknown (a torrent still fetching its metadata).
 RECORDED["radarr"] = {"totalRecords": 2, "records": [
     record(downloadId="ok1", status="completed", trackedDownloadState="importPending", trackedDownloadStatus="ok", sizeleft=0),
@@ -614,7 +421,7 @@ check("staženo, čeká na převzetí" in slice_f, "finished without a warning: 
 check(len(lines_f) == 2 and not any(line.startswith("·") for line in lines_f) and any(line.startswith("zbývá") for line in lines_f),
       f"the line under the bar does not start with a separator, not even when the size is unknown ({lines_f})")
 
-# 5) The sentence about movies over the limit has the right form.
+# 3) The sentence about movies over the limit has the right form.
 RECORDED["radarr"] = {"totalRecords": 61, "records": [movie(100 + i, f"Film {i:02d}") for i in range(61)]}
 fresh()
 long_text = plain(html_lib.unescape(admin.get("/partials/arr/radarr/downloading").text))
@@ -624,52 +431,12 @@ fresh()
 
 print()
 print("--- the quality, languages and indexer of a download (19 Dec 2026) ---")
-from jellyscope import cards_radarr  # noqa: E402
-from jellyscope.arr.radarr import sync as radarr_sync  # noqa: E402
-
 web = {"quality": {"id": 3, "name": "WEBDL-1080p"}, "revision": {"version": 1}}
-other = {"quality": {"id": 7, "name": "Bluray-2160p"}, "revision": {"version": 1}}
-one = progress.blocks([record(downloadId="A", indexer="TorrentLeech", quality=web, languages=[{"id": 8, "name": "Czech"}])])[0]
-check((one["quality"], one["indexer"], one["languages"]) == ("WEBDL-1080p", "TorrentLeech", ["Czech"]),
-      f"a download: its quality, indexer and languages ({one.get('quality')}, {one.get('indexer')}, {one.get('languages')})")
-bare = progress.blocks([record(downloadId="", indexer=None, languages=None, quality=None)])[0]
-check((bare["quality"], bare["languages"], bare["indexer"]) == ("", [], ""), "a record without any of it: empty")
-numbers = {"item_id", "title_id", "resolution", "artist_id", "author_id", "size_bytes", "cf_score"}
-columns = {c: None if c in numbers else "" for c in radarr_sync.COLUMNS}
-radarr_sync._write([{**columns, "arr_id": 777001, "event_type": "grabbed", "happened_at": "2026-12-19 08:00:00",
-                    "title": "x", "indexer": "NZBgeek", "download_id": "DL-HISTORY"}])
-filled = progress._fill_indexers([record(downloadId="DL-HISTORY", indexer=None), record(downloadId="", indexer=None),
-                                  record(downloadId="DL-OTHER", indexer="Own")])
-check([r.get("indexer") for r in filled] == ["NZBgeek", None, "Own"],
-      f"an indexer missing in the queue is found in the history by the download's id ({[r.get('indexer') for r in filled]})")
+one = blocks_of([record(downloadId="A", indexer="TorrentLeech", quality=web, languages=[{"id": 8, "name": "Czech"}])])[0]
 card_blocks = cards_radarr.downloading({"available": True, "error": "", "blocks": [one], "more_count": 0, "incomplete": False,
                                        "refresh": 5}, True)["blocks"]
 check(card_blocks and card_blocks[0]["release"] == ["WEBDL-1080p", "Čeština", "z indexeru TorrentLeech"],
       f"the card's line under the progress ({card_blocks[0].get('release') if card_blocks else None})")
-
-# Review fixes (19 Dec 2026): the newest grab wins, the queue's read really looks the indexer up, a block of two
-# different downloads says neither.
-radarr_sync._write([{**columns, "arr_id": 777101, "event_type": "grabbed", "happened_at": "2026-12-19 09:00:00",
-                    "title": "x", "indexer": "Newer", "download_id": "DL-TWICE"},
-                   {**columns, "arr_id": 777102, "event_type": "grabbed", "happened_at": "2026-12-01 09:00:00",
-                    "title": "x", "indexer": "Older", "download_id": "DL-TWICE"}])
-check(progress._fill_indexers([record(downloadId="DL-TWICE", indexer=None)])[0]["indexer"] == "Newer",
-      "one download id grabbed twice: the newest grab's indexer")
-two = progress.blocks([record(downloadId="A", indexer="TorrentLeech", quality=web),
-                       record(downloadId="B", indexer="NZBgeek", quality=other)])[0]
-check(two["quality"] == "" and two["indexer"] == "" and sorted(d["indexer"] for d in two["downloads"]) == ["NZBgeek", "TorrentLeech"],
-      "two downloads of different quality and indexer: the block says neither, each download its own")
-
-loaded = json.loads(json.dumps(RECORDED["radarr"]))
-loaded["records"] = [dict(r, indexer=None, downloadId="DL-LOAD") for r in loaded["records"]]
-radarr_sync._write([{**columns, "arr_id": 777201, "event_type": "grabbed", "happened_at": "2026-12-19 09:00:00",
-                    "title": "x", "indexer": "LoadIndexer", "download_id": "DL-LOAD"}])
-saved_queue, RECORDED["radarr"] = RECORDED["radarr"], loaded
-fresh()
-check("z indexeru LoadIndexer" in admin.get("/partials/arr/radarr/downloading").text,
-      "the card's read looks up an indexer the queue does not name")
-RECORDED["radarr"] = saved_queue
-fresh()
 
 print()
 print(f"DONE - failures: {failures}")

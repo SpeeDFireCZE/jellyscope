@@ -258,7 +258,6 @@ check(r["dev-a"]["daily"] == GB and r["dev-a"]["days_left"] == 90,
 check(r["virt:v1"]["daily"] == GB and r["virt:v1"]["days_left"] == int((2 * TB - 18 * GB) / GB),
       f"a virtual disk: the pace from the files' growth ({r['virt:v1']['days_left']} days)")
 check(r["dev-b"]["days_left"] is None, "a disk standing still has no forecast")
-check(overview["earliest"]["key"] == "dev-a", "the disk with the movies runs out first")
 outside = {x["day"]: x for x in stats.outside_series(90)}
 check(outside[TEN_DAYS_AGO]["outside"] == (370 + 945) * GB and outside[TEN_DAYS_AGO]["library"] == 35 * GB,
       f"the chart's series: the data outside Jellyfin and the measured disks' files ({outside[TEN_DAYS_AGO]})")
@@ -267,18 +266,23 @@ first = stats.runs_out_first(90)
 check(first is not None and first["key"] == "dev-a" and first["days_left"] == 90 and first["name"] == "Filmy",
       f"the forecast only from the snapshots (without walking the files) ({first})")
 # Since 23. 11. 2026 Library growth "All" counts the whole storage and names the disk that runs out first in a
-# tile of its own; the space alert (space_forecast) still takes that disk.
-growth = stats.space_forecast(90)
-check(growth["days_left"] == 90 and growth["free_space"] == 90 * GB and growth.get("disk_name") == "Filmy",
-      f"the space alert takes the disk that runs out first ({growth.get('days_left')}, {growth.get('disk_name')})")
+# tile of its own; the space alert takes every disk.
 all_disks = stats.library_growth(90)
 check((all_disks.get("fills_first") or {}).get("name") == "Filmy" and all_disks["fills_first"]["days_left"] == 90,
       f"Library growth “All” names it in the tile “Fills first” ({all_disks.get('fills_first')})")
 
 db.set_setting("notify_space_days", "100")
 db.forget_settings()
-report, text = notifications.space_running_out()
-check(report and "Filmy" in text and "90" in text, f"the notification names the disk ({report}, {text})")
+# The webhooks and the notifications tell about every disk under the limit, not only the first one (the audit of
+# 22 Dec 2026, A1-13 and A11).
+check([(d["key"], d["days_left"]) for d in stats.disk_forecasts(90)][:2] == [("dev-a", 90), ("virt:v1", int((2 * TB - 18 * GB) / GB))]
+      and stats.disk_forecasts(90)[-1]["days_left"] is None,
+      f"every disk with its forecast, the soonest full first ({stats.disk_forecasts(90)})")
+low = notifications.disks_running_out()
+check(low == [{"key": "dev-a", "disk": "Filmy", "days": 90, "free_bytes": 90 * GB, "per_day": GB}],
+      f"with the limit from the settings ({low})")
+text = notifications._space_values(low[0])["detail"]
+check("Filmy" in text and "90" in text, f"the notification names the disk ({text})")
 
 # A custom wording of the message with variables (in English: the text holds in every
 # interface language). Sending is caught instead of the network.
@@ -365,12 +369,12 @@ today_disk = db.query_one("SELECT source, total FROM library_disk_snapshot WHERE
                           (TODAY.isoformat(),))
 check(today_disk and today_disk["source"] == "manual" and int(today_disk["total"]) == int(1.5 * TB),
       "and today's snapshot is overwritten at once - the forecast holds without waiting for a sync")
-# A tab left open across the update to 1.9.0 sends the old word of a manual capacity: nothing changes (the
-# capacity is not switched back to Jellyfin quietly), the page says to reload.
-stale = send(admin, "/library/disks/capacity", disk="dev-a", source="rucne", capacity="3", unit="TB")
+# A word the app does not know, from a page of another version: nothing changes (the capacity is not switched back to
+# Jellyfin quietly), the page says to reload.
+stale = send(admin, "/library/disks/capacity", disk="dev-a", source="by-hand", capacity="3", unit="TB")
 check(setting(scanner.DISK_CAPACITY_KEY) == {"dev-a": {"source": "manual", "capacity": int(1.5 * TB)}}
       and "F5" in admin.get(stale.headers.get("location", "/library"), follow_redirects=True).text,
-      "an old word of the source from an older page saves nothing and says to reload")
+      "an unknown word of the source saves nothing and says to reload")
 send(admin, "/library/disks/capacity", disk="dev-a", source="jellyfin")
 check(setting(scanner.DISK_CAPACITY_KEY) == {}, "switching back to Jellyfin removes the manual capacity")
 for fields, label in (({"disk": "neni", "source": "manual", "capacity": "1", "unit": "TB"}, "an unknown disk"),
@@ -508,7 +512,7 @@ fields = notifications_page[notifications_page.index('name="text_space_low_text"
 check("<code>{days}</code>" in fields and "<code>{per_day}</code>" in fields,
       "the message Space running out shows its variables")
 label = notifications_page[notifications_page.index("Dochází místo na disku"):][:900]
-check("dojde nejdřív" in label and "Knihovna → Disky" in label and "dopočítá z ní" not in label,
+check("každý má vlastní zprávu" in label and "Knihovna → Disky" in label and "dopočítá z ní" not in label,
       "Settings → Notifications: the description of watching the space speaks of disks and the Disks card, not of the former single capacity")
 
 check(any(s.key == "disks" and s.area == "library" for s in cards.ALL_CARDS), "the card is in the registry of cards")

@@ -1,0 +1,28 @@
+{# The word at the top of a library that is no longer in Jellyfin (library_detail.html, library/music.html, library/books.html).
+   It stays here as long as something is left in it (stats.library_cards) - expects `left`, stats.left_in(library.id):
+   {files, plays}, or none for a library Jellyfin has. #}
+{% if left %}
+{% set files, plays = _n("{n} files", left.files), _n("{n} playbacks", left.plays) %}
+<div class="card removed-library">
+    <div class="card-head">
+        <h2>{{ _("This library is no longer in Jellyfin") }}</h2>
+    </div>
+    <p class="card-note">
+        {{ _("Its titles and their playback history stay here: {files}, {plays}. Once nothing is left in it, the library disappears from here too.").format(files=files, plays=plays) }}
+        {# Only a video library has an archive (library_detail.html). #}
+        {% if account.is_admin and archived is defined %}{{ _("What you do not want to lose, merge into another library or assign to other titles in its archive.") }}{% endif %}
+    </p>
+    {% if account.is_admin %}
+    <div class="btn-row" style="margin-top:12px">
+        {% if archived is defined and not archived %}
+        <a class="btn primary" href="/library/{{ library.id }}?tab=media&amp;archived=1">{{ _("Open the archive") }}</a>
+        {% endif %}
+        {# An irreversible action away from the others, so it is not clicked by mistake. #}
+        <form method="post" action="/library/{{ library.id }}/delete" style="margin-left:auto"
+              data-confirm="{{ _("Delete {library} with its whole playback history ({files}, {plays})? Only restoring the backup made right before brings them back.").format(library=library.name, files=files, plays=plays) }}">
+            <button class="btn danger" type="submit">{{ _("Delete the library with its history") }}</button>
+        </form>
+    </div>
+    {% endif %}
+</div>
+{% endif %}

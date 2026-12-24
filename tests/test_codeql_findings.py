@@ -42,7 +42,7 @@ os.environ["JELLYFIN_API_KEY"] = "test-key"
 
 from fastapi.testclient import TestClient  # noqa: E402
 
-from jellyscope import accounts, db, web  # noqa: E402
+from jellyscope import accounts, db, notifications, web  # noqa: E402
 
 failures = 0
 
@@ -154,8 +154,8 @@ level = logger.level
 logger.setLevel(logging.INFO)
 try:
     db.set_setting("jellyfin_api_key", "TAJNY-KLIC-Z-TESTU")
-    db.set_setting("notify_smtp_heslo", "secretpass-from-test")
-    db.set_setting("notify_smtp_komu", "petr@example.org")
+    db.set_setting(notifications.setting_key("smtp", "password"), "secretpass-from-test")
+    db.set_setting(notifications.setting_key("smtp", "recipient"), "petr@example.org")
     db.set_setting("poll_interval", "42")
 finally:
     logger.removeHandler(handler)

@@ -69,13 +69,14 @@ print("--- the chart's axis is in local time ---")
 print(f"       in the database (UTC): {start.strftime('%d.%m. %H:%M')}")
 print(f"       local time:            {local.strftime('%d.%m. %H:%M')}")
 
-curve = stats.bandwidth_timeline(7, points=20)
+# The points something flows in; the middle one is half an hour after the start.
+curve = [point for point in stats.bandwidth_live(7) if point["mbit"]]
 check(bool(curve), "the chart has points")
 if curve:
-    label = curve[0]["label"]
+    label = curve[len(curve) // 2]["label"]
     print(f"       label in the chart:    {label}")
     check(label.startswith(local.strftime("%d.%m. %H:")),
-          f"the first point matches local time ({label})")
+          f"the film's hour is in local time ({label})")
     # And above all: it MUST NOT be UTC. When the zone is shifted, it must show.
     if local.utcoffset() != timedelta(0):
         check(not label.startswith(start.strftime("%d.%m. %H:")),

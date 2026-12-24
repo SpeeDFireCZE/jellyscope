@@ -12,6 +12,7 @@ over the ceiling is answered at once, a body sent in pieces is counted and cut a
 """
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 from starlette.requests import Request
@@ -42,9 +43,8 @@ def _is_admin(scope: dict[str, Any]) -> bool:
 
 
 def _ceiling(scope: dict[str, Any]) -> int:
-    if scope["path"] in UPLOAD_PATHS and _is_admin(scope):
-        return MAX_UPLOAD_MB * 1024 * 1024 + UPLOAD_ROOM
-    return MAX_BODY_BYTES
+    """The ceiling of an upload (in a thread: who asks is read from the database)."""
+    return MAX_UPLOAD_MB * 1024 * 1024 + UPLOAD_ROOM if _is_admin(scope) else MAX_BODY_BYTES
 
 
 def _declared_length(scope: dict[str, Any]) -> int:
@@ -60,8 +60,8 @@ def _declared_length(scope: dict[str, Any]) -> int:
 async def _answer(scope: dict[str, Any], receive: Any, send: Any) -> None:
     """The administrator's upload goes back to Import with the reason, as when the route measured it; else 413."""
     request = Request(scope)
-    if scope["path"] in UPLOAD_PATHS and _is_admin(scope):
-        account = current_account(request) or {}
+    account = (await asyncio.to_thread(current_account, request) or {}) if scope["path"] in UPLOAD_PATHS else {}
+    if account.get("is_admin"):
         token = i18n.set_account_language(account.get("ui_language"))
         try:
             _flash(request, "The file is larger than {n} MB.", "error", n=MAX_UPLOAD_MB)
@@ -83,7 +83,7 @@ class BodyLimit:
         if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
-        ceiling = _ceiling(scope)
+        ceiling = await asyncio.to_thread(_ceiling, scope) if scope["path"] in UPLOAD_PATHS else MAX_BODY_BYTES
         if _declared_length(scope) > ceiling:
             await _answer(scope, receive, send)
             return

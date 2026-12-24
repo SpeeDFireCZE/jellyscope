@@ -42,8 +42,8 @@ submodule (both ways guarded by tests/test_importers_package.py, check a). The s
 * `linking` - assigning imported history to items: id, TMDB, name, episode number.
 * `pbr` - the import from Playback Reporting (a Jellyfin plugin) - through the API and from a TSV file.
 * `jellystat` - the import from a Jellystat backup (JSON).
-* `cleanup` - cleaning duplicates in our own history and capping nonsense lengths.
-* `duplicates` - duplicates between two import sources and episodes under a wrong series.
+* `cleanup` - cleaning duplicates in our own history, capping nonsense lengths, one code for every stored language.
+* `duplicates` - duplicates between two import sources.
 * `orphans` - records without an item: counts, stale names, looking up in Jellyfin, analysis and manual
   assignment.
 * `tidy` - tidying the data (every repair in a row) and the import summary.
@@ -70,7 +70,6 @@ from .creation import (
 )
 from .linking import (
     _link_by_name,
-    _link_by_tmdb,
     _orphan_item_ids,
     _unify_ids,
     link_imported_history,
@@ -90,13 +89,13 @@ from .cleanup import (
     duplicate_playback_count,
     duplicate_playback_groups,
     merge_duplicate_playback,
+    unify_languages,
 )
 from .duplicates import (
     _import_exists,
     import_duplicate_count,
     import_duplicate_groups,
     merge_import_duplicates,
-    misplaced_episode_rows,
 )
 from .orphans import (
     REASON_LABELS,
@@ -112,7 +111,6 @@ from .orphans import (
     orphan_items_count,
     orphan_playback_count,
     relink_orphans,
-    repair_episode_links,
     stale_name_rows,
     unify_names,
 )
@@ -137,7 +135,6 @@ __all__ = [
     "_insert",
     "_language_from_source",
     "_link_by_name",
-    "_link_by_tmdb",
     "_orphan_item_ids",
     "_unify_ids",
     "analyse_orphans",
@@ -157,16 +154,15 @@ __all__ = [
     "look_up_orphans_in_jellyfin",
     "merge_duplicate_playback",
     "merge_import_duplicates",
-    "misplaced_episode_rows",
     "orphan_items_count",
     "orphan_playback_count",
     "playback_reporting_available",
     "read_only",
     "refresh_playback_metadata",
     "relink_orphans",
-    "repair_episode_links",
     "split_episode_title",
     "stale_name_rows",
     "tidy_data",
+    "unify_languages",
     "unify_names",
 ]

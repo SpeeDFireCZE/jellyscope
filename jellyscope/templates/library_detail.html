@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% from "_macros.html" import tile, pager, method_badge, transcode_description, target_picker %}
-{% from "_macros.html" import period_filter, link with context %}
+{% from "_macros.html" import chosen, period_filter, link with context %}
 {% block title %}{{ library.name }} &middot; Jellyscope{% endblock %}
 
 {% block content %}
@@ -10,23 +10,26 @@
             <a href="/library">&larr; {{ _("all libraries") }}</a>
         </p>
         <h1>{{ library.name }}</h1>
+        {% if not left %}
         <p class="subtitle">
             {{ _n("{n} files", overview.item_count) }}
             &middot; {{ overview.size_bytes | bytes }}
             &middot; {{ overview.hours | hours }} {{ _("of content") }}
         </p>
+        {% endif %}
     </div>
 </div>
+{% include "library/_removed.html" %}
 
 {# Tabs. Each has its own address, so the back button
    and sending a link work. #}
 <div class="tabs">
     <a href="/library/{{ library.id }}?tab=overview"
-       class="{{ 'active' if tab == 'overview' }}">{{ _("Overview") }}</a>
+       {{ chosen(tab == 'overview', "") }}>{{ _("Overview") }}</a>
     <a href="/library/{{ library.id }}?tab=media"
-       class="{{ 'active' if tab == 'media' }}">{{ _("Media") }}</a>
+       {{ chosen(tab == 'media', "") }}>{{ _("Media") }}</a>
     <a href="/library/{{ library.id }}?tab=activity"
-       class="{{ 'active' if tab == 'activity' }}">{{ _("Activity") }}</a>
+       {{ chosen(tab == 'activity', "") }}>{{ _("Activity") }}</a>
 </div>
 
 {# ================================================================== #}
@@ -55,16 +58,14 @@
        technical data come by themselves with the sync, so there would be nothing to
        compute. Others see the original sentence with a link to Settings. #}
     {% if account.is_admin and tech_source == 'ffprobe' %}
-    <span>{{ overview.without_tech | number }}
-        {{ _("files in this library have no technical data.") }}</span>
+    <span>{{ _n("{n} files in this library have no technical data.", overview.without_tech) }}</span>
     <form method="post" action="/settings/scan" style="margin-left:auto; margin-top:-3px">
         <input type="hidden" name="mode" value="missing">
         <input type="hidden" name="library_id" value="{{ library.id }}">
         <button class="btn" type="submit">{{ _("Analyse the missing ones") }}</button>
     </form>
     {% else %}
-    <span>{{ overview.without_tech | number }}
-        {{ _("files in this library have no technical data. Run the analysis in Settings.") }}</span>
+    <span>{{ _n("{n} files in this library have no technical data.", overview.without_tech) }} {{ _("Run the analysis in Settings.") }}</span>
     {% endif %}
 </div>
 {% endif %}
@@ -92,7 +93,7 @@
         <h2>{{ _("Languages in this library") }}</h2>
         <p class="card-note">{{ _("how many titles contain each audio track") }}</p>
     </div>
-    {{ charts.hbar_chart(languages_in_library, 'label', 'item_count', unit='') | safe }}
+    {{ charts.hbar_chart(languages_in_library, 'label', 'item_count', unit='', limit=languages_in_library | length) | safe }}
     <p class="card-note" style="margin-top:14px">
         {{ _("A title with both Czech and English audio counts in both rows, so the total exceeds the number of titles.") }}
     </p>
@@ -129,9 +130,9 @@
     {# Live library / archive. The archive is titles that are no longer in Jellyfin
        - Jellyscope does not delete them, because the history points at them. #}
     <div class="filters" style="margin-top:12px">
-        <a class="chip {{ 'active' if not archived }}"
+        <a {{ chosen(not archived) }}
            href="/library/{{ library.id }}?tab=media&sort={{ sort }}">{{ _("In library") }}</a>
-        <a class="chip {{ 'active' if archived }}"
+        <a {{ chosen(archived) }}
            href="/library/{{ library.id }}?tab=media&sort={{ sort }}&archived=1">
             {{ _("Archive") }}{% if archived_count %} ({{ archived_count }}){% endif %}
         </a>
@@ -143,7 +144,13 @@
     </p>
     {% if to_delete %}
     <div class="btn-row" style="margin-top:10px">
-        <button class="btn primary" type="button" data-modal="modal-assignment">
+        {# What is in another library too at once, the rest by hand. #}
+        {% if merge_targets %}
+        <button class="btn primary" type="button" data-modal="modal-merge">
+            {{ _("Merge into another library") }} ({{ merge_targets[0].files | number }})
+        </button>
+        {% endif %}
+        <button class="btn {{ 'primary' if not merge_targets }}" type="button" data-modal="modal-assignment">
             {{ _("Assign to other titles") }}
         </button>
         <span class="card-note">{{ _("when the automatic matching cannot tell which title the history belongs to") }}</span>
@@ -155,6 +162,8 @@
     {% endif %}
     {% endif %}
 </div>
+
+{% if merge_targets %}{% include "library/_merge.html" %}{% endif %}
 
 {% if to_assign %}
 {# Bulk assignment. A row = an archived item (episodes apart), beside it
@@ -379,7 +388,7 @@
             <h2>{{ _("Most watched") }}</h2>
             <p class="card-note">{{ _("in hours") }}</p>
         </div>
-        {{ charts.hbar_chart(activity.top_items, 'label', 'hours') | safe }}
+        {{ charts.hbar_chart(activity.top_items, 'label', 'hours', link_prefix='', link_key='detail_url', may_open=may_open) | safe }}
     </div>
 
     {% if who_watched %}
@@ -388,7 +397,7 @@
             <h2>{{ _("Viewers") }}</h2>
             <p class="card-note">{{ _("in hours") }}</p>
         </div>
-        {{ charts.hbar_chart(activity.top_users, 'label', 'hours') | safe }}
+        {{ charts.hbar_chart(activity.top_users, 'label', 'hours', link_prefix='/users/', link_key='user_id', may_open=may_open) | safe }}
     </div>
     {% endif %}
 </div>
@@ -417,7 +426,7 @@
                 <td class="truncate">
                     <a href="/item/{{ row.item_id }}">
                         {% if row.series_name %}<span class="muted">{{ row.series_name }} &ndash;</span> {% endif %}
-                        {{ row.item_name }}
+                        {{ row.item_name or '?' }}
                     </a>
                 </td>
                 <td>{{ method_badge(row.play_method, transcode_description(row.recount)) }}</td>

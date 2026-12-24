@@ -16,8 +16,8 @@ The package by topic (jellyscope/stats/), in the order of dependencies - a modul
 * `playback` - What is playing right now and the description of a transcode.
 * `recent` - Recently added titles and batches of episodes.
 * `titles` - Grouping plays into titles (a series, a movie) and the most watched titles.
-* `viewers` - Viewers: summaries by viewer, the viewer table, a viewer's detail.
 * `genres` - The genres of movies and series: watched by genre, and the library by genre.
+* `viewers` - Viewers: summaries by viewer, the viewer table, a viewer's detail.
 * `year` - The Year in review: a viewer's year and the server's year, open from 15 to 31 December.
 * `play_history` - The play history: filters, the page and the API.
 * `tech` - The library's technique: resolution, codecs, dynamic range.
@@ -27,8 +27,9 @@ The package by topic (jellyscope/stats/), in the order of dependencies - a modul
 * `network` - The network: how much flowed to the players, the peaks and the live flow.
 * `locations` - Where people watch from: the home network or the internet, the viewers' places and countries.
 * `content_history` - Other content kinds (music) in the history of the library: computed days and old snapshots.
-* `disks` - The library's disks: the pace of filling and in how many days the space runs out.
+* `disks` - The library's disks: their snapshots and the pace of filling.
 * `growth` - The library's state and growth over time (snapshots, the backfilled curve).
+* `forecast` - When the space runs out: of every disk, of the one that fills first, and of the whole storage.
 * `overview_page` - The period's summary: the overview, comparing two periods, watching by day, play methods, players, the heatmap.
 * `shared` - Calculations that know no app: time in the zone, the quantile, pairing grabs with imports.
 * `sonarr` - Sonarr's statistics over the downloaded history.
@@ -105,6 +106,7 @@ from .titles import (
     top_items,
 )
 from .genres import (
+    split_genres,
     video_library_genres,
     watched_genres,
 )
@@ -121,7 +123,6 @@ from .viewers import (
     VIEWER_NAME,
     top_users,
     user_detail,
-    user_genres,
     user_table,
 )
 from .play_history import (
@@ -148,6 +149,7 @@ from .library_page import (
     library_overview,
     library_rows,
     library_rows_count,
+    left_in,
     series_detail,
 )
 from .item_detail import (
@@ -167,9 +169,14 @@ from .archive import (
     archived_count,
     archived_items,
     assign_to_other,
+    check_assignment,
     delete_from_archive,
+    delete_removed_library,
     find_existing,
+    merge_archive_into,
+    merge_targets,
     only_archived,
+    same_title_elsewhere,
 )
 from .network import (
     MAX_LIVE_POINTS,
@@ -178,7 +185,6 @@ from .network import (
     bandwidth_daily_peaks,
     bandwidth_live,
     bandwidth_summary,
-    bandwidth_timeline,
     flow_now,
     network_flows,
 )
@@ -191,20 +197,24 @@ from .locations import (
 )
 from .disks import (
     disk_snapshots,
-    disks_overview,
     disks_to_choose,
     outside_series,
-    runs_out_first,
 )
 from .growth import (
     _backfilled_curve,
     disk_growth,
     disk_growth_memo,
     disk_growth_series,
-    library_growth,
+    library_increase,
+    library_period,
     library_state,
     snapshots,
-    space_forecast,
+)
+from .forecast import (
+    disk_forecasts,
+    disks_overview,
+    library_growth,
+    runs_out_first,
 )
 from .overview_page import (
     client_breakdown,
@@ -311,12 +321,14 @@ from .prowlarr import (
 from .seerr import (
     seerr_by_day,
     seerr_events,
+    seerr_group,
     seerr_first,
     seerr_handling,
     seerr_heatmap,
     seerr_latest,
     seerr_posters,
     seerr_requesters,
+    seerr_requests,
     seerr_summary,
     seerr_synced_at,
     seerr_watching,
@@ -337,21 +349,21 @@ __all__ = [
     "_episodes_by_name",
     "_merge_titles", "_seconds",
     "active_session_count",
-    "active_sessions", "archived_count", "archived_items", "assign_to_other", "bandwidth_by",
-    "bandwidth_daily_peaks", "bandwidth_live", "bandwidth_summary", "bandwidth_timeline", "bazarr_actions",
+    "active_sessions", "archived_count", "archived_items", "assign_to_other", "check_assignment", "bandwidth_by",
+    "bandwidth_daily_peaks", "bandwidth_live", "bandwidth_summary", "bazarr_actions",
     "bazarr_analysis", "bazarr_by_day", "bazarr_changed", "bazarr_first", "bazarr_heatmap", "bazarr_languages",
     "bazarr_numbers", "bazarr_providers", "bazarr_scores", "bazarr_speed", "bazarr_upgrades", "book_detail",
     "books_analysis", "books_apps", "books_authors", "books_by_day", "books_comparison", "books_decades", "books_first",
     "books_formats", "books_genres", "books_heatmap", "books_largest", "books_library_genres",
     "books_library_summary", "books_library_works", "books_newest", "books_numbers", "books_play_method", "books_readers", "books_unread",
     "books_works", "by_titles", "can_compare", "chart_days", "client_breakdown", "codec_breakdown",
-    "comparison", "daily_activity_split", "delete_from_archive", "delete_item", "disk_growth", "disk_growth_memo", "disk_growth_series",
+    "comparison", "daily_activity_split", "delete_from_archive", "delete_item", "delete_removed_library", "disk_forecasts", "disk_growth", "disk_growth_memo", "disk_growth_series",
     "disk_snapshots", "disks_overview", "disks_to_choose", "extra_copies", "filter_values",
     "find_existing", "first_record", "flow_now", "history", "history_count", "history_for_api", "history_last_id", "hotspots",
     "hourly_heatmap", "is_home", "item", "item_playback", "item_playback_summary", "item_range",
     "item_streams", "item_versions", "library", "library_activity",
-    "library_cards", "library_genres", "library_growth", "library_overview", "library_rows", "library_rows_count",
-    "library_state", "library_tracks", "music_albums", "music_analysis", "music_apps",
+    "left_in", "library_cards", "library_genres", "library_growth", "library_increase", "library_overview", "library_period", "library_rows", "library_rows_count",
+    "library_state", "library_tracks", "merge_archive_into", "merge_targets", "music_albums", "music_analysis", "music_apps",
     "music_artist", "music_artists", "music_by_day", "music_comparison", "music_decades", "music_first",
     "music_formats", "music_genres", "music_heatmap", "music_largest", "music_library_summary", "music_listeners",
     "music_network", "music_newest", "music_numbers", "music_play_method", "music_quality", "music_tracks",
@@ -366,18 +378,18 @@ __all__ = [
     "readarr_additions", "readarr_events", "readarr_failures", "readarr_first", "readarr_heatmap",
     "readarr_indexer_reliability", "readarr_largest", "readarr_library", "readarr_sources", "readarr_speed",
     "readarr_upgrades",
-    "reading_reported", "recently_added", "resolution_breakdown", "runs_out_first", "seerr_by_day", "seerr_events",
-    "seerr_first", "seerr_handling", "seerr_heatmap", "seerr_latest", "seerr_posters", "seerr_requesters",
-    "seerr_summary", "seerr_synced_at", "seerr_watching", "seerr_with_live", "seerr_with_posters", "series_detail",
+    "reading_reported", "recently_added", "resolution_breakdown", "runs_out_first", "same_title_elsewhere", "seerr_by_day", "seerr_events",
+    "seerr_first", "seerr_group", "seerr_handling", "seerr_heatmap", "seerr_latest", "seerr_posters", "seerr_requesters",
+    "seerr_requests", "seerr_summary", "seerr_synced_at", "seerr_watching", "seerr_with_live", "seerr_with_posters", "series_detail",
     "series_from_name",
-    "sibling_episodes", "snapshots", "space_forecast", "lidarr_additions", "lidarr_events", "lidarr_failures", "lidarr_first",
+    "sibling_episodes", "snapshots", "split_genres", "lidarr_additions", "lidarr_events", "lidarr_failures", "lidarr_first",
     "lidarr_heatmap", "lidarr_indexer_reliability", "lidarr_largest", "lidarr_library", "lidarr_sources", "lidarr_speed",
     "lidarr_upgrades",
     "sonarr_additions", "sonarr_detail_links", "sonarr_events", "sonarr_failures", "sonarr_first", "sonarr_heatmap",
     "sonarr_imports", "sonarr_indexer_reliability", "sonarr_largest", "sonarr_library", "sonarr_sources", "sonarr_speed",
     "sonarr_upgrades",
     "tech_coverage", "title_files", "title_items", "title_key", "top_items", "top_users", "transcode_condition",
-    "transcode_speed", "type_label", "user_detail", "user_genres", "user_table",
+    "transcode_speed", "type_label", "user_detail", "user_table",
     "video_library_genres", "watched_genres",
     "available_year", "has_year", "server_has_year", "server_year", "viewer_year", "year_subject",
     "video_range_breakdown", "viewer_countries", "watching_locations", "watching_only", "whole_history_period",

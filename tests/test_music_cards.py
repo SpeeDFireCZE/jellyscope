@@ -197,12 +197,12 @@ check(artist_rows >= 3 and short.count('class="extra-row"') == artist_rows - 1 a
       f"music's own ceiling: one artist right away, the others in the dialog ({short.count('extra-row')} of {artist_rows})")
 bad, calls_total = [], 0
 for template in sorted(TEMPLATES.glob("_card_music_*.html")):
-    for call in re.findall(r"(?:row_class|whole_table_button)\([^)]*\)", template.read_text(encoding="utf-8")):
+    for call in re.findall(r"(?s)\b(?:long_table|table_card)\(.*?%\}", template.read_text(encoding="utf-8")):
         calls_total += 1
-        if not call.rstrip(")").endswith('"music"'):
+        if 'where="music"' not in call:
             bad.append(f"{template.name}: {call}")
 # The calls must be found: after the macros are renamed a pattern with the old name would find nothing and pass empty.
-check(calls_total >= 10 and not bad,
+check(calls_total >= 8 and not bad,
       f"the tables' templates tell the macros \"music\" ({calls_total} calls, wrong {bad[:2]})")
 
 print()

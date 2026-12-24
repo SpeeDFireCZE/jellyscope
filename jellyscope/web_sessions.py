@@ -72,7 +72,6 @@ def _write(sql: str, params: Any, best_effort: bool = False, in_request: bool = 
             if best_effort:
                 conn.execute(dialect.short_lock_wait(conn.kind, SIDE_WRITE_WAIT_MS))
             cursor = conn.execute(sql, params)
-            conn.commit()
     except _lock_errors() as error:
         if not best_effort or (in_request and db.is_pool_timeout(error)):
             raise
@@ -93,7 +92,6 @@ def create(account_id: int) -> str:
     with db.connect() as conn:
         conn.execute("INSERT INTO web_sessions (token_hash, account_id, created_at, last_used_at) VALUES (?, ?, ?, ?)",
                      (_hash(token), account_id, now, now))
-        conn.commit()
     return token
 
 
@@ -155,9 +153,13 @@ def reset() -> None:
         for statement in _schema_statements(conn.kind):
             conn.execute(statement)
         conn.execute("DELETE FROM web_sessions")
-        conn.commit()
 
 
-def clean_up() -> int:
-    """Deletes the records unused for longer than their life - on the side, skipped under a lock. Returns how many."""
-    return _write("DELETE FROM web_sessions WHERE last_used_at < ?", (_cutoff(LIFETIME_SECONDS),), best_effort=True)
+def clean_up(at_most: int | None = None) -> int:
+    """Deletes the records unused for longer than their life - on the side, skipped under a lock. Returns how many.
+    `at_most` = no more than that many stay, the ones used last (a public demo, where anybody signs in)."""
+    ended = _write("DELETE FROM web_sessions WHERE last_used_at < ?", (_cutoff(LIFETIME_SECONDS),), best_effort=True)
+    if at_most is not None:
+        ended += _write("DELETE FROM web_sessions WHERE token_hash NOT IN"
+                        " (SELECT token_hash FROM web_sessions ORDER BY last_used_at DESC, created_at DESC LIMIT ?)", (at_most,), best_effort=True)
+    return ended

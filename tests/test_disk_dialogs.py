@@ -164,6 +164,26 @@ check('data-modal="modal-disk-new"' in k and 'action="/library/disks/virtual"' i
 ids = re.findall(r'\bid="([^"]+)"', page)
 check(len(ids) == len(set(ids)), f"the ids on the page do not repeat ({[i for i in ids if ids.count(i) > 1][:3]})")
 
+
+def opened(html: str) -> str:
+    """The window the page opens by itself, "" = none."""
+    found = re.search(r'<dialog class="modal" id="modal-disk-[^>]*data-open-on-load.*?</dialog>', html, flags=re.S)
+    return found[0] if found else ""
+
+
+new = {"name": "NAS & záloha", "path": ["/nowhere/nas", "/media/serialy/nas"], "capacity": "7,5", "unit": "TB"}
+window = opened(admin.post("/library/disks/virtual", data=new, follow_redirects=True).text)
+check('action="/library/disks/virtual"' in window and 'value="NAS &amp; záloha"' in window and 'value="/nowhere/nas"' in window
+      and 'value="/media/serialy/nas"' in window and 'value="7.5"' in window and "/nowhere/nas" in re.sub(r'value="[^"]*"', "", window),
+      f"a refused virtual disk comes back open, as it was typed, with the reason in it ({window[:200]})")
+check(not opened(admin.get("/library").text), "once: the next opening of the page is an ordinary one")
+window = opened(admin.post("/library/disks/virtual/edit", data={**fields, "name": "Cloud 2", "path": "/nowhere"}, follow_redirects=True).text)
+check('action="/library/disks/virtual/edit"' in window and 'value="Cloud 2"' in window and 'value="/nowhere"' in window, "an edited one too")
+gone = admin.post("/library/disks/virtual/edit", data={**fields, "id": "deleted-elsewhere"}, follow_redirects=True).text
+check(not opened(gone) and "Takový disk tu není" in gone, "a disk another tab has deleted meanwhile has no window to open: the page says it is gone")
+admin.post("/library/disks/virtual/edit", data={**fields, "capacity": "12 tb", "unit": "GB"}, follow_redirects=False)
+check(virtual_by_id()["v1"]["capacity"] == 12 * TB, "a capacity typed with its unit counts in it")
+admin.post("/library/disks/virtual/edit", data=fields, follow_redirects=False)
 k = card(reader.get("/library").text)
 check("modal-disk" not in k and "<form" not in k and "<dialog" not in k and "/media/" not in k,
       "a reader: without buttons, dialogs, forms and paths")

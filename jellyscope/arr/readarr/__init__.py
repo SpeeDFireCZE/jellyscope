@@ -8,10 +8,10 @@ here and need not know which file a name lives in:
   in the package.
 * `settings` - on, address and key, a "connected" Readarr, the connection test (it takes Readarr,
   Chaptarr and Bookshelf) and the name of the app that answers.
-* `sync` - the history fetched into the database (upsert, an hour of overlap), the state of the
-  last sync, deleting the downloaded data.
+* `sync` - the history fetched into the database: what a record of it means and what else a sync does
+  (how it is read, stored and deleted is shared: ../history_sync.py).
 * `live` - the state right now (queue, missing, cutoff, calendar, health), cached for a minute.
-* `progress` - the live downloads by book ("Stahuje se") and their refresh rhythm.
+* `progress` - the live downloads by book ("Downloading") and their refresh rhythm.
 * `posters` - the provisional covers of books still downloading, the cover from the library.
 * `titles` - Readarr's list of books with the ISBNs and their pairing with the books of the library:
   by it the cards link a book into the library.
@@ -28,7 +28,6 @@ from .posters import clean_up_posters, poster_missing, provisional_poster
 from .progress import download_state
 from .settings import app_name, check_connection, is_connected, save_settings, stored_settings
 from .sync import (
-    delete_data,
     delete_downloaded_data,
     event_count,
     event_from_history,
@@ -47,7 +46,6 @@ __all__ = [
     "ReadarrError",
     "check_connection",
     "clean_up_posters",
-    "delete_data",
     "delete_downloaded_data",
     "download_state",
     "event_count",

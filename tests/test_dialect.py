@@ -16,12 +16,17 @@ Run:
 from __future__ import annotations
 
 import ast
+import os
 import re
 import sys
+import tempfile
 from pathlib import Path
 
 PROJECT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT))
+
+# The databases below are opened: not among the data of this checkout (test_isolation.py).
+os.environ["JELLYSCOPE_HOME"] = tempfile.mkdtemp()
 
 from jellyscope import dialect  # noqa: E402
 
@@ -274,7 +279,6 @@ check(dialect.DatabaseConfig.from_dict(off.to_dict()).use_pool is False,
 check(dialect.DatabaseConfig.from_dict({"kind": "postgres"}).use_pool is True,
       "an old file without the key = on")
 
-import tempfile  # noqa: E402
 from pathlib import Path  # noqa: E402
 
 with tempfile.TemporaryDirectory() as tmp:

@@ -4,16 +4,18 @@ A part of the web package (see jellyscope/web/__init__.py)."""
 from __future__ import annotations
 
 import asyncio
-import os
 import time
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
 from .. import access, accounts, api, applog, cards, collector, db, notifications, scanner, tasks, web_sessions, webhooks
 from ..arr import prowlarr
-from ..config import warn_about_short_secret_key
+from ..config import use_time_zone, warn_about_short_secret_key
 from .base import config, log
+
+THREADS = 32          # of asyncio.to_thread at most (lifespan)
 
 # How long the start waits for the work on the data and backup files (_tidy_files). A backup folder on a network share
 # that does not answer (a NAS asleep, a hard NFS mount) must not keep the port closed; past it the work goes on in its
@@ -29,6 +31,7 @@ async def _tidy_files() -> None:
     touch the backup folder, which may lie on another disk or a share.
     """
     def work() -> tuple[int, int]:
+        tasks.prune_conversion_backups()
         return tasks.remove_partial_backups(), tasks.narrow_private_files()
 
     try:
@@ -43,6 +46,12 @@ async def _tidy_files() -> None:
         log.info("made %s data files and folders readable by their owner only", narrowed)
 
 
+# The marks of two one-off conversions of 1.9.0 to 1.10.2: the rights of Music, and then of Books, split into parts. There
+# is nothing left to split here, but an older version started over this database again (DEPLOY.md, "Going back") would
+# split by a missing mark once more and open pages the administrator closed.
+SPLITS_OF_OLDER_VERSIONS = ("conversion_music_pages", "conversion_books_rights")
+
+
 def _convert_rights() -> None:
     """The one-off conversions of stored rights after an update - each runs once, the administrator decides after it.
 
@@ -52,17 +61,20 @@ def _convert_rights() -> None:
     # The custom dashboard no longer needs the overview (16. 11. 2026): where the overview was
     # off, the dashboard stays off too - once, the administrator decides from then on.
     access.keep_dashboard_with_overview()
-    # Music's comparison and insights got areas of their own (22. 11. 2026): whoever saw Music sees them too,
-    # once - the administrator decides from then on.
-    access.split_music_rights()
-    # Books got their own readers' names and comparison areas (23. 11. 2026): a group follows its Music values, once.
-    access.split_books_rights()
     # Root keys stored with areas the API has no address for lose them (16. 11. 2026), once.
     api.drop_unusable_key_areas()
     # After it: the old keys keep the areas a key could use until 1.9 first, then a key with Network gets where people
     # watch from (27. 11. 2026); the groups and accounts the same.
     access.split_network_rights()
     api.add_network_origin_to_keys()
+    db.set_settings({mark: "1" for mark in SPLITS_OF_OLDER_VERSIONS if not db.get_setting(mark, "")})
+
+
+def _more_threads() -> None:
+    """The threads of asyncio.to_thread: Python gives a small server only 5 to 8, and finding an address waits in them
+    too. With a dead name server the webhooks took them all and the collector's write waited 13 s (the audit of
+    22 Dec 2026). A thread starts only when it is needed."""
+    asyncio.get_running_loop().set_default_executor(ThreadPoolExecutor(THREADS, thread_name_prefix="jellyscope"))
 
 
 @asynccontextmanager
@@ -74,9 +86,11 @@ async def lifespan(app: FastAPI):
     playing right now. Beside it Prowlarr's loop measures the indexers' status
     (it idles while Prowlarr is not connected; in the demo the made-up one).
     """
+    _more_threads()
     # Writing the log to a file is switched on first, so that a possible error
     # while preparing the database gets into it too - that one is the most interesting.
     log_file = applog.setup()
+    applog.follow_the_server()
     if log_file:
         log.info("the log is also written to a file: %s", log_file)
     warn_about_short_secret_key(config)
@@ -98,23 +112,11 @@ async def lifespan(app: FastAPI):
     # The mail server's certificate is checked (25. 11. 2026): an SMTP set up before keeps sending unchecked, once.
     notifications.convert_smtp_verification()
 
-    # The app's time zone into the process environment.
-    #
-    # Writing out times takes it by itself (formatting.zone()), but SQL splits
-    # into days and hours - SQLite by the modifier 'localtime', PostgreSQL
-    # by the connection's zone. Both read the zone of the OPERATING SYSTEM, not our
-    # variable, so it has to be set in the environment before the first
-    # connection opens.
-    #
-    # `tzset()` is unix only. On Windows the zone of a running process cannot
-    # be switched, so the system's holds there - writing out times is right
-    # either way, only the split into days goes by the machine. Production runs
-    # on Linux, where all of it holds.
+    # The app's time zone into the process environment, before the first connection opens (config.use_time_zone).
     app_zone = (db.get_setting("app_timezone", "") or "").strip()
     if app_zone:
-        os.environ["TZ"] = app_zone
+        use_time_zone(app_zone)
         if hasattr(time, "tzset"):
-            time.tzset()
             log.info("application time zone: %s", app_zone)
         else:
             log.warning("the time zone %s cannot be set for the process on this system; "
@@ -164,6 +166,9 @@ async def lifespan(app: FastAPI):
     ended = web_sessions.clean_up()
     if ended:
         log.info("cleaned up %s expired sign-in sessions", ended)
+
+    # The list of webhooks into memory: later the event loop asks for it (webhooks/store.py).
+    webhooks.store.list_webhooks()
 
     background = []
     if config.demo_mode:

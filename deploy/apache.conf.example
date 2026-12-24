@@ -1,11 +1,13 @@
 # ---------------------------------------------------------------------------
 # Jellyscope behind Apache
 #
-# Save as /etc/apache2/sites-available/jellyscope.conf and run:
+# The certificate first - Apache refuses a configuration that names a file
+# which is not there yet. Then save this as
+# /etc/apache2/sites-available/jellyscope.conf and run the rest:
+#     sudo certbot certonly --apache -d jellyscope.example.com
 #     sudo a2enmod proxy proxy_http headers ssl
 #     sudo a2ensite jellyscope
 #     sudo apache2ctl configtest && sudo systemctl reload apache2
-#     sudo certbot --apache -d jellyscope.example.com
 # ---------------------------------------------------------------------------
 
 <VirtualHost *:80>

@@ -11,10 +11,14 @@
 //
 // The whole file is one block, so nothing leaks into `window` - the parts
 // inside each keep to their own. No indentation on purpose: the block is only
-// a wrapper and the whole file one level deeper would read worse. What others
-// are to call is put into `window` explicitly (window.rememberPosition).
+// a wrapper and the whole file one level deeper would read worse.
+//
+// At its top stands what several of the parts use: the page's period, a piece of a
+// page from the server, the state of the app, the position on the page, a click on
+// an element, asking again and again.
 (function () {
 var TEXTS = JSON.parse((document.getElementById("texts-js") || {}).textContent || "{}");
+var LANGUAGE = document.documentElement.lang || "en";       // dates and numbers are written in the page's
 
 /* The page's period (base.html data-period) added to an address the page asks by itself.
    Without it the server took the period from the session - and another tab may have changed
@@ -24,6 +28,40 @@ function withPeriod(address) {
     var period = document.body.dataset.period;
     if (!period) { return address; }
     return address + (address.indexOf("?") === -1 ? "?" : "&") + period;
+}
+
+/* A piece of a page from the server (its HTML). An expired sign-in redirects to /login and fetch follows it - the
+   sign-in page would end up inside a card. That is an error like any other unsuccessful answer. */
+function piece(address) {
+    return fetch(address, { headers: { "X-Requested-With": "fetch" } }).then(function (response) {
+        if (!response.ok || response.redirected) { throw new Error(response.status); }
+        return response.text();
+    });
+}
+
+/* The state of the app. Several parts of a page follow it, each at its own rhythm; asked within the same second they
+   share one request. Resolves to the answer, to null after an unsuccessful one (the database is down), and to {} when a
+   proxy sends a signed-out person elsewhere - as good as the app's own answer to them, which has no version.
+   `no-store` is a necessity: the browser may answer from its memory, and a watcher would look at the first state for ever. */
+var health = (function () {
+    var asked = 0, answer = null;
+    return function () {
+        if (!answer || Date.now() - asked > 1000) {
+            asked = Date.now();
+            answer = fetch("/health", { cache: "no-store" }).then(function (response) {
+                return response.redirected ? {} : (response.ok ? response.json() : null);
+            });
+        }
+        return answer;
+    };
+})();
+
+/* A click on an element with the selector. One listener on the document, so it also works for what comes to the page later. */
+function onClick(selector, handler) {
+    document.addEventListener("click", function (event) {
+        var element = event.target.closest(selector);
+        if (element) { handler(element, event); }
+    });
 }
 
 // It disappears by itself, but not before it can be read. Errors
@@ -58,10 +96,10 @@ function withPeriod(address) {
         //                    (the statistics' period, the history filter),
         //   ALLOWED          signing in and out.
         //
-        // The server guards it the same way: the middleware `demo_mode_middleware` lets
-        // GET and HEAD through without asking.
-        if (form.method === "dialog" || form.method === "get"
-                || ALLOWED.indexOf(whereTo) !== -1) { return; }
+        // The server guards it the same way: the middleware `account_middleware` lets
+        // GET and HEAD through without asking. The attribute, not form.method: the
+        // History's filter has a field of that name and it was stopped with the rest.
+        if (form.getAttribute("method") !== "post" || ALLOWED.indexOf(whereTo) !== -1) { return; }
 
         event.preventDefault();
         // Into the open window, when the form is in one: a window is in the top layer and the message
@@ -89,19 +127,13 @@ function withPeriod(address) {
     var panel = null;
     var monthIndex = null;     // the first day of the month shown
 
-    function language() {
-        return document.documentElement.getAttribute("lang") || "cs";
-    }
-
     function monthName(date) {
-        return new Intl.DateTimeFormat(language(), {
-            month: "long", year: "numeric"
-        }).format(date);
+        return new Intl.DateTimeFormat(LANGUAGE, { month: "long", year: "numeric" }).format(date);
     }
 
     function dayAbbreviations() {
         // 2024-01-01 was a Monday - seven days forward from it.
-        var formatter = new Intl.DateTimeFormat(language(), { weekday: "short" });
+        var formatter = new Intl.DateTimeFormat(LANGUAGE, { weekday: "short" });
         var days = [];
         for (var i = 0; i < 7; i++) {
             days.push(formatter.format(new Date(2024, 0, 1 + i)));
@@ -109,18 +141,30 @@ function withPeriod(address) {
         return days;
     }
 
+    // The page says how it writes dates (formatting.date_notation): "{d}.{m}.{y}", or "{d} {month} {y}" with the months' names.
+    var MONTHS = (document.body.dataset.months || "").split(" ");
+
+    // "Aug", "august" -> 7, none -> -1.
+    function monthIndexOf(name) {
+        return MONTHS.map(function (m) { return m.slice(0, 3).toLowerCase(); }).indexOf(name.slice(0, 3).toLowerCase());
+    }
+
     function readDate(text) {
         var match = /^\s*(\d{1,2})\s*[.\-\/]\s*(\d{1,2})\s*[.\-\/]\s*(\d{4})\s*$/.exec(text || "");
         if (match) {
             return new Date(+match[3], +match[2] - 1, +match[1]);
+        }
+        match = /^\s*(\d{1,2})[\s.]+([^\s\d.]{3,})\.?\s+(\d{4})\s*$/.exec(text || "");
+        if (match && monthIndexOf(match[2]) >= 0) {
+            return new Date(+match[3], monthIndexOf(match[2]), +match[1]);
         }
         match = /^\s*(\d{4})-(\d{2})-(\d{2})\s*$/.exec(text || "");
         return match ? new Date(+match[1], +match[2] - 1, +match[3]) : null;
     }
 
     function writeDate(date) {
-        return date.getDate() + "." + (date.getMonth() + 1) + "."
-             + date.getFullYear();
+        return (document.body.dataset.datePattern || "{d}.{m}.{y}").replace("{d}", date.getDate()).replace("{m}", date.getMonth() + 1)
+            .replace("{month}", MONTHS[date.getMonth()]).replace("{y}", date.getFullYear());
     }
 
     function sameDay(a, b) {
@@ -133,6 +177,18 @@ function withPeriod(address) {
         field = null;
     }
 
+    // An arrow of the calendar is called by the month it opens, and keeps the keyboard's place: the panel is drawn
+    // anew with every month.
+    function turns(arrow, by) {
+        var month = new Date(monthIndex.getFullYear(), monthIndex.getMonth() + by, 1);
+        arrow.setAttribute("aria-label", monthName(month));
+        arrow.addEventListener("click", function () {
+            monthIndex = month;
+            render();
+            panel.querySelectorAll(".calendar-arrow")[by < 0 ? 0 : 1].focus();
+        });
+    }
+
     function render() {
         panel.innerHTML = "";
 
@@ -142,10 +198,7 @@ function withPeriod(address) {
         back.type = "button";
         back.className = "calendar-arrow";
         back.textContent = "\u2039";
-        back.addEventListener("click", function () {
-            monthIndex = new Date(monthIndex.getFullYear(), monthIndex.getMonth() - 1, 1);
-            render();
-        });
+        turns(back, -1);
         var title = document.createElement("span");
         title.className = "calendar-month";
         title.textContent = monthName(monthIndex);
@@ -153,10 +206,7 @@ function withPeriod(address) {
         forward.type = "button";
         forward.className = "calendar-arrow";
         forward.textContent = "\u203a";
-        forward.addEventListener("click", function () {
-            monthIndex = new Date(monthIndex.getFullYear(), monthIndex.getMonth() + 1, 1);
-            render();
-        });
+        turns(forward, 1);
         head.append(back, title, forward);
         panel.appendChild(head);
 
@@ -273,9 +323,7 @@ function withPeriod(address) {
 // chosen before it is clicked. Without JavaScript the fields stay for a
 // hand-typed date, so nothing is lost.
 // ------------------------------------------------------------------
-document.addEventListener("click", function (event) {
-    var button = event.target.closest("[data-period-since]");
-    if (!button) { return; }
+onClick("[data-period-since]", function (button) {
     var form = button.closest("form");
     if (!form) { return; }
     // Fields are found by data-field, not by name: on the Comparison both
@@ -449,30 +497,34 @@ document.addEventListener("click", function (event) {
 // sessionStorage, not localStorage: it holds only for this tab and vanishes
 // when it closes. Remembering a page position forever makes no sense.
 // ------------------------------------------------------------------
+// Asking for the storage throws where the browser forbids it (as with the theme in base.js) - and the exception must not
+// take down the rest of the file, every window with it. Without it the page starts from the top.
+var storage = null;
+try { storage = window.sessionStorage; } catch (e) { /* see above */ }
+var SCROLL_KEY = "scroll:" + window.location.pathname;
+
+// Code that loads the page by itself (waiting for a task, refreshing
+// after it has finished) stores the position too - that is why it is a function,
+// not just the listener's body. Without that, a task started by hand would end
+// up at the top of the page even though the click remembered the position:
+// the page was loaded by the script, not by a person.
+function rememberPosition() {
+    try { storage.setItem(SCROLL_KEY, window.scrollY + ":" + Date.now()); } catch (e) { /* no storage, or a full one */ }
+}
+
+/* The whole page instead of a piece that did not come (nobody is left with a dead button): at the same place, and for the
+   page's own period - the link's address alone would load it for the session's. */
+function wholePage(address) {
+    rememberPosition();
+    window.location.href = withPeriod(address);
+}
+
 (function () {
-    if (!window.sessionStorage) { return; }
-    var key = "scroll:" + window.location.pathname;
+    onClick("[data-keep-scroll]", rememberPosition);
 
-    // Code that loads the page by itself (waiting for a task, refreshing
-    // after it has finished) stores the position too - that is why it is a function,
-    // not just the listener's body. Without that, a task started by hand would end
-    // up at the top of the page even though the click remembered the position:
-    // the page was loaded by the script, not by a person.
-    window.rememberPosition = function () {
-        try {
-            sessionStorage.setItem(key, window.scrollY + ":" + Date.now());
-        } catch (e) { /* a private window, storage disallowed */ }
-    };
-
-    document.addEventListener("click", function (event) {
-        if (event.target.closest("[data-keep-scroll]")) {
-            window.rememberPosition();
-        }
-    }, { passive: true });
-
-    var saved = sessionStorage.getItem(key);
-    if (saved === null) { return; }
-    sessionStorage.removeItem(key);
+    var saved = storage && storage.getItem(SCROLL_KEY);
+    if (!saved) { return; }
+    storage.removeItem(SCROLL_KEY);
 
     // The position holds only for a while. Not every click loads the page again
     // (a file download, an action that answers with another page) - and without
@@ -514,7 +566,6 @@ document.addEventListener("click", function (event) {
     var menu = document.getElementById("dash-menu");
     var formElement = document.getElementById("dash-form");
     var fieldOrder = document.getElementById("dash-order");
-    var cancelButton = document.getElementById("dash-cancel");
     var modal = document.getElementById("modal-layout");
     // The widths and their labels come from the registry (cards.WIDTHS) - one
     // truth instead of two that drift apart over time.
@@ -527,8 +578,7 @@ document.addEventListener("click", function (event) {
     var spots = [];          // all the places it can be dropped
 
     function tile() {
-        return Array.prototype.slice.call(
-            grid.querySelectorAll(".dash-tile"));
+        return Array.from(grid.querySelectorAll(".dash-tile"));
     }
 
     function layoutInput() {
@@ -541,10 +591,7 @@ document.addEventListener("click", function (event) {
         if (!menu) { return; }
         var used = {};
         tile().forEach(function (d) { used[d.dataset.card] = true; });
-        Array.prototype.forEach.call(
-            menu.querySelectorAll("[data-add]"), function (b) {
-                b.disabled = !!used[b.dataset.add];
-            });
+        menu.querySelectorAll("[data-add]").forEach(function (b) { b.disabled = !!used[b.dataset.add]; });
         grid.classList.toggle("dash-empty", tile().length === 0);
     }
 
@@ -701,9 +748,7 @@ document.addEventListener("click", function (event) {
         if (goal) { grid.insertBefore(dragged, goal.before || null); }
         dragged.classList.remove("dash-dragged");
         grid.classList.remove("dash-dragging");
-        if (indicator && indicator.parentNode) {
-            indicator.parentNode.removeChild(indicator);
-        }
+        if (indicator) { indicator.remove(); }
         dragged = null;
         indicator = null;
         goal = null;
@@ -730,13 +775,12 @@ document.addEventListener("click", function (event) {
     // the window threw it away. Saving does not close the window, it leaves the page.
     var shownLayout = layoutInput();
     if (modal) {
-        Array.prototype.forEach.call(
-            modal.querySelectorAll(".dash-close"), function (button) {
-                button.addEventListener("click", function () { modal.close(); });
-            });
+        modal.querySelectorAll(".dash-close").forEach(function (button) {
+            button.addEventListener("click", function () { modal.close(); });
+        });
         modal.addEventListener("close", function () {
             if (layoutInput() === shownLayout) { return; }
-            if (window.rememberPosition) { window.rememberPosition(); }
+            rememberPosition();
             window.location.reload();
         });
     }
@@ -822,7 +866,9 @@ document.addEventListener("click", function (event) {
         rect = null;
     }
 
+    // One finger (or the mouse) picks a range. A second one means the person pinches the page: nothing is picked.
     document.addEventListener("pointerdown", function (event) {
+        if (!event.isPrimary) { cleanup(); return; }
         if (event.button !== 0) { return; }
         var svg = event.target.closest ? event.target.closest("svg[data-selection]") : null;
         if (!svg) { return; }
@@ -836,11 +882,13 @@ document.addEventListener("click", function (event) {
         document.body.dataset.dragging = "1";
         // So dragging goes on even when the mouse leaves the chart.
         if (svg.setPointerCapture) { svg.setPointerCapture(event.pointerId); }
-        event.preventDefault();
+        // The mouse would mark the page's text while it drags. Not for a finger: prevented, the browser sends no mouse
+        // events after a tap - and the tooltip lives on them, so a tap on the chart told no value.
+        if (event.pointerType === "mouse") { event.preventDefault(); }
     });
 
     document.addEventListener("pointermove", function (event) {
-        if (!chart) { return; }
+        if (!chart || !event.isPrimary) { return; }
         var where = xInChart(chart, event.clientX);
         // The chart vanished under our hands - we drop the selection, so it does not get drawn
         // somewhere where nothing is any more.
@@ -849,8 +897,15 @@ document.addEventListener("click", function (event) {
         draw();
     });
 
-    document.addEventListener("pointerup", function () {
-        if (!chart) { return; }
+    // The browser took the finger over: it scrolls the page (the chart leaves it up and down to it, touch-action in
+    // style.css) or pinches it. Without this the page stayed in the middle of a drag - no card refreshed, and the next
+    // tap anywhere loaded it for a range nobody had picked.
+    document.addEventListener("pointercancel", function (event) {
+        if (event.isPrimary) { cleanup(); }
+    });
+
+    document.addEventListener("pointerup", function (event) {
+        if (!chart || !event.isPrimary) { return; }
         var svg = chart;
         var sinceField = Math.min(beginning, end), destination = Math.max(beginning, end);
         cleanup();
@@ -873,7 +928,7 @@ document.addEventListener("click", function (event) {
         // The same as with the period switcher: the new period redraws the whole
         // page and without this it would start from the top, even though the drag was
         // on a chart somewhere down below.
-        if (window.rememberPosition) { window.rememberPosition(); }
+        rememberPosition();
         window.location.href = address.toString();
     });
 
@@ -882,6 +937,101 @@ document.addEventListener("click", function (event) {
         if (event.key === "Escape" && chart) { cleanup(); }
     });
 }());
+
+// ------------------------------------------------------------------
+// Asking again and again
+// ------------------------------------------------------------------
+var refreshers = [];
+// After an unsuccessful response (an expired sign-in, a disconnected app, a server
+// error) the element asks at most once per this many seconds - otherwise the
+// card would ask a dead address at a five-second rhythm for as long as the page
+// is open. The first successful response restores the rhythm.
+var AFTER_FAILURE = 60;
+var HALF_TICK = 500;
+// How many network errors in a row slow the element down. One (sleep, a network switch)
+// must not stop the card for a minute - while downloading it would stand still.
+var ERRORS_IN_A_ROW = 3;
+
+// Something the page asks again and again at its own rhythm: a refreshing element, the markers of the cards that refresh
+// by themselves, the watcher of finished tasks, the progress of a running one (all below). What every such asking needs is
+// here once - one request at a time (a slow server does not get a pile of them), nothing on a hidden tab or in the middle
+// of a drag, and after a failure at most once a minute.
+//
+// `ask()` sends the request and returns a promise: of the next rhythm in seconds (none = the starting
+// one), or of null after an unsuccessful answer; a rejected promise is a network error. `changed(seconds)`
+// hears every new rhythm. Returns the asking: reload (ask now), isDue (has its rhythm passed), stop.
+function repeated(initial, ask, changed) {
+    var seconds = initial;
+    var running = false;
+    var stopped = false;
+    var errors = 0;
+
+    function rhythm(newItem) {
+        if (newItem === seconds) { return; }
+        seconds = newItem;
+        if (changed) { changed(newItem); }
+    }
+    // setInterval alone is not enough. On a hidden tab the browser throttles it
+    // to one run a minute, and after the computer wakes up or sleeps
+    // it can drift apart entirely. So the time is watched: when the element's
+    // rhythm has passed since the last refresh, it catches up at once.
+    var last = Date.now();
+
+    function reload() {
+        last = Date.now();
+        // Asking makes no sense on a hidden browser tab. It saves the
+        // server and the phone's battery; on return the state is fetched at once.
+        //
+        // Not in the middle of a drag either: swapping the content would pull the chart
+        // out from under the hand, together with the half-made selection.
+        if (stopped || running || document.hidden || document.body.dataset.dragging) { return; }
+        running = true;
+        ask()
+            // An unsuccessful answer (an expired sign-in, a disconnected app, a server error): at most once
+            // a minute from now on. The first successful answer brings the rhythm back - the one the
+            // server sent, otherwise the starting one.
+            .then(function (next) {
+                errors = 0;
+                rhythm(next === null ? Math.max(seconds, AFTER_FAILURE) : (next > 0 ? next : initial));
+            })
+            // A network outage (also a proxy with a sign-in that redirects to another
+            // domain - the browser rejects that as an error). The first time it tries again
+            // at the same rhythm, only several errors in a row slow it down.
+            .catch(function () {
+                errors += 1;
+                if (errors >= ERRORS_IN_A_ROW) { rhythm(Math.max(seconds, AFTER_FAILURE)); }
+            })
+            .finally(function () { running = false; });
+    }
+
+    var asking = {
+        reload: reload,
+        // Half a tick of tolerance: the timer below ticks every second, and not exactly.
+        // A tick that comes a millisecond before the rhythm has passed would otherwise mean
+        // waiting another whole second - five seconds would become six.
+        isDue: function () { return !stopped && Date.now() - last >= seconds * 1000 - HALF_TICK; },
+        stop: function () { stopped = true; }
+    };
+    refreshers.push(asking);
+    if (refreshers.length === 1) { startAsking(); }
+    return asking;
+}
+
+function startAsking() {
+    function allOf() {
+        refreshers.forEach(function (o) { o.reload(); });
+    }
+    setInterval(function () {
+        refreshers.forEach(function (o) { if (o.isDue()) { o.reload(); } });
+    }, 1000);
+    // After returning to the tab, show the current state at once, not after the interval.
+    document.addEventListener("visibilitychange", function () {
+        if (!document.hidden) { allOf(); }
+    });
+    // The same after the machine wakes up or the network comes back.
+    window.addEventListener("focus", allOf);
+    window.addEventListener("online", allOf);
+}
 
 // ------------------------------------------------------------------
 // The "Now playing" card refreshes itself
@@ -906,17 +1056,7 @@ document.addEventListener("click", function (event) {
     // server decides it: the header X-Jellyscope-Refresh in the response
     // says in how many seconds to ask next (5 while downloading, otherwise
     // a minute). Only the element's content is swapped, the rest of the page stands still.
-    if (!window.fetch) { return; }
-    var refreshers = [];
-    // After an unsuccessful response (an expired sign-in, a disconnected app, a server
-    // error) the element asks at most once per this many seconds - otherwise the
-    // card would ask a dead address at a five-second rhythm for as long as the page
-    // is open. The first successful response restores the rhythm.
-    var AFTER_FAILURE = 60;
-    var HALF_TICK = 500;
-    // How many network errors in a row slow the element down. One (sleep, a network switch)
-    // must not stop the card for a minute - while downloading it would stand still.
-    var ERRORS_IN_A_ROW = 3;
+
     // What can hold keyboard focus inside a refreshed element.
     var FOCUSABLE = "a[href], button, input, select, textarea, [tabindex]";
 
@@ -931,7 +1071,7 @@ document.addEventListener("click", function (event) {
         if (!active || active === box || !box.contains(active)) { return null; }
         var attr = active.getAttribute("data-modal") ? "data-modal" : (active.getAttribute("href") ? "href" : null);
         var value = attr ? active.getAttribute(attr) : null;
-        var same = Array.prototype.filter.call(box.querySelectorAll(FOCUSABLE), function (e) {
+        var same = Array.from(box.querySelectorAll(FOCUSABLE)).filter(function (e) {
             return !attr || e.getAttribute(attr) === value;
         });
         return { attribute: attr, value: value, order: same.indexOf(active) };
@@ -939,7 +1079,7 @@ document.addEventListener("click", function (event) {
 
     function restoreFocus(box, where) {
         if (!where || where.order < 0) { return; }
-        var same = Array.prototype.filter.call(box.querySelectorAll(FOCUSABLE), function (e) {
+        var same = Array.from(box.querySelectorAll(FOCUSABLE)).filter(function (e) {
             return !where.attribute || e.getAttribute(where.attribute) === where.value;
         });
         var goal = same[where.order];
@@ -948,11 +1088,11 @@ document.addEventListener("click", function (event) {
     }
 
     function scrolls(modal) {
-        return Array.prototype.map.call(modal.querySelectorAll(".modal-body"), function (e) { return e.scrollTop; });
+        return Array.from(modal.querySelectorAll(".modal-body")).map(function (e) { return e.scrollTop; });
     }
 
     function restoreScrolls(modal, whereTo) {
-        Array.prototype.forEach.call(modal.querySelectorAll(".modal-body"), function (e, i) {
+        modal.querySelectorAll(".modal-body").forEach(function (e, i) {
             if (whereTo[i]) { e.scrollTop = whereTo[i]; }
         });
     }
@@ -963,16 +1103,16 @@ document.addEventListener("click", function (event) {
     // applied again to the new rows.
     function filters(modal) {
         var chosen = {};
-        Array.prototype.forEach.call(modal.querySelectorAll("select[data-filter-modal][id]"), function (e) {
+        modal.querySelectorAll("select[data-filter-modal][id]").forEach(function (e) {
             chosen[e.id] = e.value;
         });
         return chosen;
     }
 
     function restoreFilters(modal, chosen) {
-        Array.prototype.forEach.call(modal.querySelectorAll("select[data-filter-modal][id]"), function (e) {
+        modal.querySelectorAll("select[data-filter-modal][id]").forEach(function (e) {
             var value = chosen[e.id];
-            var known = Array.prototype.some.call(e.options, function (o) { return o.value === value; });
+            var known = Array.from(e.options).some(function (o) { return o.value === value; });
             if (!value || !known) { return; }
             e.value = value;
             e.dispatchEvent(new Event("change", { bubbles: true }));
@@ -989,7 +1129,7 @@ document.addEventListener("click", function (event) {
         if (!modal.id || modal.parentNode !== box) { return false; }
         var newItem = document.createElement("div");
         newItem.innerHTML = html;
-        var newModal = Array.prototype.filter.call(newItem.children, function (e) {
+        var newModal = Array.from(newItem.children).filter(function (e) {
             return e.tagName === "DIALOG" && e.id === modal.id;
         })[0];
         if (!newModal) { return false; }
@@ -1008,17 +1148,17 @@ document.addEventListener("click", function (event) {
             modal.addEventListener("close", function () {
                 var active = document.activeElement;
                 if (active && active !== document.body && document.contains(active)) { return; }
-                var trigger = Array.prototype.filter.call(box.querySelectorAll("[data-modal]"), function (e) {
+                var trigger = Array.from(box.querySelectorAll("[data-modal]")).filter(function (e) {
                     return e.getAttribute("data-modal") === modal.id;
                 })[0];
                 if (trigger) { trigger.focus({ preventScroll: true }); }
             });
         }
-        Array.prototype.slice.call(box.childNodes).forEach(function (node) {
+        Array.from(box.childNodes).forEach(function (node) {
             if (node !== modal) { box.removeChild(node); }
         });
         var before = true;
-        Array.prototype.slice.call(newItem.childNodes).forEach(function (node) {
+        Array.from(newItem.childNodes).forEach(function (node) {
             if (node === newModal) { before = false; return; }
             if (before) { box.insertBefore(node, modal); } else { box.appendChild(node); }
         });
@@ -1066,76 +1206,11 @@ document.addEventListener("click", function (event) {
         if (!reopened) { restoreFocus(box, focus); }
     }
 
-    // Something the page asks again and again at its own rhythm: a refreshing element, and the markers of the
-    // cards that refresh by themselves (below). What every such asking needs is here once - one request at a
-    // time (a slow server does not get a pile of them), nothing on a hidden tab or in the middle of a drag,
-    // and after a failure at most once a minute.
-    //
-    // `ask()` sends the request and returns a promise: of the next rhythm in seconds (none = the starting
-    // one), or of null after an unsuccessful answer; a rejected promise is a network error. `changed(seconds)`
-    // hears every new rhythm. Returns the asking: reload (ask now), isDue (has its rhythm passed), stop.
-    function repeated(initial, ask, changed) {
-        var seconds = initial;
-        var running = false;
-        var stopped = false;
-        var errors = 0;
-
-        function rhythm(newItem) {
-            if (newItem === seconds) { return; }
-            seconds = newItem;
-            if (changed) { changed(newItem); }
-        }
-        // setInterval alone is not enough. On a hidden tab the browser throttles it
-        // to one run a minute, and after the computer wakes up or sleeps
-        // it can drift apart entirely. So the time is watched: when the element's
-        // rhythm has passed since the last refresh, it catches up at once.
-        var last = Date.now();
-
-        function reload() {
-            last = Date.now();
-            // Asking makes no sense on a hidden browser tab. It saves the
-            // server and the phone's battery; on return the state is fetched at once.
-            //
-            // Not in the middle of a drag either: swapping the content would pull the chart
-            // out from under the hand, together with the half-made selection.
-            if (stopped || running || document.hidden || document.body.dataset.dragging) { return; }
-            running = true;
-            ask()
-                // An unsuccessful answer (an expired sign-in, a disconnected app, a server error): at most once
-                // a minute from now on. The first successful answer brings the rhythm back - the one the
-                // server sent, otherwise the starting one.
-                .then(function (next) {
-                    errors = 0;
-                    rhythm(next === null ? Math.max(seconds, AFTER_FAILURE) : (next > 0 ? next : initial));
-                })
-                // A network outage (also a proxy with a sign-in that redirects to another
-                // domain - the browser rejects that as an error). The first time it tries again
-                // at the same rhythm, only several errors in a row slow it down.
-                .catch(function () {
-                    errors += 1;
-                    if (errors >= ERRORS_IN_A_ROW) { rhythm(Math.max(seconds, AFTER_FAILURE)); }
-                })
-                .finally(function () { running = false; });
-        }
-
-        var asking = {
-            reload: reload,
-            // Half a tick of tolerance: the timer below ticks every second, and not exactly.
-            // A tick that comes a millisecond before the rhythm has passed would otherwise mean
-            // waiting another whole second - five seconds would become six.
-            isDue: function () { return !stopped && Date.now() - last >= seconds * 1000 - HALF_TICK; },
-            stop: function () { stopped = true; }
-        };
-        refreshers.push(asking);
-        return asking;
-    }
-
-    Array.prototype.forEach.call(document.querySelectorAll("[data-refresh][data-partial]"), function (box) {
+    document.querySelectorAll("[data-refresh][data-partial]").forEach(function (box) {
         var cutout = box.dataset.partial;
         repeated(parseInt(box.dataset.refresh, 10) || 10, function () {
             return fetch(cutout, {
-                headers: { "X-Requested-With": "fetch" },
-                credentials: "same-origin"
+                headers: { "X-Requested-With": "fetch" }
             })
                 // `redirected` watches for an expired sign-in. In that case the server
                 // answers with a redirect to /login, fetch obediently
@@ -1164,7 +1239,10 @@ document.addEventListener("click", function (event) {
     // content really differs is swapped; the others are not touched, so whatever a person does in them stays.
     //
     // The rhythm (docs/superpowers/specs/2026-11-26-live-cards-design.md, part A):
-    //   * the cards over plays at most once a minute - while something plays, their marker moves every minute;
+    //   * the cards over plays at most once a minute - while something plays, their marker moves every minute. When
+    //     the answer takes the server longer than two seconds, sixty times as long as it took: a page left open on
+    //     the whole history of a big server cost it five seconds of every minute, all evening. Ten minutes at most:
+    //     a computer that fell asleep while it waited took "eight hours" for its answer, and the page stood for weeks;
     //   * an app's live cards (the source "live" has no marker) once a minute - as long as the server keeps
     //     the app's live state;
     //   * a card with a period on a page with a rolling one ("the last 7 days") once in ten minutes even when
@@ -1176,6 +1254,8 @@ document.addEventListener("click", function (event) {
     // ------------------------------------------------------------------
     var MARKERS_EVERY = 10;
     var PLAYS_EVERY = 60;
+    var SLOW_ANSWER = 2;
+    var playsEvery = PLAYS_EVERY;       // on this page, by how long its last answer took (askCards)
     var LIVE_EVERY = 60;
     var ROLLING_EVERY = 600;
     var PLAYS = "plays";
@@ -1195,7 +1275,7 @@ document.addEventListener("click", function (event) {
     // ones (charts.py). Whitespace counts as one space.
     function content(slot) {
         var copy = slot.cloneNode(true);
-        Array.prototype.forEach.call(copy.querySelectorAll("img[data-on-error]"), function (img) {
+        copy.querySelectorAll("img[data-on-error]").forEach(function (img) {
             var frame = img.parentElement;
             if (frame) {
                 frame.classList.remove("no-image");
@@ -1213,7 +1293,7 @@ document.addEventListener("click", function (event) {
         if (field.hasAttribute("data-filter-modal")) { return false; }
         if (field.type === "checkbox" || field.type === "radio") { return field.checked !== field.defaultChecked; }
         if (field.tagName === "SELECT") {
-            var options = Array.prototype.slice.call(field.options);
+            var options = Array.from(field.options);
             if (field.multiple) {
                 return options.some(function (option) { return option.selected !== option.defaultSelected; });
             }
@@ -1239,7 +1319,7 @@ document.addEventListener("click", function (event) {
     // link or a button does not stop it: the swap puts it back.
     function busy(slot) {
         if (slot.querySelector("dialog[open], [data-busy], .is-loading")) { return true; }
-        if (Array.prototype.some.call(slot.querySelectorAll("input, select, textarea"), edited)) { return true; }
+        if (Array.from(slot.querySelectorAll("input, select, textarea")).some(edited)) { return true; }
         var active = document.activeElement;
         if (active && active !== slot && slot.contains(active)
                 && (active.matches("input, select, textarea, [contenteditable]") || keyboardFocus(active))) {
@@ -1260,7 +1340,7 @@ document.addEventListener("click", function (event) {
     function places(slot, wanted) {
         var counts = {};
         var found = [];
-        Array.prototype.forEach.call(slot.querySelectorAll("*"), function (element) {
+        slot.querySelectorAll("*").forEach(function (element) {
             var sign = signature(element);
             counts[sign] = (counts[sign] || 0) + 1;
             if (wanted(element)) {
@@ -1272,7 +1352,7 @@ document.addEventListener("click", function (event) {
 
     function found(slot, place) {
         var order = 0;
-        return Array.prototype.filter.call(slot.querySelectorAll("*"), function (element) {
+        return Array.from(slot.querySelectorAll("*")).filter(function (element) {
             if (signature(element) !== place.sign) { return false; }
             order += 1;
             return order === place.order;
@@ -1281,7 +1361,7 @@ document.addEventListener("click", function (event) {
 
     // The lowest edge of a card on the screen: its slot makes no box of its own (display: contents).
     function bottomOf(slot) {
-        return Array.prototype.reduce.call(slot.children, function (lowest, child) {
+        return Array.from(slot.children).reduce(function (lowest, child) {
             return Math.max(lowest, child.getBoundingClientRect().bottom);
         }, -Infinity);
     }
@@ -1314,7 +1394,7 @@ document.addEventListener("click", function (event) {
         var scrolled = places(slot, function (e) { return e.scrollTop > 0 || e.scrollLeft > 0; });
         var chosen = filters(slot);
         var focus = focusPosition(slot);
-        while (slot.firstChild) { slot.removeChild(slot.firstChild); }
+        slot.textContent = "";
         while (fresh.firstChild) { slot.appendChild(fresh.firstChild); }
         opened.forEach(function (place) {
             var element = found(slot, place);
@@ -1332,10 +1412,11 @@ document.addEventListener("click", function (event) {
 
     // Not the cards with a refresher of their own (above), nor a card the page keeps still (data-card-still: the
     // page writes numbers of its own the card adds up to, _macros.html show_card).
-    var liveCards = document.body.dataset.selfRefresh !== "1" ? [] : Array.prototype.filter.call(
-        document.querySelectorAll(".card-slot[data-card-key]"),
-        function (slot) { return slot.dataset.cardStill !== "1" && !slot.querySelector("[data-partial], [data-version]"); }
-    ).map(function (slot) {
+    var liveCards = document.body.dataset.selfRefresh !== "1" ? [] : Array.from(
+        document.querySelectorAll(".card-slot[data-card-key]")
+    ).filter(function (slot) {
+        return slot.dataset.cardStill !== "1" && !slot.querySelector("[data-partial], [data-version]");
+    }).map(function (slot) {
         return {
             slot: slot,
             key: slot.dataset.cardKey,
@@ -1356,6 +1437,8 @@ document.addEventListener("click", function (event) {
     // starts from.
     var markers = drawnMarkers();
     var markersAsking = null;
+    // The version of the app that answered the first question.
+    var version = null;
 
     function drawnMarkers() {
         try {
@@ -1375,13 +1458,27 @@ document.addEventListener("click", function (event) {
         return 0;
     }
 
-    // The left panel's "N active playbacks" and "Last run" from the same answer (base.html). The number comes
+    // The app was updated while the page was open. The page has the scripts and the styles of the old version and the
+    // cards would come from the new one, so it is loaded anew - not under the hands of a person who has a window open
+    // or something typed: then it stays as it is and asks no more.
+    function updated() {
+        markersAsking.stop();
+        var inUse = document.querySelector("dialog[open]")
+            || Array.from(document.querySelectorAll("input, select, textarea")).some(edited);
+        if (!inUse) {
+            rememberPosition();
+            window.location.reload();
+        }
+        return 0;
+    }
+
+    // The left panel's "N active playbacks" and "Last run" from the same answer (base.html). The count comes
     // only with the right "Now playing"; at nought the row hides, as the server draws it.
     function panel(data) {
         var count = document.querySelector("[data-active-count]");
-        if (count && typeof data.active_sessions === "number") {
-            count.textContent = String(data.active_sessions);
-            count.parentNode.hidden = !data.active_sessions;
+        if (count && data.active_text) {
+            count.textContent = data.active_text;
+            count.hidden = !data.active_sessions;
         }
         var lastRun = document.querySelector("[data-last-poll]");
         if (lastRun && data.last_poll_text) { lastRun.textContent = data.last_poll_text; }
@@ -1402,7 +1499,7 @@ document.addEventListener("click", function (event) {
             });
             var since = now - card.shown;
             var wanted = Object.keys(card.moved).some(function (source) {
-                return source !== PLAYS || since >= PLAYS_EVERY * 1000;
+                return source !== PLAYS || since >= playsEvery * 1000;
             })
                 || (card.sources.indexOf(LIVE) !== -1 && since >= LIVE_EVERY * 1000)
                 || (card.period && rolling && since >= ROLLING_EVERY * 1000);
@@ -1422,7 +1519,7 @@ document.addEventListener("click", function (event) {
         var answer = document.createElement("template");
         answer.innerHTML = html;
         var fresh = {};
-        Array.prototype.forEach.call(answer.content.querySelectorAll(".card-slot[data-card-key]"), function (slot) {
+        answer.content.querySelectorAll(".card-slot[data-card-key]").forEach(function (slot) {
             fresh[slot.dataset.cardKey] = slot;
         });
         var now = Date.now();
@@ -1446,14 +1543,18 @@ document.addEventListener("click", function (event) {
         if (!asked.length) { return 0; }
         var keys = asked.map(function (card) { return encodeURIComponent(card.key); }).join(",");
         var inDashboard = asked[0].slot.closest(".dash-card") ? "&in_dashboard=1" : "";
+        var started = Date.now();
         return fetch(withPeriod("/partials/cards?keys=" + keys + inDashboard + choices()), {
-            headers: { "X-Requested-With": "fetch" },
-            credentials: "same-origin"
+            headers: { "X-Requested-With": "fetch" }
         }).then(function (r) {
             // A redirect to /login: the sign-in expired since the markers answered.
             if (r.redirected) { return expire(); }
             if (!r.ok) { return null; }
-            return r.text().then(function (html) { swapCards(asked, html); });
+            return r.text().then(function (html) {
+                var took = (Date.now() - started) / 1000;
+                playsEvery = took > SLOW_ANSWER ? Math.min(took * PLAYS_EVERY, ROLLING_EVERY) : PLAYS_EVERY;
+                swapCards(asked, html);
+            });
         });
     }
 
@@ -1465,7 +1566,6 @@ document.addEventListener("click", function (event) {
     function askNewPlays() {
         return fetch(newPlays.dataset.historyNew, {
             headers: { "X-Requested-With": "fetch" },
-            credentials: "same-origin",
             cache: "no-store"
         }).then(function (r) {
             if (r.redirected) { return expire(); }
@@ -1479,26 +1579,23 @@ document.addEventListener("click", function (event) {
     }
 
     function askMarkers() {
-        // cache: no-store - the browser must not answer from its memory (see the watcher of finished tasks).
-        return fetch("/health", { credentials: "same-origin", cache: "no-store" }).then(function (r) {
-            // A proxy that signs in by itself redirects; the app answers a signed-out page without markers.
-            if (r.redirected) { return expire(); }
-            if (!r.ok) { return null; }
-            return r.json().then(function (data) {
-                // Signed out: the app answers only that it is alive (no version).
-                if (!data || !data.version) { return expire(); }
-                panel(data);
-                // Signed in without markers: Refreshing cards were switched off meanwhile - the page stops asking
-                // and stays as it is, as every page does with them off.
-                if (!data.markers) {
-                    markersAsking.stop();
-                    return 0;
-                }
-                var playsMoved = markers !== null && markers[PLAYS] !== data.markers[PLAYS];
-                var asked = due(data.markers);
-                // History has no cards, a page with cards no bar of new plays.
-                return newPlays && playsMoved ? askNewPlays() : askCards(asked);
-            });
+        return health().then(function (data) {
+            if (data === null) { return null; }
+            // Signed out: the app answers only that it is alive (no version).
+            if (!data.version) { return expire(); }
+            if (version !== null && version !== data.version) { return updated(); }
+            version = data.version;
+            panel(data);
+            // Signed in without markers: Refreshing cards were switched off meanwhile - the page stops asking
+            // and stays as it is, as every page does with them off.
+            if (!data.markers) {
+                markersAsking.stop();
+                return 0;
+            }
+            var playsMoved = markers !== null && markers[PLAYS] !== data.markers[PLAYS];
+            var asked = due(data.markers);
+            // History has no cards, a page with cards no bar of new plays.
+            return newPlays && playsMoved ? askNewPlays() : askCards(asked);
         });
     }
 
@@ -1507,29 +1604,12 @@ document.addEventListener("click", function (event) {
         // At once: what changed since the page was drawn.
         markersAsking.reload();
     }
-    if (!refreshers.length) { return; }
 
     // The swap used to be skipped while the mouse was over the card. That sounded
     // considerate, but it had an unpleasant consequence: whoever looked at the card
     // with the mouse on it stopped getting new data altogether. A live view is to
     // show reality - and there is nothing in the card that could be clicked open
     // by mistake.
-
-    function allOf() {
-        refreshers.forEach(function (o) { o.reload(); });
-    }
-
-    setInterval(function () {
-        refreshers.forEach(function (o) { if (o.isDue()) { o.reload(); } });
-    }, 1000);
-
-    // After returning to the tab, show the current state at once, not after the interval.
-    document.addEventListener("visibilitychange", function () {
-        if (!document.hidden) { allOf(); }
-    });
-    // The same after the machine wakes up or the network comes back.
-    window.addEventListener("focus", allOf);
-    window.addEventListener("online", allOf);
 })();
 
 // ------------------------------------------------------------------
@@ -1555,7 +1635,7 @@ document.addEventListener("click", function (event) {
 (function () {
     var strip = document.getElementById("recently-added");
     var reloadPage = document.body.dataset.reloadOnTask === "1";
-    if ((!strip && !reloadPage) || !window.fetch) { return; }
+    if (!strip && !reloadPage) { return; }
 
     var knownVersion = strip ? (strip.dataset.version || "") : null;
     // How many tasks had finished when the page was being drawn. This is the
@@ -1563,68 +1643,30 @@ document.addEventListener("click", function (event) {
     // the whole task fits between two requests - and for a quick
     // sync over a small library it fits easily.
     var knownTasks = document.body.dataset.tasksVersion || "";
-    var running = false;
-
-    function loadStrip() {
-        return fetch("/partials/recently-added", {
-            headers: { "X-Requested-With": "fetch" },
-            credentials: "same-origin"
-        }).then(function (r) {
-            // An expired sign-in: the server redirects to /login and fetch
-            // follows it. Without this condition the sign-in page would spill
-            // into the poster strip.
-            return (r.ok && !r.redirected) ? r.text() : null;
-        }).then(function (html) {
-            if (html && strip) { strip.innerHTML = html; }
-        });
-    }
-
-    function verify() {
-        if (running || document.hidden) { return; }
-        running = true;
-        // cache: no-store is a necessity here, not caution. Without it the
-        // browser may answer from its memory and the watcher would look forever
-        // at the state from the first request.
-        fetch("/health", { credentials: "same-origin", cache: "no-store" })
-            .then(function (r) { return r.ok ? r.json() : null; })
-            .then(function (data) {
-                if (!data) { return null; }
-
-                // Nothing refreshes while it runs - results change in
-                // batches and the page would jump around in the middle of a scan.
-                if (data.task_running) { return null; }
-
-                var finished = data.tasks_version !== undefined
-                           && String(data.tasks_version) !== knownTasks;
-                if (finished) { knownTasks = String(data.tasks_version); }
-
-                if (finished && reloadPage) {
-                    if (window.rememberPosition) { window.rememberPosition(); }
-                    window.location.reload();
-                    return null;
-                }
-
-                var change = data.library_version
-                         && data.library_version !== knownVersion;
-                if (strip && (finished || change)) {
-                    knownVersion = data.library_version;
-                    return loadStrip();
-                }
-                return null;
-            })
-            .catch(function () { /* a network outage - it tries again in a while */ })
-            .finally(function () { running = false; });
-    }
 
     // Ten seconds: often enough not to miss a task finishing,
     // and rarely enough not to keep the server busy with it.
-    setInterval(verify, 10000);
-    document.addEventListener("visibilitychange", function () {
-        if (!document.hidden) { verify(); }
-    });
-    window.addEventListener("focus", verify);
-    // Right after loading, so a task that was already running is recognised too.
-    verify();
+    repeated(10, function () {
+        return health().then(function (data) {
+            // Nothing refreshes while it runs - results change in
+            // batches and the page would jump around in the middle of a scan.
+            if (!data || data.task_running) { return; }
+
+            var finished = data.tasks_version !== undefined && String(data.tasks_version) !== knownTasks;
+            if (finished) { knownTasks = String(data.tasks_version); }
+            if (finished && reloadPage) {
+                rememberPosition();
+                window.location.reload();
+                return;
+            }
+
+            var change = data.library_version && data.library_version !== knownVersion;
+            if (strip && (finished || change)) {
+                knownVersion = data.library_version;
+                return piece("/partials/recently-added").then(function (html) { if (html) { strip.innerHTML = html; } });
+            }
+        }).catch(function () { /* a network outage - it tries again in a while */ });
+    }).reload();        // right after loading, so a task that was already running is recognised too
 })();
 
 // ------------------------------------------------------------------
@@ -1634,17 +1676,15 @@ document.addEventListener("click", function (event) {
 // and how many are done. The page takes that from /health - the same
 // place the waiting below asks.
 //
-// When the total is unknown, at least "hotovo N" shows, without percent.
+// When the total is unknown, at least "done N" shows, without percent.
 // Making percent up would be worse than not having them.
 // ------------------------------------------------------------------
 (function () {
     var box = document.getElementById("task-progress");
-    if (!box || !window.fetch) { return; }
+    if (!box) { return; }
 
     var bar = document.getElementById("task-progress-fill");
     var description = document.getElementById("task-progress-text");
-    var running = false;
-    var timer = null;
     // Has anything on the page been typed or ticked since it loaded? (The Stop form is no such thing.)
     var edited = false;
     ["input", "change"].forEach(function (kind) {
@@ -1656,56 +1696,46 @@ document.addEventListener("click", function (event) {
         }, true);
     });
 
-    function reloadAll() {
-        // Not on a hidden tab (the same as the other watchers) and not while the previous
-        // request still waits - a heavy task can slow /health down and requests piled up.
-        if (running || document.hidden) { return; }
-        running = true;
-        fetch("/health", { credentials: "same-origin", cache: "no-store" })
-            .then(function (r) { return r.ok ? r.json() : null; })
-            .then(function (data) {
-                // The box is drawn only while a task runs (the macro running_task). When it has
-                // ended, the asking stops and the page loads again - otherwise "A task is running."
-                // and the Stop button stayed. Where the page waits for the task by itself
-                // (data-wait-for, data-reload-on-task), it loads the page itself.
-                if (data && !data.task_running) {
-                    clearInterval(timer);
-                    box.hidden = true;
-                    if (!document.body.dataset.waitFor && document.body.dataset.reloadOnTask !== "1") {
-                        // Not over a form somebody has started to fill in: a reload would throw the typed
-                        // values away without a word. Then only the strip and the Stop button go.
-                        if (edited) {
-                            document.querySelectorAll("[data-running-task]").forEach(function (part) {
-                                part.hidden = true;
-                            });
-                        } else {
-                            if (window.rememberPosition) { window.rememberPosition(); }
-                            window.location.reload();
-                        }
+    var asking = repeated(2, function () {
+        return health().then(function (data) {
+            // The box is drawn only while a task runs (the macro running_task). When it has
+            // ended, the asking stops and the page loads again - otherwise "A task is running."
+            // and the Stop button stayed. Where the page waits for the task by itself
+            // (data-wait-for, data-reload-on-task), it loads the page itself.
+            if (data && !data.task_running) {
+                asking.stop();
+                box.hidden = true;
+                if (!document.body.dataset.waitFor && document.body.dataset.reloadOnTask !== "1") {
+                    // Not over a form somebody has started to fill in: a reload would throw the typed
+                    // values away without a word. Then only the strip and the Stop button go.
+                    if (edited) {
+                        document.querySelectorAll("[data-running-task]").forEach(function (part) {
+                            part.hidden = true;
+                        });
+                    } else {
+                        rememberPosition();
+                        window.location.reload();
                     }
-                    return;
                 }
-                var p = data && data.progress;
-                if (!p || !p.kind) { box.hidden = true; return; }
+                return;
+            }
+            var p = data && data.progress;
+            if (!p || !p.kind) { box.hidden = true; return; }
 
-                box.hidden = false;
-                if (p.percent === null || p.percent === undefined) {
-                    bar.style.width = "100%";
-                    bar.classList.add("indeterminate");
-                    description.textContent = TEXTS.done + " " + p.done;
-                } else {
-                    bar.classList.remove("indeterminate");
-                    bar.style.width = p.percent + "%";
-                    description.textContent = p.done + " / " + p.total
-                        + "  (" + p.percent + " %)";
-                }
-            })
-            .catch(function () { /* it tries again in a while */ })
-            .finally(function () { running = false; });
-    }
-
-    reloadAll();
-    timer = setInterval(reloadAll, 2000);
+            box.hidden = false;
+            if (p.percent === null || p.percent === undefined) {
+                bar.style.width = "100%";
+                bar.classList.add("indeterminate");
+                description.textContent = TEXTS.done + " " + p.done;
+            } else {
+                bar.classList.remove("indeterminate");
+                bar.style.width = p.percent + "%";
+                description.textContent = p.done + " / " + p.total
+                    + "  (" + p.percent + " %)";
+            }
+        }).catch(function () { /* it tries again in a while */ });
+    });
+    asking.reload();
 })();
 
 // ------------------------------------------------------------------
@@ -1719,8 +1749,6 @@ document.addEventListener("click", function (event) {
 // a restart takes a moment and a request need not hit that gap.
 // ------------------------------------------------------------------
 (function () {
-    if (!window.fetch) { return; }
-
     var reason = document.body.dataset.waitFor;   // "restart" | "task"
     if (!reason) { return; }
 
@@ -1742,7 +1770,7 @@ document.addEventListener("click", function (event) {
         // `replace`, not `reload`: it also drops ?wait=... from the address,
         // otherwise the waiting would start again and the page would spin
         // round and round. And the back button does not lead to an in-between state.
-        if (window.rememberPosition) { window.rememberPosition(); }
+        rememberPosition();
         var url = new URL(window.location.href);
         url.searchParams.delete("wait");
         window.location.replace(url.toString());
@@ -1753,8 +1781,7 @@ document.addEventListener("click", function (event) {
             announce(TEXTS.takingLong);
             return;
         }
-        fetch("/health", { credentials: "same-origin", cache: "no-store" })
-            .then(function (r) { return r.ok ? r.json() : null; })
+        health()
             .then(function (data) {
                 if (!data) { throw new Error("unavailable"); }
 
@@ -1787,7 +1814,7 @@ document.addEventListener("click", function (event) {
 })();
 
 // ------------------------------------------------------------------
-// The films / series switch without loading the page
+// The chips that show a card for another kind or another disk
 //
 // The links stay plain links - without JavaScript they keep working, only
 // the whole page loads. With JavaScript we ask the server for just that
@@ -1798,116 +1825,62 @@ document.addEventListener("click", function (event) {
 // a mistake can be made - and one of them would drift apart from the other over time.
 // ------------------------------------------------------------------
 (function () {
-    if (!window.fetch) { return; }
-
-    /* One handler for each card that has its own switch.
-       `id` is the card's element, `path` the fragment on the server and `parameter` the name
-       of the part of the address the switch changes. The listener is on the document, not on
-       the card: a card that refreshes by itself is drawn anew, wrapper included, and a listener
-       on the old element would be gone with it (the same as the disk chips below). */
-    function switchableCard(id, path, parameter) {
-        var loading = false;
-
-        document.addEventListener("click", function (event) {
-            var link = event.target.closest ? event.target.closest("[data-kind]") : null;
-            var card = link ? link.closest("#" + id) : null;
-            if (!card || loading) { return; }
-
+    /* `id` is the card's element, `chip` the attribute its chips carry, `path` the piece on the server, `query` the name of
+       the choice there and `parameter` in the page's address. The listener is on the document, not on the card: a card that
+       refreshes by itself is drawn anew, wrapper included, and a listener on the old element would be gone with it. */
+    function switchableCard(id, chip, path, query, parameter) {
+        onClick("#" + id + " [" + chip + "]", function (link, event) {
+            var card = document.getElementById(id);
+            // First of all: Enter pressed twice followed the link, and the page loaded for the session's period.
             event.preventDefault();
-            loading = true;
+            if (card.classList.contains("is-loading")) { return; }
             card.classList.add("is-loading");
 
-            fetch(withPeriod(path + "?kind=" + encodeURIComponent(link.dataset.kind)), {
-                headers: { "X-Requested-With": "fetch" },
-                credentials: "same-origin"
-            })
-                .then(function (response) {
-                    // `redirected` = an expired sign-in: the server sends /login and fetch follows it -
-                    // the sign-in page would end up inside the card. The whole page goes there instead.
-                    if (!response.ok || response.redirected) { throw new Error(response.status); }
-                    return response.text();
-                })
-                .then(function (html) {
-                    card.innerHTML = html;
-                    // The address is rewritten to match what is visible -
-                    // refreshing the page then shows the same. replaceState instead of
-                    // pushState: switching a filter is not a step in history,
-                    // the back button is to lead to the previous page.
-                    var url = new URL(window.location.href);
-                    url.searchParams.set(parameter, link.dataset.kind);
-                    window.history.replaceState({}, "", url);
-                })
-                .catch(function () {
-                    // When it fails, we do it the old way - with the whole
-                    // page. The user must not be left with a dead button.
-                    // We remember the position again: since the click, enough time
-                    // may have passed for the remembered one to no longer hold.
-                    // The page's period goes along: the link's "?kind=" alone would load the page for the session's period.
-                    if (window.rememberPosition) { window.rememberPosition(); }
-                    window.location.href = withPeriod(link.href);
-                })
-                .finally(function () {
-                    loading = false;
-                    card.classList.remove("is-loading");
-                });
+            var choice = link.getAttribute(chip);
+            piece(withPeriod(path + "?" + query + "=" + encodeURIComponent(choice))).then(function (html) {
+                var focused = card.contains(document.activeElement);
+                card.classList.remove("is-loading");
+                card.innerHTML = html;
+                // The Library growth comes with its frame, the others are only the inside of theirs.
+                var whole = card.querySelector("#" + id);
+                if (whole) {
+                    card.replaceWith(whole);
+                    card = whole;
+                }
+                // The chip a person pressed went with the old card: the keyboard goes on from the one drawn in its place,
+                // not from the top of the page.
+                var chosen = card.querySelector("[" + chip + "].active");
+                if (focused && chosen) { chosen.focus({ preventScroll: true }); }
+                // The address is rewritten to match what is visible -
+                // refreshing the page then shows the same. replaceState instead of
+                // pushState: switching a filter is not a step in history,
+                // the back button is to lead to the previous page.
+                var url = new URL(window.location.href);
+                url.searchParams.set(parameter, choice);
+                window.history.replaceState({}, "", url);
+            }).catch(function () {
+                card.classList.remove("is-loading");
+                wholePage(link.href);
+            });
         });
     }
+    switchableCard("daily-card", "data-kind", "/video/partials/daily", "kind", "kind");
+    switchableCard("top-items-card", "data-kind", "/video/partials/top-items", "kind", "top_kind");
+    switchableCard("genres-card", "data-kind", "/video/partials/genres", "kind", "genres_kind");
+    switchableCard("library-growth", "data-growth-disk", "/library/partials/growth", "growth_disk", "growth_disk");
 
-    /* Windows (<dialog>) in Settings. A button carries data-modal with the id of that
-       window - so one listener is enough for all of them, including those that
-       are yet to come.
+    /* Windows (<dialog>). A button carries data-modal with the id of its window - so one listener is
+       enough for all of them, including those that are yet to come.
 
        showModal() (not show()) on purpose: it dims the background, catches Esc
-       and does not let clicks through to the page under the window. */
-    document.addEventListener("click", function (event) {
-        var button = event.target.closest ?
-            event.target.closest("[data-modal]") : null;
-        if (!button) { return; }
+       and does not let clicks through to the page under the window. Before preventDefault: in a browser that
+       does not know windows it throws, and a link then leads to its page. */
+    onClick("[data-modal]", function (button, event) {
         var modal = document.getElementById(button.dataset.modal);
-        if (modal && typeof modal.showModal === "function") {
-            event.preventDefault();
+        if (modal) {
             modal.showModal();
+            event.preventDefault();
         }
-    });
-
-    /* The disk choice above the Library growth chart (chips with data-growth-disk).
-       It swaps only the card - the page does not load again and does not move, like
-       the Films/Series switch (switchableCard). The listener is on the whole
-       document: the card is swapped whole, chips included, so a listener on it would
-       vanish after the first swap. When the swap fails, the page loads the old way. */
-    document.addEventListener("click", function (event) {
-        var chip = event.target.closest ? event.target.closest("[data-growth-disk]") : null;
-        var cardElement = chip ? chip.closest("#library-growth") : null;
-        if (!cardElement) { return; }
-        event.preventDefault();
-        if (cardElement.classList.contains("is-loading")) { return; }
-        cardElement.classList.add("is-loading");
-
-        fetch(withPeriod("/library/partials/growth?growth_disk=" + encodeURIComponent(chip.dataset.growthDisk)), {
-            headers: { "X-Requested-With": "fetch" },
-            credentials: "same-origin"
-        })
-            .then(function (response) {
-                if (!response.ok) { throw new Error(response.status); }
-                return response.text();
-            })
-            .then(function (html) {
-                var wrapper = document.createElement("div");
-                wrapper.innerHTML = html;
-                var fresh = wrapper.querySelector("#library-growth");
-                if (!fresh) { throw new Error("no card"); }
-                cardElement.parentNode.replaceChild(fresh, cardElement);
-                // The address matches what is visible; replaceState - a switch
-                // is not a step in history (see switchableCard).
-                var url = new URL(window.location.href);
-                url.searchParams.set("growth_disk", chip.dataset.growthDisk);
-                window.history.replaceState({}, "", url);
-            })
-            .catch(function () {
-                cardElement.classList.remove("is-loading");
-                if (window.rememberPosition) { window.rememberPosition(); }
-                window.location.href = withPeriod(chip.href);
-            });
     });
 
     /* Paths of a virtual disk (the Disks card, the disk's window). "Add a path"
@@ -1916,11 +1889,11 @@ document.addEventListener("click", function (event) {
        for a path. The server drops empty fields on save.
 
        After every change the rows are renumbered for a screen reader: the first field
-       carries the id the label "Cesty" points at, the other fields and crosses
-       a number ("Cesta 2", "Odebrat cestu 2"). The id of the first field and the texts
+       carries the id the label "Paths" points at, the other fields and crosses
+       a number ("Path 2", "Remove the path 2"). The id of the first field and the texts
        of the labels are carried by the list (data-paths, data-label…), so they are translated. */
     function renumber(list) {
-        [].forEach.call(list.querySelectorAll(".path-row"), function (row, order) {
+        list.querySelectorAll(".path-row").forEach(function (row, order) {
             var field = row.querySelector("input");
             var cross = row.querySelector("[data-remove-path]");
             if (order === 0) {
@@ -1934,15 +1907,12 @@ document.addEventListener("click", function (event) {
         });
     }
 
-    document.addEventListener("click", function (event) {
-        var addButton = event.target.closest ? event.target.closest("[data-add-path]") : null;
-        var remove = event.target.closest ? event.target.closest("[data-remove-path]") : null;
-        if (!addButton && !remove) { return; }
-        var formElement = (addButton || remove).closest("form");
+    onClick("[data-add-path], [data-remove-path]", function (button, event) {
+        var formElement = button.closest("form");
         var list = formElement ? formElement.querySelector("[data-paths]") : null;
         if (!list) { return; }
         event.preventDefault();
-        if (addButton) {
+        if (button.hasAttribute("data-add-path")) {
             var row = list.querySelector(".path-row").cloneNode(true);
             var field = row.querySelector("input");
             field.value = "";
@@ -1953,9 +1923,9 @@ document.addEventListener("click", function (event) {
             return;
         }
         var rows = list.querySelectorAll(".path-row");
-        var thisOne = remove.closest(".path-row");
+        var thisOne = button.closest(".path-row");
         if (rows.length > 1) {
-            thisOne.parentNode.removeChild(thisOne);
+            thisOne.remove();
             renumber(list);
         } else {
             thisOne.querySelector("input").value = "";
@@ -1969,10 +1939,7 @@ document.addEventListener("click", function (event) {
        document.execCommand("copy") is tried; when even that fails, the message says
        to copy it by hand (Ctrl+C). The result goes to
        role="status" next to the button - a screen reader reads it, focus stays. */
-    document.addEventListener("click", function (event) {
-        var button = event.target.closest ?
-            event.target.closest("[data-copy]") : null;
-        if (!button) { return; }
+    onClick("[data-copy]", function (button) {
         var source = document.getElementById(button.dataset.copy);
         if (!source) { return; }
         var state = button.parentNode.querySelector('[role="status"]');
@@ -2017,15 +1984,11 @@ document.addEventListener("click", function (event) {
        under it copies the card's whole table into the shared window
        #table-window together with the card's heading. A copy, not a move: the card
        stays as it was, and one window is enough for all tables. */
-    document.addEventListener("click", function (event) {
-        var button = event.target.closest ?
-            event.target.closest("[data-table-window]") : null;
-        if (!button) { return; }
+    onClick("[data-table-window]", function (button) {
         var modal = document.getElementById("table-window");
         var cardElement = button.closest(".card");
         var table = cardElement ? cardElement.querySelector("table") : null;
-        if (!modal || !table || typeof modal.showModal !== "function") { return; }
-        event.preventDefault();
+        if (!modal || !table) { return; }
         var copy = table.cloneNode(true);
         copy.querySelectorAll(".extra-row, .desktop-only").forEach(function (row) {
             row.classList.remove("extra-row", "desktop-only");
@@ -2048,33 +2011,18 @@ document.addEventListener("click", function (event) {
        JavaScript the link opens as a whole page (the route can do both),
        so nobody loses the list. The loaded content stays in the window -
        the second opening is instant. */
-    document.addEventListener("click", function (event) {
-        var anchor = event.target.closest ?
-            event.target.closest("[data-modal-load]") : null;
-        if (!anchor) { return; }
-        var modal = document.getElementById(anchor.dataset.modalLoad);
-        if (!modal || typeof modal.showModal !== "function") { return; }
+    onClick("[data-modal-load]", function (link, event) {
+        var modal = document.getElementById(link.dataset.modalLoad);
+        if (!modal) { return; }
+        modal.showModal();
         event.preventDefault();
         var content = modal.querySelector(".modal-body");
-        modal.showModal();
-        if (content.dataset.loaded === anchor.href) { return; }
+        if (content.dataset.loaded === link.href) { return; }
         content.innerHTML = '<p class="hint">…</p>';
-        fetch(withPeriod(anchor.href), { headers: { "X-Requested-With": "fetch" },
-                                         credentials: "same-origin" })
-            // `redirected`: an expired sign-in (see switchableCard) - not the sign-in page inside the window.
-            .then(function (r) { if (!r.ok || r.redirected) { throw new Error(r.status); } return r.text(); })
-            .then(function (html) {
-                content.innerHTML = html;
-                content.dataset.loaded = anchor.href;
-            })
-            .catch(function () {
-                // Without the fragment the whole page opens - the same reasoning
-                // as with switchable cards. The position is remembered
-                // for the way back: whoever comes back lands where they
-                // clicked.
-                if (window.rememberPosition) { window.rememberPosition(); }
-                window.location.href = withPeriod(anchor.href);
-            });
+        piece(withPeriod(link.href)).then(function (html) {
+            content.innerHTML = html;
+            content.dataset.loaded = link.href;
+        }).catch(function () { wholePage(link.href); });
     });
 
     /* Picking the target title (assignment from the archive) - see the macro
@@ -2108,6 +2056,9 @@ document.addEventListener("click", function (event) {
             return [p.library, p.file].filter(Boolean).join(" · ");
         }
         function selection(entry) {
+            /* A search still waiting or on its way would open the list again over the choice. */
+            clearTimeout(timer);
+            last = "";
             hiddenOnes.value = entry.id;
             /* For the recap of a bulk assignment. */
             box.dataset.targetDescription = entry.description;
@@ -2165,11 +2116,11 @@ document.addEventListener("click", function (event) {
         function search(query) {
             last = query;
             fetch("/archive/search?q=" + encodeURIComponent(query),
-                  { credentials: "same-origin" })
+                  { headers: { "X-Requested-With": "fetch" } })
                 .then(function (r) {
                     // An expired sign-in (redirected to /login): the page goes to signing in,
                     // otherwise the search would find nothing in silence.
-                    if (r.redirected) { if (window.rememberPosition) { window.rememberPosition(); } window.location.reload(); return null; }
+                    if (r.redirected) { rememberPosition(); window.location.reload(); return null; }
                     return r.ok ? r.json() : { items: [] };
                 })
                 .then(function (data) {
@@ -2202,6 +2153,8 @@ document.addEventListener("click", function (event) {
             field.focus();
             notify();
         });
+        /* The same title in another library: chosen from the start, one can still pick another. */
+        if (box.dataset.chosen) { selection(JSON.parse(box.dataset.chosen)); }
     });
 
     /* The assignment's confirm button: while there is nothing to assign, it is
@@ -2289,7 +2242,6 @@ document.addEventListener("click", function (event) {
         var list = form.querySelector("[data-recap-list]");
         var summary = form.querySelector("[data-recap-summary]");
         var remainder = form.querySelector("[data-recap-rest]");
-        var language = document.documentElement.lang || "cs";
 
         form.querySelector("[data-step-next]").addEventListener("click", function () {
             list.textContent = "";
@@ -2319,10 +2271,10 @@ document.addEventListener("click", function (event) {
             });
             if (!titles) { return; }
             summary.textContent = summary.dataset.template
-                .replace("{t}", titles.toLocaleString(language))
-                .replace("{n}", playback.toLocaleString(language));
+                .replace("{t}", titles.toLocaleString(LANGUAGE))
+                .replace("{n}", playback.toLocaleString(LANGUAGE));
             remainder.textContent = without
-                ? remainder.dataset.template.replace("{count}", without.toLocaleString(language)) : "";
+                ? remainder.dataset.template.replace("{count}", without.toLocaleString(LANGUAGE)) : "";
             showStep(true);
         });
     });
@@ -2330,24 +2282,22 @@ document.addEventListener("click", function (event) {
     /* Deleting from the archive. Tick boxes by the rows, "Select all" at the top
        (half-ticked when only some are chosen) and a button that
        shows how many are chosen. "Delete selected" only shows what
-       will vanish - only "Ano, smazat" deletes (it carries confirmed=1). */
+       will vanish - only "Yes, delete" deletes (it carries confirmed=1). */
     document.querySelectorAll("form[data-archive-delete]").forEach(function (form) {
         var showStep = twoSteps(form);
         var everything = form.querySelector("[data-select-all]");
-        var fields = Array.prototype.slice.call(
-            form.querySelectorAll('.delete-row input[type="checkbox"]'));
+        var fields = Array.from(form.querySelectorAll('.delete-row input[type="checkbox"]'));
         var onward = form.querySelector("[data-step-next]");
         var count = form.querySelector("[data-delete-count]");
         var list = form.querySelector("[data-delete-list]");
         var summary = form.querySelector("[data-delete-summary]");
-        var language = document.documentElement.lang || "cs";
 
         function selected() {
             return fields.filter(function (p) { return p.checked; });
         }
         function align() {
             var n = selected().length;
-            count.textContent = n.toLocaleString(language);
+            count.textContent = n.toLocaleString(LANGUAGE);
             onward.disabled = n === 0;
             everything.checked = n > 0 && n === fields.length;
             everything.indeterminate = n > 0 && n < fields.length;
@@ -2373,8 +2323,8 @@ document.addEventListener("click", function (event) {
                 list.appendChild(li);
             });
             summary.textContent = summary.dataset.template
-                .replace("{t}", picked.length.toLocaleString(language))
-                .replace("{n}", playback.toLocaleString(language));
+                .replace("{t}", picked.length.toLocaleString(LANGUAGE))
+                .replace("{n}", playback.toLocaleString(LANGUAGE));
             showStep(true);
         });
         /* On returning to the page the browser can restore the ticks -
@@ -2427,8 +2377,7 @@ document.addEventListener("click", function (event) {
        loads - only rows that do not match hide. That is exactly why
        the filter is "only in the window": closing makes it vanish and it is saved nowhere. */
     document.addEventListener("change", function (event) {
-        var choice = event.target.closest ?
-            event.target.closest("[data-filter-modal]") : null;
+        var choice = event.target.closest("[data-filter-modal]");
         if (!choice) { return; }
 
         var modal = document.getElementById(choice.dataset.filterModal);
@@ -2439,29 +2388,20 @@ document.addEventListener("click", function (event) {
                            row.dataset.user !== choice.value;
         });
     });
-
-    switchableCard("daily-card", "/video/partials/daily", "kind");
-    switchableCard("top-items-card", "/video/partials/top-items", "top_kind");
-    switchableCard("genres-card", "/video/partials/genres", "genres_kind");
 })();
 
 // ------------------------------------------------------------------
-// Settings -> Tasks: "Zapomenout" (forget) a viewer
+// Settings -> Tasks: "Forget" a viewer
 //
 // First a confirmation window with the chosen viewer's name, only from it is
 // the form submitted. It used to be onclick= in the tag - and when the function
 // was once missing, the form went off without a question and the viewer's history vanished.
 // ------------------------------------------------------------------
-(function () {
-    if (!document.querySelector('[data-action="forget-viewer"]')) { return; }
-    document.addEventListener("click", function (event) {
-        var button = event.target.closest && event.target.closest('[data-action="forget-viewer"]');
-        if (!button) { return; }
-        var v = document.getElementById('forget_viewer');
-        if (!v || !v.value) { return; }
-        document.getElementById('whom-to-forget').textContent = v.options[v.selectedIndex].text.trim();
-        document.getElementById('modal-forget').showModal();
-    });
-})();
+onClick('[data-action="forget-viewer"]', function () {
+    var v = document.getElementById("forget_viewer");
+    if (!v || !v.value) { return; }
+    document.getElementById("whom-to-forget").textContent = v.options[v.selectedIndex].text.trim();
+    document.getElementById("modal-forget").showModal();
+});
 
 })();

@@ -9,7 +9,7 @@ The counts of missing and cutoff are not asked here: a big Sonarr counts them fo
 over 20 s, 23. 11. 2026), so the sync counts them (services.count_wanted) and this only adds the stored
 ones with their time, on every read.
 
-An unavailable Sonarr does not bring the page down: `live_state` returns `dostupna: False` and the
+An unavailable Sonarr does not bring the page down: `live_state` returns `available: False` and the
 error (without the key, translated), the statistics from the database still show.
 """
 from __future__ import annotations
@@ -19,9 +19,7 @@ import time
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-import httpx
-
-from ... import db, i18n
+from ... import db, formatting, i18n
 from ...services import LIVE_TIMEOUT, integer, settings_fingerprint, stored_counts, utc_time
 from .client import SETTINGS_PREFIX, SonarrClient, SonarrError
 
@@ -52,7 +50,8 @@ def _title_id(record: dict[str, Any]) -> int | None:
 
 
 def _queue(answer: dict[str, Any]) -> dict[str, Any]:
-    """The count of items in the queue and those with an error or a warning (and why)."""
+    """The count of items in the queue, those with an error or a warning (and why), and how many were not looked at:
+    the live state reads the queue's first page, sorted by the time left - one stuck in the import comes last."""
     raw = answer.get("records")
     records = [r for r in raw if isinstance(r, dict)] if isinstance(raw, list) else []
     with_error = []
@@ -71,7 +70,8 @@ def _queue(answer: dict[str, Any]) -> dict[str, Any]:
             "state": str(r.get("trackedDownloadState") or r.get("status") or ""),
             "message": str(r.get("errorMessage") or "; ".join(str(m) for m in messages[:2])),
         })
-    return {"count": integer(answer.get("totalRecords"), None) or len(records), "with_error": with_error}
+    count = integer(answer.get("totalRecords"), None) or len(records)
+    return {"count": count, "with_error": with_error, "unchecked": max(0, count - len(records))}
 
 
 def _calendar(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -82,7 +82,14 @@ def _calendar(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
             continue
         result.append({"title": _title(r), "title_id": _title_id(r), "episode": _episode(r),
                        "at": utc_time(r.get("airDateUtc")), "kind": "", "has_file": bool(r.get("hasFile"))})
-    return sorted(result, key=lambda r: (r["at"] or "", r["title"]))[:30]
+    return sorted(result, key=lambda r: (r["at"] or "", r["title"]))
+
+
+def _today() -> str:
+    """Where the calendar starts: midnight in the app's zone, not this very moment - what aired this morning belongs to
+    today too, and only that can be "in the library" already."""
+    midnight = datetime.now(UTC).astimezone(formatting.zone()).replace(hour=0, minute=0, second=0, microsecond=0)
+    return midnight.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def _empty() -> dict[str, Any]:
@@ -90,18 +97,16 @@ def _empty() -> dict[str, Any]:
             "calendar": None, "health": None}
 
 
-async def _load(url: str, key: str,
-                transport: httpx.AsyncBaseTransport | None) -> tuple[dict[str, Any], SonarrError | None]:
+async def _load(url: str, key: str) -> tuple[dict[str, Any], SonarrError | None]:
     """Three requests at once. What fails stays None (unknown); if everything fails, Sonarr is unavailable.
 
     None, not zero: "0 in the queue" or "nothing airs" after a failed request would be a claim nobody
     checked. The returned error is the first one that happened - even when the rest loaded.
     """
     state = _empty()
-    now = datetime.now(UTC)
-    start, end = now.strftime("%Y-%m-%dT%H:%M:%SZ"), (now + timedelta(days=CALENDAR_DAYS)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    start, end = _today(), (datetime.now(UTC) + timedelta(days=CALENDAR_DAYS)).strftime("%Y-%m-%dT%H:%M:%SZ")
     try:
-        client = SonarrClient(url, key, transport=transport, timeout=LIVE_TIMEOUT)
+        client = SonarrClient(url, key, timeout=LIVE_TIMEOUT)
     except SonarrError as error:             # an invalid stored address
         return state, error
     async with client as c:
@@ -123,7 +128,7 @@ async def _load(url: str, key: str,
     return state, first
 
 
-async def live_state(transport: httpx.AsyncBaseTransport | None = None) -> dict[str, Any]:
+async def live_state() -> dict[str, Any]:
     """Sonarr's state now (from the cache, if it is younger than a minute).
 
     The error is translated only here, on every read: the cache is shared by everyone and everyone is
@@ -136,6 +141,6 @@ async def live_state(transport: httpx.AsyncBaseTransport | None = None) -> dict[
     if cached and cached[1] == fingerprint and time.monotonic() - cached[0] < TTL:
         _, _, state, error = cached
     else:
-        state, error = await _load(url, key, transport)
+        state, error = await _load(url, key)
         CACHE["sonarr"] = (time.monotonic(), fingerprint, state, error)
     return {**state, **stored_counts(SETTINGS_PREFIX, fingerprint), "error": error.translated() if error else ""}

@@ -7,23 +7,11 @@
    is not here and the other cards carry no requesters' names even in the data. Card names
    and the order of sections: cards_seerr.SECTIONS (tests/test_seerr_cards.py). #}
 {% extends "base.html" %}
-{% from "_macros.html" import period_filter, show_card, table_window with context %}
+{% from "_macros.html" import period_filter, show_card, table_window, page_section with context %}
 {% block title %}Seerr · Jellyscope{% endblock %}
 
 {# A Seerr card by its name ("latest" -> seerr_latest). #}
 {% macro c(card_name) %}{{ show_card("seerr_" ~ card_name) }}{% endmacro %}
-
-{# A section heading - only when the account sees at least one of its cards (`sections_shown`). #}
-{% macro page_section(key_name, heading, subtitle) %}
-{% if key_name in sections_shown %}
-<div class="section-head">
-    <div>
-        <h2>{{ heading }}</h2>
-        <p class="subtitle">{{ subtitle }}</p>
-    </div>
-</div>
-{% endif %}
-{% endmacro %}
 
 {% block content %}
 <div class="page-head">

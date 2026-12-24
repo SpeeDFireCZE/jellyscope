@@ -16,7 +16,7 @@ What it stands on:
   anonymising still guards the names (the keys `user_id` and `user_name`, see
   access.anonymise).
 * **A title that is in the library already is a link to its detail** (`detail`);
-  where the account may not go, the template draws no link (the odkaz macro).
+  where the account may not go, the template draws no link (the link macro).
 * **A request has a poster** (`poster`): a title that is in the library the one from
   Jellyfin - the same address, and so the same file, as "Recently added". A title
   outside the library a provisional one from the connected apps (seerr/posters.py).
@@ -72,8 +72,8 @@ POSTER_WIDTH = 300
 
 
 def card_key(name: str) -> str:
-    """The card's key in the registry: `seerr_<name>` - stored in the layouts of dashboards (before 1.9.0 the name was
-    Czech, converted by schema_names; `seerr_who` is also the name of a permission area)."""
+    """The card's key in the registry: `seerr_<name>` - stored in the layouts of dashboards (`seerr_who` is also the name of a
+    permission area)."""
     return f"seerr_{name}"
 
 
@@ -238,11 +238,12 @@ def _d_watching(period: Any) -> dict[str, Any]:
 
 def _d_nobody(period: Any) -> dict[str, Any]:
     # A poster from the library only for the rows that are drawn - not for the whole list.
-    rows = [_row_with_poster(r) for r in stats.seerr_with_posters(_once(_watching, period)["nobody_list"][:ROWS])]
+    watching = _once(_watching, period)
+    rows = [_row_with_poster(r) for r in stats.seerr_with_posters(watching["nobody_list"][:ROWS])]
     # The title need not be in Jellyscope's library here, even when Seerr reports it as
     # available (it vanished from Jellyfin, or is not scanned yet): then it has a
     # provisional poster and the administrator should learn why a substitute stands there.
-    return {"rows": rows, **_poster_hint(rows)}
+    return {"rows": rows, "available_count": watching["available_count"], **_poster_hint(rows)}
 
 
 # ---------------------------------------------------------------------------
@@ -250,7 +251,8 @@ def _d_nobody(period: Any) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 def _card(name: str, title: str, description: str, data: Callable[[Any], dict[str, Any]] | None = None, *,
-          width: str = "full", area: str = "seerr", table_window: bool = False, sources: tuple[str, ...] = ()) -> Card:
+          width: str = "full", area: str = "seerr", table_window: bool = False, sources: tuple[str, ...] = (),
+          live_state: Callable[[], Any] | None = None) -> Card:
     """One Seerr card. `data(period)` returns a dict for the template; the registry
     gets it under the card's key. Without `data` it is the live card "Waiting for approval".
     `sources` only where the default (cards_base.default_sources) does not hold."""
@@ -263,16 +265,17 @@ def _card(name: str, title: str, description: str, data: Callable[[Any], dict[st
 
     return Card(key, title, description, f"_card_seerr_{name}.html", compute, uses_period=data is not None,
                 width=width, area=area, has_table_window=table_window, group=NAME, available=seerr.is_connected,
-                sources=sources)
+                sources=sources, live_state=live_state)
 
 
 CARDS: tuple[Card, ...] = (
     _card("pending", "Waiting for approval",
-          "Requests waiting for approval in Seerr right now, longest waiting first."),
+          "Requests waiting for approval in Seerr right now, longest waiting first.", live_state=lambda: seerr.pending),
     _card("latest", "Latest requests",
           "A strip of posters of the most recently requested titles and how each request ended.", _d_latest, table_window=True,
           # Seerr live; the stored requests when it does not answer.
-          sources=(LIVE, "seerr")),
+          # It is loaded together with the pending ones (seerr/now.py), so the question asked ahead is the same one.
+          sources=(LIVE, "seerr"), live_state=lambda: seerr.pending),
     _card("numbers", "Request numbers",
           "How many requests came in: movies, series, 4K and automatic ones from watchlists.", _d_numbers),
     _card("by_day", "Requests per day",

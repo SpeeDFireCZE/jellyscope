@@ -20,7 +20,7 @@ ask a real one. Watched:
 (d) the page /arr/bazarr and each of its cards (/partials/cards) give 200 without a connection error, the providers'
     card shows the throttled one (Bazarr has no card "Downloading");
 (f) the answers have Bazarr's shape: the history in pages from the newest with `total`, its time as text in Bazarr's
-    zone, the wanted lists with the profiles' languages, the providers, the warnings, the badges; a write changes
+    zone, the wanted lists with the profiles' languages, the providers, the warnings; a write changes
     nothing, an unknown path is 404;
 (g) a sync later on fetches only what came since, a second one nothing (no doubled rows); a refresh (demodata.refresh)
     deletes Bazarr's data and fetches the same again;
@@ -148,7 +148,7 @@ def whole(kind: str) -> list[dict]:
 ERRORS = ("not responding", "could not", "not answering", "Traceback")
 
 db.init_db()
-demodata.prepare(quiet=True)
+demodata.prepare()
 seed_warnings = list(WARNINGS)
 series = demo_world.series()
 movies = demo_world.movies()
@@ -264,8 +264,7 @@ base = datetime.now(UTC).replace(microsecond=0)
 later_counts = []
 for hours in (12, 25):
     demo_world.now = lambda at=base + timedelta(hours=hours): at
-    badges = answer("badges") or {}
-    later_counts.append((hours, badges.get("episodes"), badges.get("movies")))
+    later_counts.append((hours, *((answer(f"{kind}/wanted", start=0, length=1) or {}).get("total") for kind in ("episodes", "movies"))))
 demo_world.now = real_now
 check(all((episodes_missing or 0) > 0 and (movies_missing or 0) > 0 for _h, episodes_missing, movies_missing in later_counts),
       f"something is still missing in 12 and in 25 hours ({later_counts})")
@@ -340,13 +339,8 @@ for kind, id_field in (("episodes", "sonarrEpisodeId"), ("movies", "radarrId")):
           f"{kind}/wanted: items with the languages they lack ({len(data)})")
     known = set(episodes) if kind == "episodes" else {n for n, m in movie_numbers.items() if not m["missing"]}
     check(all(r[id_field] in known for r in data), f"{kind}/wanted: only items of the library with a file")
-badges = answer("badges") or {}
 health = (answer("system/health") or {}).get("data")
 check(isinstance(health, list) and all(set(w) == {"object", "issue"} for w in health), f"system/health: the warnings' list ({health})")
-check(badges.get("episodes") == len((answer("episodes/wanted", start=0, length=1000) or {}).get("data") or [])
-      and badges.get("movies") == len((answer("movies/wanted", start=0, length=1000) or {}).get("data") or [])
-      and badges.get("providers") == 1 and badges.get("status") == len(health or []),
-      f"badges: the counts of the wanted lists, providers and warnings ({badges})")
 providers_answer = (answer("providers") or {}).get("data") or []
 check(providers_answer and all(set(p) == {"name", "status", "retry"} for p in providers_answer)
       and [p["name"] for p in providers_answer] == sorted(p["name"] for p in providers_answer),
@@ -360,7 +354,7 @@ check(ask("GET", "no/such/path").status_code == 404 and ask("GET", "system/langu
 print()
 print("--- (c) every path the code asked has an answer ---")
 paths = {path for _method, path, _status in ASKED}
-missing_paths = {"system/status", "episodes/history", "movies/history", "episodes/wanted", "movies/wanted", "badges",
+missing_paths = {"system/status", "episodes/history", "movies/history", "episodes/wanted", "movies/wanted",
                  "providers", "system/health"} - paths
 check(not missing_paths, f"the seed and the page asked what a real Bazarr is asked ({sorted(missing_paths)})")
 check(all(status < 400 for _method, _path, status in ASKED),

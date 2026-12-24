@@ -30,6 +30,11 @@ def users(request: Request, days: int | None = None,
         **_registry_page(request, account, USERS_CARDS, days)))
 
 
+def _same_person(person: str, viewer: str | None) -> bool:
+    """Is the viewer this person of Jellyfin? Nobody (an empty id) is never the one."""
+    return bool(person) and accounts.bare_id(person) == accounts.bare_id(viewer)
+
+
 def _server_review(account: dict[str, Any]) -> int | None:
     """The year of the server's review for the administrator, when it is open and the server watched something."""
     year = review_year()
@@ -46,31 +51,27 @@ def user_detail(
     # With hidden names the link leads to a placeholder id (hidden-2) and the real
     # id of somebody else finds nothing - see access.viewer_from_address.
     viewer = access.viewer_from_address(user_id, account)
-    own = access.own_viewer(account)
     # One's own page exists before the users sync knows the person (a Jellyfin user's first sign-in, A1-04).
-    is_own = bool(own) and accounts.bare_id(own) == accounts.bare_id(str(viewer or ""))
+    is_own = _same_person(access.own_viewer(account), viewer)
     detail = stats.user_detail(viewer, days, name_if_new=account["username"] if is_own else None)
     if not detail:
         raise HTTPException(status_code=404, detail="User not found.")
     # Listening to music does not count as watching - it has a row of its own. Somebody else's
     # listening is "...including who listened" (the Listeners card's area); the own one needs
     # only the Music page (the artist comes from it).
-    own_page = bool(own) and accounts.bare_id(own) == accounts.bare_id(str(detail["user"]["id"]))
-    music_listening = (stats.music_viewer(detail["user"]["id"], days)
-                       if access.account_sees(account, "music" if own_page else "music_who") else None)
+    music_listening = stats.music_viewer(viewer, days) if access.account_sees(account, "music" if is_own else "music_who") else None
     # What the person watched - the most watched titles, the devices, the genres - is "who watched what": somebody
     # else's only with "...including who watched it", the gate of History too (access.sees_history). The totals stay,
     # the list of users shows them as well.
-    shows_watched = own_page or access.account_sees(account, "library_who")
+    shows_watched = is_own or access.account_sees(account, "library_who")
     if not shows_watched:
         detail = {**detail, "top_items": [], "devices": [], "genres": []}
 
     # The Year in review of the person (15-31 December) - it is what they watched, so the same gate. The server's
     # year is the administrator's, on their own page: own_person, as an administrator has no own_viewer.
     year = review_year()
-    year_review = year if year and shows_watched and stats.has_year(detail["user"]["id"], year) else None
-    person = access.own_person(account)
-    my_statistics = bool(person) and accounts.bare_id(person) == accounts.bare_id(str(detail["user"]["id"]))
+    year_review = year if year and shows_watched and stats.has_year(viewer, year) else None
+    my_statistics = _same_person(access.own_person(account), viewer)
     return templates.TemplateResponse(request, "user_detail.html", _context(
         request, account, days=days, music_listening=music_listening, shows_watched=shows_watched,
         year_review=year_review, server_year_review=_server_review(account) if my_statistics else None, **detail
@@ -83,13 +84,12 @@ def viewer_year_page(request: Request, user_id: str, year: int,
     """A viewer's Year in review - for whoever may see what the viewer watched: their own page, or "...including
     who watched it". Only the open year (review_year) and only a year with at least an hour of watching."""
     viewer = access.viewer_from_address(user_id, account)
-    own = access.own_viewer(account)
-    is_own = bool(own) and accounts.bare_id(own) == accounts.bare_id(str(viewer or ""))
+    is_own = _same_person(access.own_viewer(account), viewer)
     if not is_own and not access.account_sees(account, "library_who"):
         raise HTTPException(status_code=403, detail="Not allowed.")
     if not viewer or year != review_year() or not stats.has_year(viewer, year):
         raise HTTPException(status_code=404, detail="No Year in review.")
-    if accounts.bare_id(access.own_person(account)) == accounts.bare_id(viewer):
+    if _same_person(access.own_person(account), viewer):
         year_greeted(account, year)    # whoever opened their year needs no window inviting them to it (an admin too)
     story = stats.viewer_year(viewer, year)
     if access.hides_names(account) and not is_own:

@@ -58,7 +58,7 @@ class App:
 real_app = api_arr._app
 api_arr._app = lambda key, part: App()
 try:
-    answer = asyncio.run(api_arr.calendar({}, "sonarr", 30))
+    answer = asyncio.run(api_arr.calendar("sonarr", {}, api_query.Query(values={"days": "30"})))
 finally:
     api_arr._app = real_app
 check(answer["days"] == sonarr_live.CALENDAR_DAYS, f"30 days asked, the window the live state holds said ({answer['days']})")

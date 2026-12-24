@@ -22,30 +22,10 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import RedirectResponse
 
 from .. import access, navigation
-from ..legacy_urls import LEGACY_URLS, SECTION_ROOTS, legacy_query, legacy_target, stale_fields, upgrade_session
-from .base import _flash, require_login
+from ..legacy_urls import LEGACY_URLS, SECTION_ROOTS, legacy_query, legacy_target, stale_fields
+from .base import StaleForm, _flash, require_login
 
 router = APIRouter()
-
-
-class LegacySession:
-    """The session's old keys to the new ones (legacy_urls.upgrade_session), before anybody reads them.
-
-    Pure ASGI, right inside SessionMiddleware: it changes the session dict in place, and SessionMiddleware writes
-    the changed session into the answer's cookie. Every middleware and route after it sees only the new keys.
-    """
-
-    def __init__(self, app: Any) -> None:
-        self.app = app
-
-    async def __call__(self, scope: dict[str, Any], receive: Any, send: Any) -> None:
-        if scope["type"] == "http" and isinstance(scope.get("session"), dict):
-            upgrade_session(scope["session"])
-        await self.app(scope, receive, send)
-
-
-class StaleForm(Exception):
-    """A POST that sends a form field by its old Czech name: the page is older than the upgrade."""
 
 
 async def refuse_stale_form(request: Request) -> None:
@@ -112,9 +92,8 @@ async def legacy_query_middleware(request: Request, call_next):
     return await call_next(request)
 
 
-for _old, _new, _methods in LEGACY_URLS:
-    router.add_api_route(_old, _redirect, methods=list(_methods), include_in_schema=False,
-                         name="legacy_redirect")
+for _old in LEGACY_URLS:
+    router.add_api_route(_old, _redirect, methods=["GET"], include_in_schema=False, name="legacy_redirect")
 
 
 def _section_root(section_key: str) -> Callable[..., RedirectResponse]:

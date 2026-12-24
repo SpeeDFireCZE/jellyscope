@@ -1,7 +1,7 @@
 """Support for two databases: SQLite and PostgreSQL.
 
 The application is written in the **SQLite dialect** - that is the source form,
-just as Czech is the source language of the interface. When it runs on
+just as English is the source language of the interface. When it runs on
 PostgreSQL, every query goes through `translate()` and is translated.
 
 ## Why translate instead of writing both dialects by hand
@@ -31,10 +31,12 @@ function (through `greatest()`), a column alias in `HAVING` and
 | `julianday(a) - julianday(b)`       | `EXTRACT(EPOCH FROM …)`             |
 | `LIKE`                              | `ILIKE` (SQLite searches case-insensitively) |
 | `char(10)`                          | `chr(10)`                           |
+| `alphabetical(x)`                   | `(x)`                               |
 """
 
 from __future__ import annotations
 
+import errno
 import json
 import logging
 import os
@@ -150,33 +152,40 @@ def config_path(base_dir: Path) -> Path:
 def load_config(base_dir: Path, fallback_sqlite_path: str) -> DatabaseConfig:
     """Reads the database settings from the file; without one, SQLite."""
     path = config_path(base_dir)
-    if path.exists():
-        try:
-            return DatabaseConfig.from_dict(json.loads(path.read_text(encoding="utf-8")))
-        except (ValueError, OSError, OverflowError) as error:
-            # A file that is there but cannot be read used to mean SQLite - for a PostgreSQL installation a NEW empty
-            # database, a second history, and /setup open to the first visitor (audit 14 Dec 2026, A3-05). Only a
-            # missing file means SQLite; a damaged one stops the start with the reason (OverflowError: a port of
-            # Infinity).
-            raise UnreadableConfig(f"{path}: {error}") from error
-    return DatabaseConfig(kind=SQLITE, path=fallback_sqlite_path)
+    try:
+        return DatabaseConfig.from_dict(json.loads(path.read_text(encoding="utf-8")))
+    except FileNotFoundError:
+        return DatabaseConfig(kind=SQLITE, path=fallback_sqlite_path)
+    except (ValueError, OSError, OverflowError) as error:
+        # A file that is there but cannot be read used to mean SQLite - for a PostgreSQL installation a NEW empty
+        # database, a second history, and /setup open to the first visitor (audit 14 Dec 2026, A3-05). Only a
+        # missing file means SQLite; a damaged one - or a folder the app may not enter, which Path.exists() takes for
+        # a missing file since Python 3.14 - stops the start with the reason (OverflowError: a port of Infinity).
+        raise UnreadableConfig(f"{path}: {error}") from error
 
 
 def write_private(path: Path, text: str) -> None:
-    """Writes a file only its owner may read (permissions 600) - from the first moment.
+    """Writes a file for its owner only (600) - from the first moment it exists, and whole or not at all.
 
     `Path.write_text` creates a file with the default permissions (usually 644, readable by everyone) and a
     `chmod` after it leaves a moment when the file is readable - and where `chmod` does nothing it stays so. Opened
-    with mode 600 the file is private as it is born; the `chmod` after it narrows a file that existed before. On
-    Windows the file is protected by access to the folder.
+    with mode 600 the file is private as it is born. On Windows the file is protected by access to the folder.
+
+    Written beside the old one and moved over it when it is whole: on a full disk the old file stays - it may hold the
+    only copy of the database's password.
     """
-    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(descriptor, "w", encoding="utf-8") as file:
-        file.write(text)
+    path = Path(os.path.realpath(path))                  # a link goes on leading where it leads
+    partial = path.with_name(path.name + ".partial")
+    partial.unlink(missing_ok=True)
     try:
-        path.chmod(0o600)
-    except OSError:
-        pass
+        with os.fdopen(os.open(partial, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w", encoding="utf-8") as file:
+            file.write(text)
+        partial.replace(path)
+    except OSError as error:
+        partial.unlink(missing_ok=True)
+        if error.errno != errno.EBUSY:
+            raise
+        path.write_text(text, encoding="utf-8")          # mounted into a container by itself: it cannot be replaced
 
 
 def save_config(base_dir: Path, config: DatabaseConfig) -> None:
@@ -322,6 +331,10 @@ _FUNCTION_RULES: list[tuple[re.Pattern[str], Any]] = [
      lambda m: f"{_local(m.group(1))}::date"),
 
     (re.compile(r"\bchar\(\s*10\s*\)"), lambda m: "chr(10)"),
+
+    # Our own function of SQLite (db._open_raw): the order of the alphabet, which PostgreSQL has from the database's
+    # locale.
+    (re.compile(r"\balphabetical\("), lambda m: "("),
 ]
 
 # This one, on the other hand, is a single word without quotes, so it is

@@ -24,14 +24,10 @@ from .books_listening import (
     books_works,
     work_key,
 )
-from .overview_page import _overlap, _row, length_seconds
+from .overview_page import _daily_row, _genre_shares, _hours, _method_rows, _row, _share_rows, _side_by_side
 from .periods import Period, _as_period
 
 TOP = 5     # the charts of both periods, like the video comparison
-
-
-def _hours(seconds: Any) -> float:
-    return float(seconds or 0) / 3600.0
 
 
 def _added(period: Period) -> dict[str, int]:
@@ -43,43 +39,22 @@ def _added(period: Period) -> dict[str, int]:
             "bytes": sum(int(r["size_bytes"] or 0) for r in rows)}
 
 
-def _genre_rows(first: dict[str, Any], second: dict[str, Any]) -> list[dict[str, Any]]:
-    """Hours of each genre in both periods with its share of the period's time - the union of both: a genre read only
-    in one period must show."""
-    a = {row["genre"]: row["seconds"] for row in books_genres(first)}
-    b = {row["genre"]: row["seconds"] for row in books_genres(second)}
-    total_a = sum(x["watched_seconds"] for x in first["rows"]) or 0
-    total_b = sum(x["watched_seconds"] for x in second["rows"]) or 0
-    rows = []
-    for genre in sorted(set(a) | set(b), key=lambda g: (-max(a.get(g, 0), b.get(g, 0)), g)):
-        row = _row(genre, "hours", _hours(a.get(genre)), _hours(b.get(genre)))
-        row["share_a"] = a.get(genre, 0) / total_a * 100 if total_a else 0.0
-        row["share_b"] = b.get(genre, 0) / total_b * 100 if total_b else 0.0
-        rows.append(row)
-    return rows
-
-
-def _side(period: Period, analysis: dict[str, Any]) -> dict[str, Any]:
+def _side(analysis: dict[str, Any]) -> dict[str, Any]:
     """One column's charts: the most read books (to their page) and the most active readers."""
     top = [{"label": row["title"], "detail_url": f"/book/{row['id']}" if row.get("id") else "",
             "hours": _hours(row["seconds"])} for row in books_works(analysis, TOP)]
     users = [{"label": row["user_name"], "user_id": row["user_id"], "hours": _hours(row["seconds"])}
              for row in books_readers(analysis)[:TOP]]
-    return {"period": period, "days": length_seconds(period) / 86400.0, "top": top, "users": users}
+    return {"top": top, "users": users}
 
 
 def books_comparison(first_spec: Any, second_spec: Any) -> dict[str, Any]:
     """The same statistics of reading and listening for two arbitrary periods, side by side (see the module)."""
     first, second = _as_period(first_spec), _as_period(second_spec)
-    seconds_a, seconds_b = length_seconds(first), length_seconds(second)
     analysis_a, analysis_b = books_analysis(first), books_analysis(second)
     numbers_a, numbers_b = books_numbers(analysis_a), books_numbers(analysis_b)
     method_a, method_b = books_play_method(analysis_a), books_play_method(analysis_b)
     added_a, added_b = _added(first), _added(second)
-
-    def share(method: dict[str, Any]) -> float:
-        total = method["direct"] + method["transcoded"]
-        return method["transcoded"] / total * 100 if total else 0.0
 
     def total(numbers: dict[str, int]) -> float:
         return _hours(numbers["listening"] + numbers["reading"])
@@ -88,29 +63,21 @@ def books_comparison(first_spec: Any, second_spec: Any) -> dict[str, Any]:
         {"heading": _t("Reading and listening"), "rows": [
             _row(_t("Audiobooks listened"), "hours", _hours(numbers_a["listening"]), _hours(numbers_b["listening"])),
             _row(_t("E-books read"), "hours", _hours(numbers_a["reading"]), _hours(numbers_b["reading"])),
-            _row(_t("Daily average"), "hours", total(numbers_a) / max(1.0, seconds_a / 86400.0),
-                 total(numbers_b) / max(1.0, seconds_b / 86400.0)),
+            _daily_row(first, second, total(numbers_a), total(numbers_b)),
             _row(_t("Readers"), "number", numbers_a["reader_count"], numbers_b["reader_count"]),
             _row(_t("Works"), "number", numbers_a["work_count"], numbers_b["work_count"]),
             _row(_t("Authors"), "number", numbers_a["author_count"], numbers_b["author_count"]),
         ]},
         {"heading": _t("How it is played"), "rows": [
-            _row(_t("Direct play"), "hours", _hours(method_a["direct"]), _hours(method_b["direct"])),
-            _row(_t("Transcode"), "hours", _hours(method_a["transcoded"]), _hours(method_b["transcoded"])),
-            _row(_t("Transcode share"), "percent", share(method_a), share(method_b)),
+            *_method_rows(method_a, method_b),
         ]},
         {"heading": _t("Library"), "rows": [
             _row(_t("Works added"), "number", added_a["works"], added_b["works"]),
             _row(_t("Data added"), "bytes", added_a["bytes"], added_b["bytes"]),
         ]},
     ]
-    genres = _genre_rows(analysis_a, analysis_b)
+    genres = _share_rows(_genre_shares(analysis_a, books_genres(analysis_a)), _genre_shares(analysis_b, books_genres(analysis_b)))
     if genres:              # a library without genres has no empty table
         groups.append({"heading": _t("Which genre was read"), "rows": genres, "with_share": True})
-    return {
-        "a": _side(first, analysis_a), "b": _side(second, analysis_b),
-        "groups": groups,
-        "same_length": abs(seconds_a - seconds_b) <= max(seconds_a, seconds_b) * 0.01,
-        "overlap": _overlap(first, second),
-        "has_data": bool(analysis_a["rows"] or analysis_b["rows"]),
-    }
+    return _side_by_side(first, second, _side(analysis_a), _side(analysis_b), groups,
+                         has_data=bool(analysis_a["rows"] or analysis_b["rows"]))

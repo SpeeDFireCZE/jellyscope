@@ -107,7 +107,7 @@ with TestClient(app) as client:
     check(accounts.count() == 1, "a repeated /setup creates no other account")
 
     print("--- an empty database, signed in ---")
-    for route in ROUTES + ["/health", "/api/now-playing", "/users/neexistuje"]:
+    for route in ROUTES + ["/health", "/users/neexistuje"]:
         expected = 404 if route == "/users/neexistuje" else 200
         try:
             response = client.get(route)
@@ -413,8 +413,8 @@ for code in ("cs", "en"):
                                     [{"key": "a", "label": "A"}, {"key": "b", "label": "B"}]))]
     finally:
         i18n.reset_account_language(token)
-check(labels == {"cs": ["Vývoj v čase, 2 dny", "Vývoj v čase, 2 série"],
-                 "en": ["Trend over time, 2 days", "Trend over time, 2 series"]},
+check(labels == {"cs": ["Vývoj v čase, 2 dny", "Vývoj v čase, 2 série. Nejvíc: A 2 h (2026-08-11), B 1 h (2026-08-11)"],
+                 "en": ["Trend over time, 2 days", "Trend over time, 2 series. Highest: A 2 h (2026-08-11), B 1 h (2026-08-11)"]},
       f"the charts' label for a screen reader is translated ({labels})")
 
 # No permanent point. All of them show only on hover - an end point in place

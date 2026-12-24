@@ -24,8 +24,9 @@
 
 {# The name, path and capacity of a virtual disk - in the window for adding and for
    editing. `prefix` makes the field ids unique, `v` is the disk's row (empty
-   when adding). #}
+   when adding), or a form that was refused: as it was typed, with the reason (web/disks.py, refused_form). #}
 {% macro virtual_disk_fields(prefix, v={}) %}
+{% if v.problem %}<div class="flash error" role="alert"><span class="dot"></span><span>{{ v.problem }}</span></div>{% endif %}
 <div class="field">
     <label for="{{ prefix }}-name">{{ _("Name") }}</label>
     <input type="text" id="{{ prefix }}-name" name="name" maxlength="60" required
@@ -128,7 +129,7 @@
                         {{ _n("{n} days", d.days_left) if d.days_left is not none else "–" }}
                         {# Why there is no forecast (stats.disks._forecast_note), not a bare dash. #}
                         {% if d.forecast_note == "freed" %}
-                        <div class="card-note">{{ _("Space was freed on {date}; a forecast once it fills again").format(date=d.freed_on | czech_date) }}</div>
+                        <div class="card-note">{{ _("Space was freed on {date}; a forecast once it fills again").format(date=d.freed_on | date) }}</div>
                         {% elif d.forecast_note == "measuring" %}
                         <div class="card-note">{{ _("A forecast after another day of measuring") }}</div>
                         {% elif d.forecast_note == "not_filling" %}
@@ -255,14 +256,15 @@
             {% endif %}
         </dialog>
         {% elif d.kind == 'virtual' %}
-        <dialog class="modal" id="modal-disk-{{ loop.index }}" aria-labelledby="modal-disk-{{ loop.index }}-title">
+        {% set refused = refused_form if refused_form and refused_form.id == d.key[5:] else none %}
+        <dialog class="modal" id="modal-disk-{{ loop.index }}" aria-labelledby="modal-disk-{{ loop.index }}-title"{% if refused %} data-open-on-load{% endif %}>
             <form method="dialog" class="modal-head">
                 <h2 id="modal-disk-{{ loop.index }}-title">{{ _("Virtual disk “{disk}”").format(disk=d.name) }}</h2>
                 <button class="btn modal-close" type="submit" aria-label="{{ _("Close") }}">&times;</button>
             </form>
             <form method="post" action="/library/disks/virtual/edit">
                 <input type="hidden" name="id" value="{{ d.key[5:] }}">
-                {{ virtual_disk_fields('disk-' ~ loop.index, d) }}
+                {{ virtual_disk_fields('disk-' ~ loop.index, refused or d) }}
                 <div class="btn-row">
                     <button class="btn" type="button" data-close-modal>{{ _("Cancel") }}</button>
                     <button data-keep-scroll class="btn primary" type="submit">{{ _("Save") }}</button>
@@ -277,13 +279,14 @@
         </dialog>
         {% endif %}
         {% endfor %}
-        <dialog class="modal" id="modal-disk-new" aria-labelledby="modal-disk-new-title">
+        {% set refused = refused_form if refused_form and not refused_form.id else {} %}
+        <dialog class="modal" id="modal-disk-new" aria-labelledby="modal-disk-new-title"{% if refused %} data-open-on-load{% endif %}>
             <form method="dialog" class="modal-head">
                 <h2 id="modal-disk-new-title">{{ _("Add a virtual disk") }}</h2>
                 <button class="btn modal-close" type="submit" aria-label="{{ _("Close") }}">&times;</button>
             </form>
             <form method="post" action="/library/disks/virtual">
-                {{ virtual_disk_fields('disk-novy') }}
+                {{ virtual_disk_fields('disk-new', refused) }}
                 <div class="btn-row">
                     <button class="btn" type="button" data-close-modal>{{ _("Cancel") }}</button>
                     <button data-keep-scroll class="btn primary" type="submit">{{ _("Add") }}</button>

@@ -48,7 +48,7 @@ import httpx  # noqa: E402
 from _apps import LIDARR_RESPONSES, connect_lidarr, fill_lidarr, lidarr_client, lidarr_handler, no_network, recorded_response  # noqa: E402
 from _package import substitute  # noqa: E402
 from jellyscope import db  # noqa: E402
-from jellyscope.arr import lidarr  # noqa: E402
+from jellyscope.arr import history_sync, lidarr  # noqa: E402
 
 failures = 0
 db.init_db()
@@ -141,7 +141,7 @@ check(rows[22]["jellyfin_id"] == "", "an album that went missing from the librar
 check(rows[11]["jellyfin_artist_id"] == "jf-kryst" and rows[12]["jellyfin_artist_id"] == "jf-kryst",
       "an artist by the MusicBrainz artist id, though the names differ")
 check(rows[21]["jellyfin_artist_id"] == "jf-nq" and rows[22]["jellyfin_artist_id"] == "jf-nq", "an artist without an id by its name (case does not matter)")
-check(lidarr.titles._folded("Kryštof") == lidarr.titles._folded("KRYSTOF") == "krystof", "the names are compared without case and diacritics")
+check(db.folded("Kryštof") == db.folded("KRYSTOF") == "krystof", "the names are compared without case and diacritics")
 # An album with a wrong MusicBrainz id in the library but the right name and artist still pairs by the name.
 library(albums=[("jf-x", "Hvezdy", "jf-kryst", "Krystof", "ffffffff-0000-4000-8000-000000000000", 0)], artists=[("jf-kryst", "Krystof", "")])
 asyncio.run(lidarr.synchronize())
@@ -223,7 +223,7 @@ check("new_count" in result and lidarr.sync_state()["result"] == "ok", f"an unex
 
 print()
 print("--- E) deleting the downloaded data ---")
-check(lidarr.delete_data() > 0 and titles() == {} and (db.forget_settings() or True)
+check(asyncio.run(lidarr.delete_downloaded_data()) > 0 and titles() == {} and (db.forget_settings() or True)
       and db.get_setting("arr_lidarr_titles", "") == "" and db.get_setting("arr_lidarr_titles_version", "") == "",
       "deleting Lidarr's data deletes its albums and the list's fetch mark")
 check(db.query_value("SELECT COUNT(*) FROM music_album") == 1, "the music library itself is not touched")
@@ -239,7 +239,7 @@ except ValueError as error:
 check(isinstance(odd, list) and [(r["title_id"], r["artist_id"], r["mb_release_group"], r["mb_releases"], r["track_count"]) for r in odd]
       == [(1, None, "", "", 0), (2, None, "", "", 0)], f"ids that are no ids are stored empty and the list does not crash ({odd})")
 try:
-    source: object = lidarr.sync._source("²")
+    source: object = history_sync.source("²")
 except ValueError as error:
     source = f"exception {error}"
 check(source == "²", f"an event's source of a digit outside ASCII stays a text ({source})")

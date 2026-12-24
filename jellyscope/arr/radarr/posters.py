@@ -1,6 +1,6 @@
-"""Movie posters from Radarr: provisional ones for the card "Stahuje se" and for Seerr's requests.
+"""Movie posters from Radarr: provisional ones for the card "Downloading" and for Seerr's requests.
 
-The card "Stahuje se" (downloading) shows movies with a poster. A movie from the library has one
+The card "Downloading" shows movies with a poster. A movie from the library has one
 from Jellyfin (the /image/ route, see stats.radarr_library). A movie still downloading is not in
 the library - Radarr itself gives it a poster: it keeps the poster of each of its movies
 (`mediacover`). Jellyscope never connects anywhere outside for a poster.
@@ -56,7 +56,7 @@ def _tmdb_id(movie_id: int) -> str:
 def poster_missing(movie_id: int | None) -> bool:
     """Is it known that the movie has no poster (Radarr did not serve it a moment ago)?
 
-    For the card "Stahuje se": its body changes every five seconds and with every swap the browser
+    For the card "Downloading": its body changes every five seconds and with every swap the browser
     would ask for the missing poster again - and the placeholder would flash in place of the poster
     every time. While the note holds, the card draws the placeholder right away; then it offers the
     poster again and it is tried once more.
@@ -135,7 +135,7 @@ def own_posters() -> set[str]:
     """The TMDB ids of the provisional posters on the disk that are Radarr's: of movies in its list of movies.
 
     A request in Seerr for the same title has the same file (images.title_file: the kind and the TMDB id). Seerr,
-    deleting its data, leaves these: the card "Stahuje se" shows them and `clean_up_posters` deletes them once the
+    deleting its data, leaves these: the card "Downloading" shows them and `clean_up_posters` deletes them once the
     movie is in the library.
     """
     on_disk = sorted({tmdb for kind, tmdb in images.titles_on_disk() if kind == MEDIA_TYPE})

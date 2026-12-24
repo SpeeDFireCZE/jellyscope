@@ -223,7 +223,7 @@ check("jde vrátit zpět" in text,
       "and that it can be taken back until the night")
 check("Nejbližší úklid" in text,
       "the Restore dialog says until when it can be taken back")
-# The time is written the way the app writes times (formatting.DATETIME_PATTERN), not by a pattern of its own.
+# The time is written the way the app writes times (formatting.local_datetime_human), not by a pattern of its own.
 # It is the scheduler's local time already, so it is not converted from UTC.
 deadline = tasks.deferred_compaction_time()
 shown = re.search(r"Nejbližší úklid: ([^.]*\.[^.]*\.[^ ]* [0-9:]+)", text)

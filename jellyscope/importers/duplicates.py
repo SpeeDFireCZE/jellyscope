@@ -1,4 +1,4 @@
-"""Duplicates between two import sources and episodes under a wrong series.
+"""Duplicates between two import sources.
 
 Part of the package importers (see jellyscope/importers/__init__.py)."""
 from __future__ import annotations
@@ -7,8 +7,9 @@ import logging
 from typing import Any
 
 from .. import db
-from .base import _normalize_id
-from .matching import _epoch
+from ..jellyfin import id_without_dashes
+from .base import split_episode_title
+from .matching import _epoch, merged_keys
 
 log = logging.getLogger("jellyscope.importers")
 
@@ -27,8 +28,12 @@ log = logging.getLogger("jellyscope.importers")
 # same device watched the same title for the same time (to a few minutes) and within one day, those are
 # two writes about one evening's viewing, not two viewings.
 #
-# It is an estimate, not a proof - so it is used only where at least one of the records comes from an
-# import. Our own collection makes no duplicates.
+# It is an estimate, not a proof - so it is used only between two SOURCES, and a source has one record of a
+# viewing: two rows of one import are two viewings (a song heard five times a day, a cartoon seen twice), and
+# so are two rows of our own collection. Which sources a viewing has a record of already is kept with it
+# (matching.py): a listen only one source has would otherwise join another one of that day the next night. The
+# name alone does not say it is one title either - every series has its "Episode 3" (the audit of 22 Dec 2026: the
+# nightly tidy deleted such plays).
 
 # How much the watched time may differ for it to still be the same experience.
 LENGTH_TOLERANCE_S = 180
@@ -60,69 +65,87 @@ def _import_exists() -> bool:
         "SELECT 1 FROM playback WHERE session_key LIKE 'import:%' LIMIT 1"))
 
 
+def _sources(row: dict[str, Any]) -> set[str]:
+    """Which tools have a record of the viewing: "import:pbr", "import:jst", "" for our own collection."""
+    return {":".join(key.split(":")[:2]) if key.startswith("import:") else "" for key in (str(row["session_key"]), *merged_keys(row))}
+
+
 def import_duplicate_groups() -> list[list[dict[str, Any]]]:
-    """Groups of records that describe the same viewing in two sources."""
+    """Groups of records that describe the same viewing in two sources. What plays right now is in none: it has no
+    length yet, only one that passes through every other on its way."""
     if not _import_exists():
         return []
 
     rows = db.query_all(
         """
         SELECT p.id, p.user_id, p.item_id, p.item_name, p.device_name,
-               p.session_key, p.started_at, p.ended_at, p.watched_seconds,
+               p.session_key, p.merged_keys, p.started_at, p.ended_at, p.watched_seconds,
                p.paused_seconds, p.audio_language, p.subtitle_language,
-               p.library_id, p.series_name, p.is_active,
-               i.name AS library_item_name
+               p.library_id, p.series_name,
+               i.id AS library_item_id, i.name AS library_item_name, i.series_name AS library_series
           FROM playback p
      LEFT JOIN items i ON i.id = p.item_id
          WHERE p.user_id IS NOT NULL AND p.user_id != ''
-           AND p.watched_seconds > 0
+           AND p.watched_seconds > 0 AND p.is_active = 0
          ORDER BY p.started_at, p.id
         """
     )
 
-    groups: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
+    groups: dict[tuple[str, str], list[dict[str, Any]]] = {}
     for row in rows:
         start = _epoch(row["started_at"])
         title = _title_for_comparison(row)
         if start is None or not title:
             continue
         row["_since"] = start
-        row["_import"] = str(row["session_key"] or "").startswith("import:")
+        row["_sources"] = _sources(row)
         # The device is NOT in the group's key on purpose - when one of the sources does not report it, the
         # key would drift apart and the duplicate would not be found. It is compared only in
         # `_belong_together()`, where an unknown device contradicts nobody.
-        key = (_normalize_id(row["user_id"]), title)
+        key = (id_without_dashes(row["user_id"]), title)
         groups.setdefault(key, []).append(row)
 
     result: list[list[dict[str, Any]]] = []
     for records in groups.values():
-        if len(records) < 2:
+        if len(set().union(*(record["_sources"] for record in records))) < 2:
             continue
-        records.sort(key=lambda r: r["_since"])
-
-        open_group: list[dict[str, Any]] = []
-        for record in records:
-            if open_group and _belong_together(open_group[-1], record):
-                open_group.append(record)
-                continue
-            if len(open_group) > 1 and any(r["_import"] for r in open_group):
-                result.append(open_group)
-            open_group = [record]
-        if len(open_group) > 1 and any(r["_import"] for r in open_group):
-            result.append(open_group)
-
+        # A song heard three times in an evening is in both sources three times: each record goes to the oldest viewing
+        # that has none of its source yet.
+        viewings: list[list[dict[str, Any]]] = []
+        near: list[list[dict[str, Any]]] = []       # of them those the next record may still belong to
+        for record in sorted(records, key=lambda r: r["_since"]):
+            near = [viewing for viewing in near if record["_since"] - viewing[0]["_since"] <= MAX_GAP_S]
+            viewing = next((v for v in near if all(_belong_together(member, record) for member in v)), None)
+            if viewing is not None:
+                viewing.append(record)
+            else:
+                viewings.append([record])
+                near.append(viewings[-1])
+        result += [viewing for viewing in viewings if len(viewing) > 1]
     return result
 
 
-def _belong_together(first: dict[str, Any], second: dict[str, Any]) -> bool:
-    """Do these two records describe the same viewing?
+def _series(row: dict[str, Any]) -> str:
+    """The series an episode's record names - by the library, by the record, or in a composed title ("Dark - s01e03")."""
+    parts = split_episode_title(row.get("item_name")) or {}
+    return str(row.get("library_series") or row.get("series_name") or parts.get("series") or "").strip().casefold()
 
-    At least one must come from an import - our own collection makes no duplicates, and two honest records
-    of two different evenings should not merge because the movie happened to have the same length.
+
+def _belong_together(first: dict[str, Any], second: dict[str, Any]) -> bool:
+    """Do these two records of the same name describe the same viewing?
+
+    Only when two sources wrote them, and when nothing says they are two titles: two different items the library
+    has, or two different series.
     """
-    if not (first["_import"] or second["_import"]):
+    if first["_sources"] & second["_sources"]:
         return False
     if abs(second["_since"] - first["_since"]) > MAX_GAP_S:
+        return False
+    items = {first["library_item_id"], second["library_item_id"]}
+    if None not in items and len(items) == 2:
+        return False
+    series = {_series(first), _series(second)}
+    if "" not in series and len(series) == 2:
         return False
 
     # The devices must not contradict each other. One person may play the same movie on the TV and on the
@@ -138,10 +161,15 @@ def _belong_together(first: dict[str, Any], second: dict[str, Any]) -> bool:
     return abs(length_a - length_b) <= LENGTH_TOLERANCE_S
 
 
+def _ours(row: dict[str, Any]) -> bool:
+    """Did our own collection write the record?"""
+    return not str(row["session_key"]).startswith("import:")
+
+
 def _completeness(row: dict[str, Any]) -> tuple[int, ...]:
     """How rich the record is - the one that stays is chosen by it."""
     return (
-        0 if row["_import"] else 1,          # our own collection first
+        1 if _ours(row) else 0,
         1 if row.get("audio_language") else 0,
         1 if row.get("subtitle_language") else 0,
         1 if row.get("library_id") else 0,
@@ -157,7 +185,8 @@ def merge_import_duplicates() -> dict[str, Any]:
     playing. They are not added up: two writes about one evening's movie are not two viewings.
 
     The start is taken as the group's earliest; it is closer to when the playing really started than the
-    moment some tool wrote it down.
+    moment some tool wrote it down. Our own collection knows it, so its record keeps its own. The keys of the
+    others stay with the one that remains: importing them again brings nothing back.
     """
     groups = import_duplicate_groups()
     if not groups:
@@ -169,13 +198,13 @@ def merge_import_duplicates() -> dict[str, Any]:
             group.sort(key=_completeness, reverse=True)
             main, others = group[0], group[1:]
 
-            starts = [r["started_at"] for r in group if r["started_at"]]
             conn.execute(
-                "UPDATE playback SET started_at = ?, watched_seconds = ? WHERE id = ?",
-                (min(starts) if starts else main["started_at"],
+                "UPDATE playback SET started_at = ?, watched_seconds = ?, merged_keys = ? WHERE id = ?",
+                (main["started_at"] if _ours(main) else min(r["started_at"] for r in group),
                  # The longer of both: the shorter record tends to be the one somebody stopped before the
                  # end was written.
                  max(int(r["watched_seconds"] or 0) for r in group),
+                 "\n".join([*merged_keys(main), *(key for r in others for key in (r["session_key"], *merged_keys(r)))]),
                  main["id"]),
             )
             for record in others:
@@ -190,48 +219,3 @@ def merge_import_duplicates() -> dict[str, Any]:
 def import_duplicate_count() -> int:
     """How many rows the merge across sources would delete."""
     return sum(len(group) - 1 for group in import_duplicate_groups())
-
-
-def misplaced_episode_rows() -> list[dict[str, Any]]:
-    """Records that hang on another episode than the one the viewer saw.
-
-    The remedy after a bug in merging by tmdb: it took the SERIES' id for an episode (all episodes have the
-    same one), so every scan merged the history of all episodes into one. In the statistics it looked as if
-    the viewer saw one episode twenty times.
-
-    It can be fixed because the record kept **the episode's name** as it was played. When it fits another
-    episode of the same series than the one the record hangs on, it belongs there - and only when there is
-    exactly one such episode. An ambiguous match we rather leave alone: wrongly assigned history is worse
-    than one we know is shifted.
-    """
-    rows = db.query_all(
-        """
-        SELECT p.id, p.item_id, p.item_name,
-               i.series_id  AS series
-          FROM playback p
-          JOIN items i ON i.id = p.item_id
-         WHERE i.series_id IS NOT NULL
-           AND p.item_name IS NOT NULL AND p.item_name != ''
-           AND p.item_name != i.name
-        """
-    )
-    if not rows:
-        return []
-
-    # Episodes by series and name. A name may exceptionally fit several episodes in one series ("Cast 1");
-    # we skip such groups.
-    by_name: dict[tuple[str, str], list[str]] = {}
-    for episode in db.query_all(
-        "SELECT id, name, series_id FROM items WHERE series_id IS NOT NULL"
-    ):
-        key = (str(episode["series_id"]), str(episode["name"]).strip().lower())
-        by_name.setdefault(key, []).append(str(episode["id"]))
-
-    repairs = []
-    for row in rows:
-        key = (str(row["series"]), str(row["item_name"]).strip().lower())
-        options = by_name.get(key, [])
-        if len(options) != 1 or options[0] == str(row["item_id"]):
-            continue
-        repairs.append({**row, "right_episode": options[0]})
-    return repairs

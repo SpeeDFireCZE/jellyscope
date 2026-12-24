@@ -44,7 +44,7 @@ print("  missing in the form:", sorted(missing) or "nothing")
 
 response = c.post("/settings/tasks", data={
     "history_retention_days": "123",
-    "backup_path": "/tmp/zalohy-test",
+    "backup_path": f"{_t}/backups",
     "backup_keep": "9",
     "enabled_purge": "1",
 }, follow_redirects=False)
@@ -57,7 +57,7 @@ problems = []
 if missing:
     problems.append(f"fields outside the tasks form: {sorted(missing)}")
 if saved != {"history_retention_days": "123",
-             "backup_path": "/tmp/zalohy-test", "backup_keep": "9"}:
+             "backup_path": f"{_t}/backups", "backup_keep": "9"}:
     problems.append(f"the tasks were not saved: {saved}")
 
 # --- Data collection and Interface -----------------------------------------------

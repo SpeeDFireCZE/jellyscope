@@ -44,6 +44,7 @@ from .shared import (
     GRAB_WINDOW,
     UNKNOWN,
     _downloads,
+    _failed_downloads,
     _local,
     _pair_grabs,
     _quantile,
@@ -165,6 +166,7 @@ def _analysis(days: Any) -> dict[str, Any]:
         "upgrades": [i for i in imports if i["upgrade"] and in_period(i)],
         "grab_imports": grab_imports,
         "downloads": [d for d in downloads if in_period(d["grab"])],
+        "failed_downloads": _failed_downloads(grabs, [f for f in failed_by_end if in_period(f)]),
     }
 
 
@@ -384,39 +386,32 @@ def lidarr_first() -> str:
                               (OLDEST_HISTORY,), default="") or "")
 
 
-def lidarr_failures(days: Any = 30) -> int:
-    """How many downloads failed in the period."""
-    period = _as_period(days)
-    return int(db.query_value(
-        "SELECT COUNT(*) FROM lidarr_event WHERE event_type = 'downloadFailed' AND happened_at >= ? AND happened_at < ?",
-        (period.since, period.until)) or 0)
+def lidarr_failures(days: Any = 30, analysis: dict[str, Any] | None = None) -> int:
+    """How many downloads failed in the period - releases, as in lidarr_indexer_reliability, not the items in them."""
+    return (analysis or _analysis(days))["failed_downloads"]
 
 
 # ---------------------------------------------------------------------------
 # Links into the library
 # ---------------------------------------------------------------------------
 
-def lidarr_library(title_ids: Iterable[Any] | None = None) -> dict[int, dict[str, str]]:
+def lidarr_library(title_ids: Iterable[Any]) -> dict[int, dict[str, str]]:
     """Lidarr's albums that have a counterpart in the music library: {the album's id in Lidarr: its library ids}.
 
     The value is `{"album_id", "cover_tag", "artist_id"}`: the album's id in Jellyfin (empty when the album is not
     in the library), the fingerprint of its cover and the artist's id in Jellyfin (empty when the artist is not
     there). The cards turn them into addresses with the helpers of the music cards (cards_music).
 
-    `title_ids` limits the search to the albums the card really draws (a few dozen rows) - without them the whole
-    Lidarr library would be looked up on every page load. Without them (`None`) all albums. A row with neither an
-    album nor an artist in the library is not in the result: the card leaves it without a link (a link leading
-    nowhere is worse than none).
+    Only for `title_ids`, the albums the card really draws (a few dozen rows) - the whole Lidarr library would be
+    looked up on every page load otherwise. A row with neither an album nor an artist in the library is not in the
+    result: the card leaves it without a link (a link leading nowhere is worse than none).
 
     It pairs by the Jellyfin ids stored with Lidarr's albums (arr/lidarr/titles.py), never by name. A pairing is
     recomputed on every sync, so one can be stale in between: an album or an artist that has gone missing from the
     library meanwhile (`missing`) does not count.
     """
-    if title_ids is None:
-        rows = db.query_all("SELECT title_id, jellyfin_id, jellyfin_artist_id FROM lidarr_title ORDER BY title_id")
-    else:
-        rows = db.query_all_in("SELECT title_id, jellyfin_id, jellyfin_artist_id FROM lidarr_title WHERE title_id IN ({}) ORDER BY title_id",
-                               sorted({int(i) for i in title_ids if isinstance(i, int)}))
+    rows = db.query_all_in("SELECT title_id, jellyfin_id, jellyfin_artist_id FROM lidarr_title WHERE title_id IN ({}) ORDER BY title_id",
+                           sorted({int(i) for i in title_ids if isinstance(i, int)}))
     albums = {r["id"]: r["cover_tag"] for r in db.query_all_in(
         "SELECT id, cover_tag FROM music_album WHERE missing = 0 AND id IN ({}) ORDER BY id",
         sorted({r["jellyfin_id"] for r in rows if r["jellyfin_id"]}))}

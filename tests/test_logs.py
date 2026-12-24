@@ -164,7 +164,7 @@ print()
 print("--- rotation ---")
 before = (FOLDER / applog.API_NAME).read_text(encoding="utf-8")
 result = applog.rotate(2)
-check(sorted(result["rotated"]) == sorted(applog.OWN_FILES) and not result["errors"],
+check(sorted(result["rotated"]) == sorted((applog.OWN_NAME, applog.API_NAME)) and not result["errors"],
       f"it rotates the app's log and the API's ({result})")
 check((FOLDER / f"{applog.API_NAME}.1").read_text(encoding="utf-8") == before
       and (FOLDER / applog.API_NAME).stat().st_size == 0,

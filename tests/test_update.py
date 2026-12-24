@@ -172,11 +172,11 @@ check(glued[0] == f'<p><a href="https://x.cz/"{LINK}>https://x.cz/</a><code>path
 print()
 print("--- the state for the template ---")
 db.set_setting(updates.FOUND_VERSION_KEY, "99.0.0")
-db.set_setting(updates.FOUND_NOTES_KEY, "### Nové\n\n- Něco")
+db.set_setting(updates.FOUND_NOTES_KEY, '{"releases": [{"version": "99.0.0", "body": "### Nové\\n\\n- Něco"}]}')
 state = updates.state()
 check(state["is_newer"] is True, "a new version is recognised")
 check([r["version"] for r in state["releases"]] == ["99.0.0"] and "<h4>Nové</h4>" in state["releases"][0]["html"],
-      "the notes go to the template as HTML (markdown stored by an older version = one release)")
+      "the notes go to the template as HTML")
 check(state["can_update"] is True,
       "the dev folder is a git repository, so updating is possible")
 
@@ -278,7 +278,7 @@ saved = {key: db.get_setting(key, "") for key in (updates.FOUND_VERSION_KEY, upd
 try:
     jellyscope.__version__ = "1.9.0"
     httpx.AsyncClient = github(LISTED)
-    result = asyncio.run(updates.check(forced=True))
+    result = asyncio.run(updates.check())
     check(updates.RELEASES_API in asked and updates.RELEASES_API.endswith("/releases?per_page=30"),
           f"one query for the list of releases ({asked[:1]})")
     check(db.get_setting(updates.FOUND_VERSION_KEY) == "1.9.3" and db.get_setting(updates.FOUND_URL_KEY) == TAG_URL + "v1.9.3",
@@ -316,7 +316,7 @@ try:
     check(running is not None and running.group(1).split() == ["Running", "v1.9.0"],
           f"the window says which version runs ({running.group(1).split() if running else None})")
     httpx.AsyncClient = github([release(f"v1.9.{n}", "x") for n in range(30, 5, -1)])
-    asyncio.run(updates.check(forced=True))
+    asyncio.run(updates.check())
     with TestClient(app) as client:
         client.post("/login", data={"username": "admin", "password": "longpassword"}, follow_redirects=False)
         page = client.get("/").text
@@ -333,24 +333,17 @@ try:
     jellyscope.__version__ = "1.9.0"
 
     httpx.AsyncClient = github(LISTED)
-    asyncio.run(updates.check(forced=True))
+    asyncio.run(updates.check())
     for listed, status, label in (([], 200, "an empty list"), ({"message": "rate limit"}, 403, "a refusal")):
         httpx.AsyncClient = github(listed, status)
-        result = asyncio.run(updates.check(forced=True))
+        result = asyncio.run(updates.check())
         check(result.get("status") == "error" and db.get_setting(updates.FOUND_VERSION_KEY) == "1.9.3"
               and len(updates.state()["releases"]) == 3,
               f"{label}: an error, and what was known stays ({result.get('status')}: {str(result.get('message'))[:60]})")
     stored = json.loads(db.get_setting(updates.FOUND_NOTES_KEY))
     check(isinstance(stored, dict) and [r["version"] for r in stored["releases"]] == ["1.9.3", "1.9.2", "1.9.1"],
           "the releases are stored as JSON")
-    db.set_setting(updates.FOUND_NOTES_KEY, "### Fixed\n- x")
-    check(updates.stored_releases() == ([{"version": "1.9.3", "url": TAG_URL + "v1.9.3", "published_at": "",
-                                          "body": "### Fixed\n- x"}], ""),
-          "markdown stored by an older version is one release, until the next check")
-    db.set_setting(updates.FOUND_NOTES_KEY, "[Full changelog](https://x.cz)")
-    check([r["body"] for r in updates.stored_releases()[0]] == ["[Full changelog](https://x.cz)"],
-          "markdown of an older version that starts with a link is markdown, not JSON")
-    for broken in ("{broken", '{"releases": ' + "[" * 20000, "[" * 20000):
+    for broken in ("### Fixed\n- x", "[Full changelog](https://x.cz)", "{broken", '{"releases": ' + "[" * 20000, "[" * 20000):
         db.set_setting(updates.FOUND_NOTES_KEY, broken)
         try:
             releases = updates.state()["releases"]
@@ -386,7 +379,7 @@ from jellyscope import config  # noqa: E402
 
 os.environ["JELLYSCOPE_DOCKER"] = "1"
 config.load_config(reload=True)
-check(updates.can_update() is False, "in a container there is no update from the browser")
+check(updates.state()["can_update"] is False, "in a container there is no update from the browser")
 reason = updates.why_no_update()
 check("docker compose" in reason, f"and it says what to use instead ({reason})")
 
@@ -424,7 +417,7 @@ else:
                                 (_packages, "the packages")):
             _locked.chmod(_stat.S_IRUSR | _stat.S_IXUSR)
             try:
-                _reason, _can = updates.why_no_update(), updates.can_update()
+                _reason, _can = updates.why_no_update(), updates.state()["can_update"]
                 _result = asyncio.run(updates.update())
             finally:
                 _locked.chmod(_stat.S_IRWXU)
@@ -451,7 +444,7 @@ print("--- the waiting page after an update ---")
 # template, no context, nothing that could drift apart from the version.
 from jellyscope.web import settings as web_settings  # noqa: E402
 
-waiting_page = web_settings._update_page("testovaci-nonce")
+waiting_page = web_settings._waiting_page("testovaci-nonce", "Updating…", "The new version is downloaded.")
 check("<!doctype html>" in waiting_page.lower(), "it is a whole page")
 check("{{" not in waiting_page and "{%" not in waiting_page,
       "no template - nothing the old code could not render")
@@ -462,7 +455,7 @@ check("location.href" in waiting_page, "and then lets the person on")
 source = "\n".join(p.read_text(encoding="utf-8")
                    for p in sorted((PROJECT / "jellyscope" / "web").rglob("*.py")))
 route = source[source.index("async def settings_update("):]
-route = route[:route.index("def _update_page")]
+route = route[:route.index("def _waiting_room")]
 check("async def settings_updates" not in route and route.count("\n") < 80,
       f"the cut is the update route, not a piece of another file ({route.count(chr(10))} lines)")
 check("wait=restart" not in route,
@@ -477,10 +470,10 @@ os.environ["JELLYSCOPE_DEMO"] = "1"
 from jellyscope import config  # noqa: E402
 
 config.load_config(reload=True)
-check(updates.can_update() is False, "the demo cannot be updated")
+check(updates.state()["can_update"] is False, "the demo cannot be updated")
 os.environ.pop("JELLYSCOPE_DEMO")
 config.load_config(reload=True)
-check(updates.can_update() is True, "and outside the demo it can again")
+check(updates.state()["can_update"] is True, "and outside the demo it can again")
 
 print()
 print("--- watching for a version is a task, not a setting in General ---")
@@ -553,6 +546,9 @@ BASE_REQUIREMENTS = "starlette==9.0.0\n"
 
 
 def fake_git(*arguments):
+    if arguments[0] == "show":
+        return fake_content(*arguments)
+
     async def run():
         CALLS.append(("git",) + arguments)
         # What decides whether the merge can go through, asked before pip (the final review of 14 Dec 2026).
@@ -612,8 +608,8 @@ def fake_run(*command, **options):
     return run()
 
 
-original = (updates._git, updates._git_content, updates._run)
-updates._git, updates._git_content, updates._run = fake_git, fake_content, fake_run
+original = (updates._git, updates._run)
+updates._git, updates._run = fake_git, fake_run
 db.set_setting(updates.FOUND_VERSION_KEY, "99.0.0")
 db.forget_settings()
 
@@ -777,9 +773,12 @@ CALLS.clear()
 result = asyncio.run(updates.update())
 check(result["status"] == "error" and not downloaded() and not any(v[:2] == ("git", "reset") for v in CALLS),
       f"the code stays as it runs: no merge, nothing to put back ({result['status']})")
-check("nothing was downloaded" in result.get("message", "")
-      and "Connection reset" in result.get("parameters", {}).get("output", ""),
-      f"and the message says so, with what pip said ({result.get('message', '')[:80]})")
+# This pip fails always, so the running version's packages could not be put back either: the message says that too
+# (tests/test_update_failures.py has the pip that can).
+check(result.get("message") == updates.PACKAGES_LEFT
+      and "nothing was downloaded" in result.get("parameters", {}).get("error", "")
+      and "Connection reset" in result.get("parameters", {}).get("error", ""),
+      f"and the message says so, with what pip said ({result.get('parameters', {}).get('error', '')[:80]})")
 INSTALL.update(code=0, output="")
 CALLS.clear()
 result = asyncio.run(updates.update())
@@ -954,7 +953,7 @@ finally:
     updates.log.removeHandler(_catch)
 DRIVER.update(code=0, output="")
 
-updates._git, updates._git_content, updates._run = original
+updates._git, updates._run = original
 
 print()
 print("--- git and pip have a time limit ---")
@@ -976,11 +975,11 @@ check(not alive or sys.platform == "win32", f"and the command is stopped (proces
 if alive:
     os.kill(slow_pid, 9)
 started = _time.monotonic()
-content = asyncio.run(updates._git_content("-c", "alias.slow=!sleep 3", "slow"))
+content = asyncio.run(updates._git("-c", "alias.slow=!sleep 3", "slow"))
 check(content["code"] != 0 and _time.monotonic() - started < 2.5,
       f"the same for git read for its content ({content['code']}, {_time.monotonic() - started:.1f} s)")
 updates.GIT_TIMEOUT_SECONDS = limit_before
-prompt = asyncio.run(updates._git_content("-c", "alias.envcheck=!printenv GIT_TERMINAL_PROMPT", "envcheck"))
+prompt = asyncio.run(updates._git("-c", "alias.envcheck=!printenv GIT_TERMINAL_PROMPT", "envcheck"))
 prompt_run = asyncio.run(updates._run(sys.executable, "-c", "import os; print(os.environ.get('GIT_TERMINAL_PROMPT'))"))
 check(prompt["output"].strip() == "0" and prompt_run["output"].strip() == "0",
       f"git never asks for a password nobody can type ({prompt['output'].strip()!r}, {prompt_run['output'].strip()!r})")

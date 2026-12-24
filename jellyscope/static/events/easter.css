@@ -73,14 +73,6 @@
     85% { transform: translateY(0) scaleY(1); }
 }
 
-/* Without motion: the system says "reduce motion", or the account switched it off. */
-@media (prefers-reduced-motion: reduce) {
-    :root[data-event="easter"] .brand-logo *,
-    :root[data-event="easter"] .brand-ornaments * { animation: none !important; }
-}
-:root[data-event="easter"][data-event-motion="0"] .brand-logo *,
-:root[data-event="easter"][data-event-motion="0"] .brand-ornaments * { animation: none !important; }
-
 /* The game: an egg (games/easter.js). Cracks grow with each click. */
 .event-scene .eggs { cursor: pointer; }
 .event-scene .eggs:focus { outline: none; }

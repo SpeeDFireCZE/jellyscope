@@ -24,7 +24,6 @@ import asyncio
 import contextlib
 import html
 import os
-import sys
 from collections.abc import AsyncIterator, Callable
 
 from starlette.applications import Starlette
@@ -33,6 +32,7 @@ from starlette.responses import HTMLResponse
 from starlette.routing import Route
 
 from . import i18n
+from .config import replace_process
 
 TITLE = "Jellyscope cannot open its database"
 INTRO = ("The application is running, but it cannot reach its data. Until that is fixed there is nothing to "
@@ -180,9 +180,9 @@ async def _until_it_answers(recheck: Callable[[], bool], every: float) -> None:
         if await asyncio.to_thread(recheck):
             print("The database answers again - starting the application.")
             try:
-                os.execv(sys.executable, [sys.executable, *sys.argv])
+                replace_process()
             except OSError:
-                # Should execv not go through, end with an error: the service manager (or the user) starts it again.
+                # Should it not go through, end with an error: the service manager (or the user) starts it again.
                 os._exit(1)
             return
 

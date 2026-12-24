@@ -24,7 +24,6 @@ import tempfile
 import tokenize
 from collections.abc import Iterator
 from pathlib import Path
-from typing import Any
 
 PROJECT = Path(__file__).resolve().parent.parent
 
@@ -127,7 +126,6 @@ FINISHED = [
 FINISHED_DEV_ONLY = [
     "jellyscope/devtools.py",
     "deploy/sync-do-produ.py",
-    "deploy/convert-translations.py",
 ]
 
 # Text files already in English (not Python). No Czech letter or common Czech word anywhere in them:
@@ -640,11 +638,11 @@ check(js_czech_names('var precti = 1; x.precti(); /* precti */ "precti"; functio
 CLASS_FIELDS: dict[str, tuple[str, set[str]]] = {
     "Card": ("jellyscope/cards_base.py", {
         "key", "name", "description", "template", "data", "uses_period", "width", "wrap_in_card", "area",
-        "has_table_window", "wrapper_id", "refresh_partial", "after_sync", "group", "available", "sources"}),
+        "has_table_window", "wrapper_id", "refresh_partial", "after_sync", "group", "available", "sources", "live_state"}),
     "App": ("jellyscope/arr/registry.py", {
         "key", "name", "stored_settings", "save_settings", "check_connection", "synchronize", "sync_running",
         "sync_state", "event_count", "delete_downloaded_data", "cards", "card_key", "sections", "template",
-        "period", "sample_url", "key_hint", "already_running", "delete_note", "provisional_poster",
+        "period", "sample_url", "key_hint", "delete_note", "provisional_poster",
         "downloading", "downloading_template", "detected_name", "refresh_counts", "watch_settings", "save_watch_settings",
         "marker", "demo", "shown_name", "live_state", "api_stats", "api_indexers"}),
     "Area": ("jellyscope/access.py", {"key", "name", "description", "paths", "default", "parent", "section",
@@ -724,8 +722,6 @@ KEYS_OF_OLD_NAMES = {"schema_names.py", "legacy_urls.py", "conversion.py"}
 KEPT_KEYS: dict[tuple[str, str], str] = {
     ("jellyscope/accounts.py", "relace:"): "the prefix of the stored sessions: another one would sign everybody out",
     ("jellyscope/arr/bazarr/sync.py", "dil"): "a part of the fingerprint stored with Bazarr's records",
-    **{("jellyscope/db.py", column): "a column of the old Czech *Arr tables a 1.8.x database converts from"
-       for column in ("typ", "polozka", "velikost", "klient", "nazev")},
     ("jellyscope/db.py", "heslo"): "keeps the value of an old Czech setting key (smtp_heslo) out of the log",
     ("jellyscope/demodata.py", "Historie"): "a genre of the demo library (data)",
     ("jellyscope/tasks.py", "zalohy"): "the backup folder older installations have on disk",
@@ -780,7 +776,7 @@ check(not sql_comments, f"the SQL comments inside strings are English ({sql_comm
 KEPT_LETTERS: dict[tuple[str, str], str] = {
     ("jellyscope/i18n.py", "Čeština"): "a language's own name in the language list",
     ("jellyscope/i18n.py", "Slovenčina"): "a language's own name in the language list",
-    ("jellyscope/languages.py", "^(cz|sk|en|de|hu|pl|ru)[-_.]?dab(ing|ovan[eyá])?$"):
+    ("jellyscope/languages.py", "^(cz|sk|en|de|hu|pl|ru)dab(ing|ovan[eyá])?$"):
         "recognises a Czech dubbing (dabovaný/á) in a track's file name",
     ("jellyscope/languages.py", "[^0-9A-Za-zÀ-ž]+"): "splits a file name into words, accented letters included",
     ("jellyscope/tasks.py", "-- Záloha Jellyscope"): "the mark of a backup before 1.9.0 - it restores as well",
@@ -955,7 +951,8 @@ print("--- no Czech text in Python's strings, only data ---")
 CZECH_DATA = {
     "jellyscope/demodata.py": None,   # the sample library's names - data, like titles from Jellyfin
     "jellyscope/languages.py": {      # recognising Czech and Slovak dubbing in a file's name
-        r"^(cz|sk|en|de|hu|pl|ru)[-_.]?dab(ing|ovan[eyá])?$", "[^0-9A-Za-zÀ-ž]+"},
+        r"^(cz|sk|en|de|hu|pl|ru)dab(ing|ovan[eyá])?$", "[^0-9A-Za-zÀ-ž]+", "ces cze cesky cestina", "slk slo slovensky",
+        "sqi alb", "bod tib"},     # codes of ISO 639-2
     "jellyscope/i18n.py": {"Čeština", "Slovenčina"},   # a language under its own name
     "jellyscope/tasks.py": {"-- Záloha Jellyscope"},  # the mark of a backup written before 1.9.0
     # the header of the backup before the conversion, so 1.8.x restores it (the way back)
@@ -1048,32 +1045,22 @@ _planted = [len(visible_czech('<em>jméno</em>\n{# komentář\nčeský #}\n<!-- 
 check(_planted == [1, 0, 1, 0], f"the web check finds visible Czech only ({_planted})")
 
 print()
-print("--- the database: old names of the converted groups are gone from the code ---")
-# The database step (docs/superpowers/specs/2026-11-21-database-english-design.md) converts group by group;
-# schema_names.DONE lists the groups done. Their old compound names - tables, indexes, setting keys, stored
-# values like a card key - may stay only in the map itself and in legacy_urls.py (old names of form fields,
-# accepted from an old tab). The bare old words are not guarded: a column word (`nazev`) is still the name in
-# other tables, and `hudba` is still the key of the Music area of permissions (step 5).
+print("--- the database: the old names are gone from the code ---")
+# The old compound names of the map (docs/superpowers/specs/2026-11-21-database-english-design.md) - tables, indexes,
+# setting keys, stored values like a card key - may stay only in the map itself and in legacy_urls.py (old names of
+# form fields, accepted from an old tab). The bare old words (`souhrn`, `stav`) are guarded by the Czech words above.
 from jellyscope import schema_names  # noqa: E402
 
 OLD_NAMES_ALLOWED = {"jellyscope/schema_names.py", "jellyscope/legacy_urls.py"}
 
 
-def done_old_names(map_module: Any = schema_names) -> set[str]:
-    """The old compound names of the groups in DONE (a group's entries are those whose new name has it)."""
-    found: set[str] = set()
-    for group in map_module.DONE:
-        for table in map_module.TABLES:
-            if group in table.new:          # a table that keeps its name (only its columns change) is no old name
-                found |= {*([table.old] if table.old != table.new else []),
-                          *(old for old, new in table.indexes.items() if group in new)}
-        found |= {old for old, new in map_module.SETTING_KEYS.items() if group in new}
-        found |= {old for mapping in map_module.VALUES.values() for old, new in mapping.items() if group in new}
-        found |= {old for mapping in getattr(map_module, "JSON_VALUES", {}).values() for old, new in mapping.items()
-                  if group in new}
-    return {name for name in found if "_" in name}
-
-
+def old_names() -> set[str]:
+    """The compound names the map renames: tables, their indexes, setting keys, stored words."""
+    pairs = [(table.old, table.new) for table in schema_names.TABLES]
+    pairs += [pair for table in schema_names.TABLES for pair in table.indexes.items()]
+    for mapping in (schema_names.SETTING_KEYS, *schema_names.VALUES.values(), *schema_names.JSON_VALUES.values()):
+        pairs += mapping.items()
+    return {old for old, new in pairs if old != new and "_" in old}
 
 
 def old_names_in(root: Path, names: set[str]) -> list[str]:
@@ -1088,20 +1075,19 @@ def old_names_in(root: Path, names: set[str]) -> list[str]:
     return hits
 
 
-_old = done_old_names()
-check({"hudba_skladba", "idx_hudba_skladba_chybi", "task_hudba_enabled", "hudba_alba"} <= _old and "hudba" not in _old
-      and "nazev" not in _old, f"the music group's old names ({len(_old)})")
+_old = old_names()
+check({"mapa_dlazdice", "idx_kos_udalost", "task_notifikace_enabled", "prave_se_hraje", "knihovna_kdo"} <= _old
+      and not {"kos", "nazev", "dashboard_layout"} & _old, f"a table, an index, a setting, a card and an area are among them ({len(_old)})")
 _old_found = old_names_in(PROJECT, _old)
-check(not _old_found, f"no old name of a converted group in jellyscope/ ({len(_old_found)}: {_old_found[:3]})")
+check(not _old_found, f"no old name in jellyscope/ ({len(_old_found)}: {_old_found[:3]})")
 with tempfile.TemporaryDirectory() as _trap:
     (Path(_trap) / "jellyscope").mkdir()
-    (Path(_trap) / "jellyscope" / "a.py").write_text('SQL = "SELECT 1 FROM hudba_skladba"\nb = "hudba_skladba_x"\n', encoding="utf-8")
-    (Path(_trap) / "jellyscope" / "b.html").write_text('{{ show_card("hudba_alba") }}\n', encoding="utf-8")
-    (Path(_trap) / "jellyscope" / "legacy_urls.py").write_text('OLD = "ui_max_rows_hudba"\n', encoding="utf-8")
-    (Path(_trap) / "jellyscope" / "c.py").write_text('Area("seerr_kdo", "who")\nAREA = "knihovna_kdo"\n', encoding="utf-8")
+    (Path(_trap) / "jellyscope" / "a.py").write_text('SQL = "SELECT 1 FROM mapa_dlazdice"\nb = "mapa_dlazdice_x"\n', encoding="utf-8")
+    (Path(_trap) / "jellyscope" / "b.html").write_text('{{ show_card("prave_se_hraje") }}\n', encoding="utf-8")
+    (Path(_trap) / "jellyscope" / "legacy_urls.py").write_text('OLD = "logrotate_dni"\n', encoding="utf-8")
+    (Path(_trap) / "jellyscope" / "c.py").write_text('AREA = "knihovna_kdo"\n', encoding="utf-8")
     _planted = old_names_in(Path(_trap), _old)
-check(_planted == ["jellyscope/a.py:1: hudba_skladba", "jellyscope/b.html:1: hudba_alba", "jellyscope/c.py:1: seerr_kdo",
-                   "jellyscope/c.py:2: knihovna_kdo"],
+check(_planted == ["jellyscope/a.py:1: mapa_dlazdice", "jellyscope/b.html:1: prave_se_hraje", "jellyscope/c.py:1: knihovna_kdo"],
       f"the guard finds an old name in code and a template, an old permission area (JSON_VALUES too), not a longer "
       f"name or an allowed file ({_planted})")
 
@@ -1128,9 +1114,9 @@ def czech_key(key: str) -> bool:
     return bool(re.fullmatch(r"[a-z][a-z0-9_]*", key)) and (key in STEP6_MAP or any(p in KEY_WORDS for p in key.split("_")))
 
 
-# Data under these names stays: the old shared *Arr tables and their columns (db.py), the old words fingerprints are
-# computed from (scanner/disks.py, arr/bazarr/sync.py), the words a subtitle track is recognised by (languages.py).
-KEY_DATA_NAMES = {"_EVENT_COLUMNS", "_TITLE_COLUMNS", "_OLD_ARR_TABLES", "FINGERPRINT_WORDS", "FINGERPRINT_KIND", "_SUBTITLES"}
+# Data under these names stays: the old words fingerprints are computed from (scanner/disks.py, arr/bazarr/sync.py),
+# the words a subtitle track is recognised by (languages.py).
+KEY_DATA_NAMES = {"FINGERPRINT_WORDS", "FINGERPRINT_KIND", "_SUBTITLES"}
 
 
 def python_keys(source: str) -> list[tuple[int, str]]:

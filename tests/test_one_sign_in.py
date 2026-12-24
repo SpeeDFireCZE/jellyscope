@@ -137,23 +137,7 @@ response, browser, asked = sign_in("mirek", PASSWORD)
 check(response.status_code == 401 and asked == 0, "signing in through Jellyfin off: refused, Jellyfin not asked",
       f"({response.status_code} asked {asked})")
 check(sign_in("admin", "longpassword")[0].status_code == 303, "...a local account still gets in")
-# The time of a refusal must not tell which names have a local account (accounts.authenticate hashes for an unknown
-# name for that reason): when Jellyfin is not asked, the hash is computed for nothing (code review 27. 11.).
-HASHED: list[str] = []
-real_hash = accounts.hash_password
-accounts.hash_password = lambda password: HASHED.append(password) or real_hash(password)
-sign_in("nobody", "whatever-password")
-off_hashed = len(HASHED)
-db.set_setting(access.LOGIN_KEY, "1")
-db.forget_settings()
-sign_in("nobody", "")
-empty_hashed = len(HASHED) - off_hashed
-accounts.hash_password = real_hash
-db.set_setting(access.LOGIN_KEY, "0")
-db.forget_settings()
-check(off_hashed >= 1 and empty_hashed >= 1,
-      "a name without a local account, Jellyfin not asked (off, an empty password): the hash all the same",
-      f"(off {off_hashed}, empty {empty_hashed})")
+# That the time of a refusal does not tell which names have a local account: tests/test_sign_in_answers.py.
 
 print("--- the page ---")
 for login_on in ("1", "0"):

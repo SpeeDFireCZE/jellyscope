@@ -82,9 +82,9 @@ LAKE = collection(polygon([[5, 5], [6, 5], [6, 6], [5, 6], [5, 5]]))
 
 print("--- processing ---")
 tiles: dict = {}
-detailed_map.process(LAND, "land", "plocha", tiles)
-detailed_map.process(LAKE, "lakes", "plocha", tiles)
-detailed_map.process(WAVES, "reky", "cara", tiles)
+detailed_map.process(LAND, "land", True, tiles)
+detailed_map.process(LAKE, "lakes", True, tiles)
+detailed_map.process(WAVES, "reky", False, tiles)
 details = {key[0] for key in tiles}
 check(details == {1, 2}, f"tiles of both details ({details})")
 check(detailed_map.DETAIL_LEVELS[1]["n"] == 32 and detailed_map.DETAIL_LEVELS[2]["n"] == 128,
@@ -98,11 +98,11 @@ tiny: dict = {}
 # 0.05 units: simplifying (tolerance 0.04) does not delete it, but at 8-127× it is
 # a few pixels - in the coarser detail it only needlessly inflates the tile.
 detailed_map.process(collection(polygon([[50, 50], [50.05, 50], [50.05, 50.032], [50, 50.032],
-                                         [50, 50]])), "mesta", "plocha", tiny)
+                                         [50, 50]])), "mesta", True, tiny)
 check({key[0] for key in tiny} == {2},
       "a shape smaller than a few pixels is not in the coarser detail, only in the full one")
 short: dict = {}
-detailed_map.process(collection(line([[60, 10], [60.05, 10]])), "reky", "cara", short)
+detailed_map.process(collection(line([[60, 10], [60.05, 10]])), "reky", False, short)
 check({key[0] for key in short} == {1, 2},
       "a short piece of a line stays in the coarser detail - rivers and borders without gaps")
 numbers = [c for layers in tiles.values() for paths in layers.values()
@@ -135,8 +135,12 @@ def server(fail_at: int | None = None):
     return httpx.AsyncClient(transport=httpx.MockTransport(response))
 
 
-def download(client) -> dict:
-    return asyncio.run(detailed_map.download_and_process(client))
+def download(client, **more) -> dict:
+    real_client, httpx.AsyncClient = httpx.AsyncClient, lambda **_: client
+    try:
+        return asyncio.run(detailed_map.download_and_process(**more))
+    finally:
+        httpx.AsyncClient = real_client
 
 
 result = download(server())
@@ -161,7 +165,7 @@ print("--- stopping ---")
 before = db.query_all("SELECT detail_level, x, y, content FROM detailed_map_tile ORDER BY detail_level, x, y")
 urls.clear()
 stops = iter([False, True])
-result = asyncio.run(detailed_map.download_and_process(server(), stop=lambda: next(stops, True)))
+result = download(server(), stop=lambda: next(stops, True))
 after = db.query_all("SELECT detail_level, x, y, content FROM detailed_map_tile ORDER BY detail_level, x, y")
 check(result.get("status") == "stopped" and len(urls) == 1
       and [dict(r) for r in after] == [dict(r) for r in before],
@@ -186,7 +190,7 @@ result = download(server(fail_at=3))
 after = db.query_all("SELECT detail_level, x, y, content FROM detailed_map_tile ORDER BY detail_level, x, y")
 check(result.get("status") == "error" and [dict(r) for r in after] == [dict(r) for r in before],
       "an outage at the third file: the old map stays whole")
-leftovers = list(Path(_tmp).rglob("*.stahuje"))
+leftovers = list(Path(_tmp).rglob("*.part"))
 check(not leftovers, f"no unfinished file in data/ ({leftovers})")
 
 print("--- backups and the conversion ---")
@@ -274,7 +278,7 @@ check(reader.post("/network/detailed-map", follow_redirects=False).status_code =
 calls = []
 
 
-async def fake_download(client=None, **_) -> dict:
+async def fake_download(**_) -> dict:
     calls.append(1)
     return {"status": "ok", "tile_count": 1, "byte_count": 1}
 
@@ -326,8 +330,8 @@ with TestClient(app) as admin:
     check("Stáhnout podrobnou mapu" in network and 'data-detailed="0"' in network,
           "without the detailed map a button to download it")
 
-    async def failed_download(client=None, **_) -> dict:
-        return {"status": "error", "message": "spojení spadlo"}
+    async def failed_download(**_) -> dict:
+        return {"status": "error", "error": "spojení spadlo"}
 
     detailed_map.download_and_process = failed_download
     admin.post("/network/detailed-map", follow_redirects=False)
@@ -337,7 +341,7 @@ with TestClient(app) as admin:
             break
         time.sleep(0.1)
     network = admin.get("/network").text
-    check("Poslední stažení podrobné mapy se nepovedlo" in network and "spojení spadlo" in network,
+    check("Stažení se nepovedlo: spojení spadlo" in network,
           "the administrator sees a failed download on the card with the reason")
     db.set_setting("detailed_map_at", "2999-01-01 00:00:00")
     db.forget_settings()

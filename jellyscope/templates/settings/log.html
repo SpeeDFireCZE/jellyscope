@@ -1,11 +1,6 @@
-{# A Settings section: the app's log, the API log and where to find it
+{# A Settings section: the app's log, the API log and where to find it #}
 
-   Included from `settings.html` through `{% include %}`, so it has the same
-   context - variables are not passed, they are simply available.
-
-   Macros are imported here, not in the parent: relying on a
-   `{% from %}` leaking in from somewhere means a dependency that is not
-   visible and works only by chance. #}
+{% from "_macros.html" import chosen %}
 
 {# The rotated backups of one log - to download until the rotation deletes them. #}
 {% macro older_logs(log_backups) %}
@@ -35,8 +30,8 @@
 
 {# Which log. Links, not a form: it is a view, not a server setting. #}
 <div class="filters" style="margin-bottom:16px">
-    <a class="chip {{ 'active' if log_kind == 'app' }}" href="/settings?section=log">{{ _("Application log") }}</a>
-    <a class="chip {{ 'active' if log_kind == 'api' }}" href="/settings?section=log&amp;log_kind=api">{{ _("API log") }}</a>
+    <a {{ chosen(log_kind == 'app') }} href="/settings?section=log">{{ _("Application log") }}</a>
+    <a {{ chosen(log_kind == 'api') }} href="/settings?section=log&amp;log_kind=api">{{ _("API log") }}</a>
 </div>
 
 {% if log_kind == 'api' %}

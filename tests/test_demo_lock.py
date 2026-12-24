@@ -317,13 +317,13 @@ db.init_db()
 db.set_setting("ui_language", "cs")  # the checks read Czech (English is the default)
 
 check(demodata.already_seeded() is False, "a new database is empty")
-counts = demodata.prepare(quiet=True)
+counts = demodata.prepare()
 check(counts["items"] > 0, f"after the preparation it has data ({counts['items']} titles)")
 check(accounts.get_by_name(demodata.DEMO_USERNAME) is not None,
       "and an account to sign in to the demo with")
 
 # The second time nothing - otherwise every restart of the container would double the demo.
-again = demodata.prepare(quiet=True)
+again = demodata.prepare()
 check(again["items"] == 0, "a second run does not double the data")
 
 os.environ["DATABASE_PATH"] = _original

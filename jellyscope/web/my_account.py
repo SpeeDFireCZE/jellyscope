@@ -55,7 +55,7 @@ def my_account(request: Request, account: dict[str, Any] = Depends(require_login
         api_sample=next((a for a in paths if a != "/api/v1/" and "{" not in a),
                         "/api/v1/"),
         # A new key only once, right after the redirect - in the row of its key
-        # (see bunka_klice). Under a name of its own in the session: a key made
+        # (see key_cell). Under a name of its own in the session: a key made
         # here is not to show in Settings and the other way round.
         fresh_key=fresh,
     ))
@@ -184,31 +184,28 @@ def my_account_sign_out_others(request: Request, account: dict[str, Any] = Depen
 
 
 @router.post("/account/password")
-async def my_account_password(request: Request, current_password: str = Form(""),
-                              password: str = Form(""), password_again: str = Form(""),
-                              account: dict[str, Any] = Depends(require_login)):
+def my_account_password(request: Request, current_password: str = Form(""),
+                        password: str = Form(""), password_again: str = Form(""),
+                        account: dict[str, Any] = Depends(require_login)):
     """One's own password, only with the current password. A Jellyfin account has none here.
 
     The brake against guessing is the same as at sign-in and with the same counter
     (the client's address). Without it a signed-in session - say in somebody else's
     browser - would be an unlimited oracle for the password, and every attempt on
     top costs a quarter of a second of PBKDF2.
-
-    Async on purpose: the check of the block and the counting run on the event loop with
-    nothing awaited between them (see login_submit); in the thread pool requests sent at
-    once all passed the check. The hashing goes to a thread.
     """
     back = RedirectResponse("/account", status_code=303)
     address = _client_address(request)
-    remaining = accounts.block_remaining(address)
+    # Looking for a block and counting are one step, as at the sign-in (login._begin): sent at once, all passed the check.
+    with accounts.attempts_lock:
+        remaining = accounts.block_remaining(address)
+        block = None if remaining else accounts.begin_attempt(address, "local:" + account["username"])
     if remaining:
         _flash(request, _block_message(remaining), "error")
         return back
-    block = accounts.begin_attempt(address, "local:" + account["username"])
     if block is None:
         try:
-            await asyncio.to_thread(accounts.change_own_password, account["id"], current_password,
-                                    password, password_again)
+            accounts.change_own_password(account["id"], current_password, password, password_again)
         except accounts.WrongCurrentPassword as exc:
             block = accounts.attempt_failed(address)
             if block is None:
@@ -225,8 +222,8 @@ async def my_account_password(request: Request, current_password: str = Form("")
                                        else block["seconds"]), "error")
         return back
     accounts.forget_failures(address, "local:" + account["username"])
-    # This session stays (a new fingerprint), the account's other sessions end -
-    # see current_account.
-    request.session["fingerprint"] = accounts.session_fingerprint(accounts.get(account["id"]) or {})
+    # This browser gets a new session, every other one ends by its old fingerprint (current_account). A new record, not
+    # only a new fingerprint: a request of another tab with the old cookie would end the one both shared.
+    start_session(request, accounts.get(account["id"]) or account)
     _flash(request, "Password changed.", "success")
     return back

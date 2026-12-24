@@ -87,8 +87,7 @@ class ReadarrClient(HttpClient):
     async def history_since(self, date: str) -> list[dict[str, Any]]:
         """The whole history since `date` (ISO 8601, UTC) without paging, with the book and the author.
 
-        A longer read limit: the first sync fetches the whole history, and with a big library it has
-        tens of thousands of records.
+        For the increment of an hour or two: the whole history and a long gap are read by `history_page`.
         """
         return await self._get("history/since", {"date": date, **INCLUDE}, timeout=DEFAULT_TIMEOUT) or []
 
@@ -98,7 +97,7 @@ class ReadarrClient(HttpClient):
         The whole history in one answer is hundreds of MB with a big library - every record carries
         the whole book and author. Page by page only one is in memory.
         """
-        # Newest first for what is newer than a mark after a long gap (sync._page_by_page, audit 14 Dec 2026, A6-02).
+        # Newest first for what is newer than a mark after a long gap (history_sync._page_by_page, audit 14 Dec 2026, A6-02).
         params = {"page": page, "pageSize": size, "sortKey": "date",
                   "sortDirection": "descending" if newest_first else "ascending", **INCLUDE}
         return await self._get("history", params, timeout=DEFAULT_TIMEOUT) or {}

@@ -72,7 +72,7 @@ def snapshot(ago: int, free: int, total: int = 4 * TB) -> None:
 
 def card() -> dict[str, Any]:
     db.forget_settings()
-    return {row["key"]: row for row in stats.disks_overview(90, stats.library_growth, stats.disk_growth)["disks"]}["/mnt/a"]
+    return {row["key"]: row for row in stats.disks_overview(90)["disks"]}["/mnt/a"]
 
 
 def clear() -> None:
@@ -171,8 +171,7 @@ snapshot(0, 2 * TB)
 row = card()
 check(row["days_left"] is None and row.get("forecast_note") == "measuring", f"one snapshot: after another day ({row.get('forecast_note')})")
 check("A forecast after another day of measuring" in admin.get("/library").text, "...on the card")
-past = {r["key"]: r for r in stats.disks_overview(stats.period_between(day(80), day(40)), stats.library_growth,
-                                                  stats.disk_growth)["disks"]}["/mnt/a"]
+past = {r["key"]: r for r in stats.disks_overview(stats.period_between(day(80), day(40)))["disks"]}["/mnt/a"]
 check(past.get("forecast_note") is None, f"a past period before the first snapshot says nothing ({past.get('forecast_note')})")
 
 print()

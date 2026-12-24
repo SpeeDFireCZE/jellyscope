@@ -94,6 +94,9 @@ class FakeClient:
         return {"Items": LIBRARY[start:start + limit],
                 "TotalRecordCount": len(LIBRARY)}
 
+    async def saved_since(self, *_: Any) -> list[str]:
+        return []
+
     async def items_by_ids(self, ids: Any) -> list[dict[str, Any]]:
         """Asking for concrete items - the analysis fills in languages and the
         dynamic range with it. This test does not aim at them, so it returns nothing."""
@@ -113,6 +116,7 @@ class FakeClient:
         return []
 
     # We test the real logic of the window, not its copy.
+    _pages = JellyfinClient._pages
     recent_items = JellyfinClient.recent_items
 
 
@@ -378,7 +382,7 @@ print("--- a library in which nothing was added ---")
 # from it and the caller added it to a list (`nova_id.extend(...)`), which ends
 # in "'int' object is not iterable". It failed only when some library had not a
 # single new item - that is on almost every run.
-empty = asyncio.run(scanner._save_new_items([], "lib", False))
+empty = asyncio.run(scanner._save_new_items(FakeClient(), [], "lib", False))
 check(empty == [], f"an empty list is returned, not zero ({empty!r})")
 new: list[str] = []
 new.extend(empty)
@@ -388,16 +392,15 @@ check(new == [], "and the caller can add it to the others right away")
 print()
 print("--- the task's message: the archive sentences without a double dot ---")
 # Both archive sentences ended with a dot and were glued with ". ". When
-# something was archived for both reasons at once, the task's log said
-# "...pripojena.. 2 drive ulozenych polozek...".
+# both came at once, the task's log said "...pripojena.. 2 drive ulozenych polozek...".
 # A stored message now (a key and its values), read in Czech as the test's checks are.
 message = scanner._recent_message(since="2026-01-01", added=3, seen=40,
-                                  replaced=2, recreated=1).translated("cs")
+                                  replaced=2, gone=1).translated("cs")
 check(".." not in message, f"no two dots in a row ({message!r})")
-check(message.startswith("3 ") and "2 z nich" in message and "1 dříve" in message,
-      "and the message has everything: new, replaced and created again")
+check(message.startswith("3 ") and "2 z nich" in message and "1 titul už v Jellyfinu není" in message,
+      "and the message has everything: new, replaced and gone")
 check(scanner._recent_message(since="2026-01-01", added=0, seen=40,
-                              replaced=0, recreated=0).translated("cs") == "Nic nového (zkontrolováno 40)",
+                              replaced=0, gone=0).translated("cs") == "Nic nového (zkontrolováno 40)",
       "without the archive the message stays as it was")
 
 print()

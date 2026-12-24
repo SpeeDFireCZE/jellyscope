@@ -102,7 +102,6 @@ check(without_total["total"] is None and len(without_total["data"]) == 3, f"an a
 f = asyncio.run(with_client("history", "movie", 0, 2))
 check(len(f["data"]) == 2 and f["total"] == recorded_response(BAZARR_RESPONSES, "movies_history")["total"] and f["data"][0].get("radarrId")
       and f["data"][0].get("title") and requests[-1].url.path.endswith("/api/movies/history"), "the movies' history: a page of two records")
-check(asyncio.run(with_client("badges")) == recorded_response(BAZARR_RESPONSES, "badges"), "badges: the counts of missing and throttled")
 missing = asyncio.run(with_client("missing", "episode", 2000))
 check(missing["total"] == recorded_response(BAZARR_RESPONSES, "episodes_wanted")["total"] and missing["data"]
       and set(missing["data"][0]) == {"missing_subtitles"} and "code2" in missing["data"][0]["missing_subtitles"][0],

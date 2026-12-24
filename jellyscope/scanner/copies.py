@@ -69,7 +69,6 @@ def recount_copies() -> int:
     if changes:
         with db.connect() as conn:
             conn.executemany("UPDATE items SET main_id = ? WHERE id = ?", changes)
-            conn.commit()
         log.info("copies of a movie: %s items changed their main copy (%s copies in total)", len(changes), len(expected))
     return len(changes)
 

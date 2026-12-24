@@ -16,20 +16,20 @@ from collections import Counter
 from typing import Any
 
 from .. import db
-from ..books import folded
 from .books_listening import (
     AUDIOBOOK,
     BOOK,
     READ_FROM_SECONDS,
     TICKS,
-    _split,
     books_analysis,
     books_first,
     books_works_index,
     work_key,
 )
+from .genres import split_genres
 from .kinds import only_books
 from .periods import whole_history_period
+from .shared import _people
 
 WORK_SORTS = ("added", "name", "author", "year", "size")
 WORKS_PER_PAGE = 60
@@ -39,7 +39,7 @@ TOP_WORKS = 10
 
 def _natural(text: Any) -> list[Any]:
     """A sort key that puts "Chapter 2" before "Chapter 10"."""
-    return [int(part) if part.isdigit() else folded(part) for part in re.split(r"(\d+)", str(text or ""))]
+    return [int(part) if part.isdecimal() else db.folded(part) for part in re.split(r"(\d+)", str(text or ""))]
 
 
 # ---------------------------------------------------------------------------
@@ -55,9 +55,9 @@ def books_library_works(library_id: str | None = None) -> list[dict[str, Any]]:
     return [w for w in books_works_index(library_id).values() if not w["missing"]]
 
 
-def books_library_summary(works: list[dict[str, Any]] | None = None, library_id: str | None = None) -> dict[str, int]:
+def books_library_summary(works: list[dict[str, Any]] | None = None) -> dict[str, int]:
     """E-books, audiobooks (works), authors, size (bytes) and the length of the audiobooks (seconds)."""
-    works = books_library_works(library_id) if works is None else works
+    works = books_library_works() if works is None else works
     return {"ebook_count": sum(1 for w in works if w["kind"] == BOOK),
             "audiobook_count": sum(1 for w in works if w["kind"] == AUDIOBOOK),
             "author_count": len({w["author"] for w in works if w["author"]}),
@@ -92,14 +92,14 @@ def books_library_genres(works: list[dict[str, Any]] | None = None) -> list[dict
     """Genres by the count of works (a work with more genres counts for each)."""
     counts: Counter = Counter()
     for work in books_library_works() if works is None else works:
-        for genre in set(_split(work["genres"])):
+        for genre in set(split_genres(work["genres"])):
             counts[genre] += 1
     return [{"genre": z, "work_count": n} for z, n in sorted(counts.items(), key=lambda pair: (-pair[1], pair[0].lower()))]
 
 
 def books_newest(works: list[dict[str, Any]] | None = None, limit: int = 20) -> list[dict[str, Any]]:
     """The works added last (from the newest; an unknown date last)."""
-    works = sorted(books_library_works() if works is None else works, key=lambda w: (folded(w["title"]), w["id"]))
+    works = sorted(books_library_works() if works is None else works, key=lambda w: (db.folded(w["title"]), w["id"]))
     # A stable sort by the date alone, reversed: works of the same date keep the order by the title.
     dated = sorted((w for w in works if w["added_at"]), key=lambda w: str(w["added_at"]), reverse=True)
     return (dated + [w for w in works if not w["added_at"]])[:limit]
@@ -108,7 +108,7 @@ def books_newest(works: list[dict[str, Any]] | None = None, limit: int = 20) -> 
 def books_largest(works: list[dict[str, Any]] | None = None, limit: int = 100) -> list[dict[str, Any]]:
     """The largest works on the disk."""
     works = books_library_works() if works is None else works
-    return sorted(works, key=lambda w: (-w["size_bytes"], folded(w["title"]), w["id"]))[:limit]
+    return sorted(works, key=lambda w: (-w["size_bytes"], db.folded(w["title"]), w["id"]))[:limit]
 
 
 def books_unread(works: list[dict[str, Any]] | None = None, limit: int = 100) -> list[dict[str, Any]]:
@@ -122,7 +122,7 @@ def books_unread(works: list[dict[str, Any]] | None = None, limit: int = 100) ->
         "SELECT DISTINCT item_id FROM playback WHERE item_id IN (SELECT id FROM book)"
         f" AND watched_seconds >= ?{only_books()}", (READ_FROM_SECONDS,))}
     unread = [w for w in works if not read.intersection(w["ids"])]
-    return sorted(unread, key=lambda w: (w["added_at"] is None, str(w["added_at"] or ""), folded(w["title"]), w["id"]))[:limit]
+    return sorted(unread, key=lambda w: (w["added_at"] is None, str(w["added_at"] or ""), db.folded(w["title"]), w["id"]))[:limit]
 
 
 # ---------------------------------------------------------------------------
@@ -139,14 +139,14 @@ def library_book_works(library_id: str, search: str = "", sort: str = "added", p
     (newest first), size (largest first); anything else is "added". Returns {"works", "total", "page", "pages"}.
     """
     works = books_library_works(library_id)
-    needle = folded(search.strip())
+    needle = db.folded(search.strip())
     if needle:
-        works = [w for w in works if needle in folded(w["title"]) or needle in folded(w["author"])
-                 or needle in folded(w["series"])]
+        works = [w for w in works if needle in db.folded(w["title"]) or needle in db.folded(w["author"])
+                 or needle in db.folded(w["series"])]
     # By title first (stable sorts below keep it for equal keys), the id last - a fixed order everywhere.
-    works.sort(key=lambda w: (folded(w["title"]), w["id"]))
+    works.sort(key=lambda w: (db.folded(w["title"]), w["id"]))
     if sort == "author":
-        works.sort(key=lambda w: (not w["author"], folded(w["author"])))      # the books without an author last
+        works.sort(key=lambda w: (not w["author"], db.folded(w["author"])))      # the books without an author last
     elif sort == "year":
         works.sort(key=lambda w: (w["year"] is not None, w["year"] or 0), reverse=True)
     elif sort == "size":
@@ -160,12 +160,7 @@ def library_book_works(library_id: str, search: str = "", sort: str = "added", p
 
 
 def _readers(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    people: dict[str, dict[str, Any]] = {}
-    for x in rows:
-        person = people.setdefault(x["user_id"] or "name:" + str(x["user_name"]),
-                                   {"user_id": x["user_id"], "user_name": x["user_name"], "seconds": 0})
-        person["seconds"] += x["watched_seconds"]
-    return sorted(people.values(), key=lambda c: (-c["seconds"], str(c["user_name"] or "").lower()))
+    return [person for person, _ in _people(rows)]
 
 
 def book_detail(book_id: str) -> dict[str, Any] | None:
@@ -220,8 +215,8 @@ def books_library_overview(library_id: str | None = None, cards: tuple[str, ...]
 def books_library_listening(library_id: str, days: Any) -> dict[str, Any]:
     """The Activity tab of a books library: listening and reading of the period, and the latest rows.
 
-    `totals` (listening, reading, readers, works), the most read works and the readers (both as `label`/`hours`
-    for a bar chart; a reader row keeps `user_id`, so anonymisation knows the label is a name), and the last
+    `totals` (listening, reading, readers, works), the most read works (`top`) and the readers (`people`; both as
+    `label`/`hours` for a bar chart; a reader row keeps `user_id`, so anonymisation knows the label is a name), and the last
     RECENT_LISTENS rows whatever the period.
     """
     # The works index is not needed here (the titles come from the rows), so an empty one is given.
@@ -229,9 +224,10 @@ def books_library_listening(library_id: str, days: Any) -> dict[str, Any]:
     rows = analysis["rows"]
     works: dict[str, dict[str, Any]] = {}
     for row in rows:
-        work = works.setdefault(row["work"], {"label": row["title"] or "?", "seconds": 0})
+        # The page of any file of a book is the book's page.
+        work = works.setdefault(row["work"], {"id": row["item_id"], "label": row["title"] or "?", "seconds": 0})
         work["seconds"] += row["watched_seconds"]
-    top = sorted(works.values(), key=lambda a: (-a["seconds"], folded(a["label"])))[:TOP_WORKS]
+    top = sorted(works.values(), key=lambda a: (-a["seconds"], db.folded(a["label"])))[:TOP_WORKS]
     recent = db.query_all(
         "SELECT p.started_at, p.user_id, COALESCE(u.name, p.user_name) AS user_name, p.item_id, p.item_type, p.play_method,"
         " p.watched_seconds, b.title, b.author"
@@ -241,7 +237,7 @@ def books_library_listening(library_id: str, days: Any) -> dict[str, Any]:
     return {"totals": {"listening": sum(x["watched_seconds"] for x in rows if not x["reading"]),
                        "reading": sum(x["watched_seconds"] for x in rows if x["reading"]),
                        "reader_count": len({x["user_id"] or x["user_name"] for x in rows}), "work_count": len(works)},
-            "top_works": [{"label": a["label"], "hours": a["seconds"] / 3600} for a in top],
-            "readers": [{"label": p["user_name"] or "?", "user_id": p["user_id"], "hours": p["seconds"] / 3600}
+            "top": [{"id": a["id"], "label": a["label"], "hours": a["seconds"] / 3600} for a in top],
+            "people": [{"label": p["user_name"] or "?", "user_id": p["user_id"], "hours": p["seconds"] / 3600}
                         for p in _readers(rows)],
             "recent": recent}

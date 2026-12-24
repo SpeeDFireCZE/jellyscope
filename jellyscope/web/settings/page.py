@@ -2,7 +2,9 @@
 
 A part of the subpackage web/settings (see jellyscope/web/settings/__init__.py). What
 each section needs (the template's context) is put together by its helper `_section_…`
-right above `settings_page`; the page itself only picks the section and calls the helper."""
+right above `settings_page`; the page itself only picks the section and calls the helper - only
+what the open section shows is computed (another one counts the database's rows, or lists the
+backups on the disk)."""
 from __future__ import annotations
 
 import json
@@ -57,28 +59,28 @@ from .common import (
     _tidy_counts,
     _weekdays,
 )
+from .webhooks import _section_webhooks
 
 router = APIRouter()
 
 
 def _section_jellyfin(account: dict[str, Any]) -> dict[str, Any]:
     """The Jellyfin section: the connection, the server's generation and the viewers' sign-in."""
-    context: dict[str, Any] = {}
     # When the user only tested the connection, the settings were not saved -
     # but the form is to hold what was filled in, not the saved value.
     # Otherwise the address would be filled in again after every test.
     draft = _draft_read(account, "jellyfin") or {}
     saved_key = db.get_setting("jellyfin_api_key", "").strip()
-    context.update(
+    return dict(
         jellyfin_url=draft.get("url") or db.get_setting("jellyfin_url", ""),
         has_api_key=bool(draft.get("api_key") or saved_key),
         # The server's generation: what is chosen and what was last detected.
-        generation=db.get_setting(jellyfin.GENERATION_KEY, "auto"),
+        generation=draft.get("generation") or db.get_setting(jellyfin.GENERATION_KEY, "auto"),
         detected_version=db.get_setting(jellyfin.VERSION_KEY, ""),
         # The choice by hand against what the server reports. When they disagree,
         # it is no error (that is what the choice is for), but it is to show -
         # otherwise you wonder why the app sends other queries than you expect.
-        generation_mismatch=_generation_mismatch(),
+        generation_mismatch=_generation_mismatch(draft.get("generation", "")),
         jellyfin_draft=bool(draft),
         last_library_scan=scanner.last_scan("library"),
         scan_running=scanner.is_scan_running(),
@@ -94,19 +96,19 @@ def _section_jellyfin(account: dict[str, Any]) -> dict[str, Any]:
         viewer_tree=access.tree(access.VIEWER),
         viewer_anonymise=access.anonymising_enabled(access.VIEWER),
     )
-    return context
 
 
 def _section_notifications() -> dict[str, Any]:
     """The Notifications section: the channels, the saved secrets (only whether they exist) and the weekdays."""
-    context: dict[str, Any] = {}
     from ... import notifications
 
     # The saved secrets are not written into the page (db.SECRET_SETTINGS),
     # but the form is to know that something IS saved already - otherwise
     # an empty field would look like not set.
-    context.update(
+    return dict(
         notification_state=notifications.state(),
+        # Events ticked for nothing: the task that checks them is off until somebody switches it on.
+        nobody_checks=not tasks.is_enabled(tasks.TASKS["notifications"]) and any(map(notifications.event_enabled, notifications.EVENTS)),
         has_smtp_password=bool(db.get_setting(
             notifications.setting_key("smtp", "password"), "").strip()),
         has_discord=bool(db.get_setting(
@@ -117,7 +119,6 @@ def _section_notifications() -> dict[str, Any]:
                        "telegram": "Telegram"},
         weekdays=_weekdays(),
     )
-    return context
 
 
 def _section_arr(account: dict[str, Any]) -> dict[str, Any]:
@@ -177,13 +178,12 @@ def _section_seerr(account: dict[str, Any]) -> dict[str, Any]:
 
 def _section_data() -> dict[str, Any]:
     """The Data section: ffprobe and where the free space is taken from."""
-    context: dict[str, Any] = {}
     from ... import probe  # only here, so that nothing holds the app's start up
     # The card with the file analysis moved among Tasks - this
     # section only picks the source of the data now, so it needs neither the
     # coverage nor the state of the last run.
     source = db.get_setting(scanner.SOURCE_KEY, "")
-    context.update(
+    return dict(
         ffprobe_found=probe.find_ffprobe(db.get_setting("ffprobe_path")),
         # The capacity is saved in bytes, but entered in the unit the person
         # chose - for a twenty-terabyte array "30000 GB" is a needlessly
@@ -195,17 +195,14 @@ def _section_data() -> dict[str, Any]:
         space_source=source,
         source_label={
             "manual": _t("free space is worked out from the capacity you entered"),
-            "jellyfin": _t("free space is reported by Jellyfin"),
             "disk": _t("free space is read from the disk the application runs on"),
         }.get(source, ""),
     )
-    return context
 
 
 def _section_tasks() -> dict[str, Any]:
     """The Tasks section: scheduled tasks, backups, the file analysis and purging history."""
-    context: dict[str, Any] = {}
-    context.update(
+    return dict(
         # The "Data tidy-up" card moved here from Import, so the
         # numbers it shows belong here too.
         **_tidy_counts(),
@@ -242,27 +239,15 @@ def _section_tasks() -> dict[str, Any]:
         viewers=purge.viewers(),
         compaction_at=tasks.deferred_compaction_time(),
         forgotten=purge.forgettings(),
+        seerr_connected=seerr.is_connected(),
     )
-    return context
-
-
-def _section_webhooks() -> dict[str, Any]:
-    """The Webhooks section: the saved ones (without tokens), their recent deliveries and the catalog of events."""
-    from ...webhooks import catalog, delivery, store
-
-    hooks = store.list_webhooks()
-    for hook in hooks:
-        hook["recent"] = delivery.recent(hook["id"])
-    return {"webhooks": hooks, "webhook_areas": catalog.AREAS, "webhook_labels": catalog.LABELS,
-            "webhook_limit": store.MAX_WEBHOOKS}
 
 
 def _section_api(request: Request, account: dict[str, Any]) -> dict[str, Any]:
     """The API section: the keys, their permissions, the guide and the key just made."""
-    context: dict[str, Any] = {}
-    tokens = api.list_tokens()
+    tokens, paths = api.list_tokens(), api.allowed_paths(account)
     limited, limit = api.key_limit_setting()
-    context.update(
+    return dict(
         api_tokens=tokens,
         # The limit on keys of one's own: the box and the number (shown even when off, to switch it on).
         api_key_limit_on=limited,
@@ -277,8 +262,8 @@ def _section_api(request: Request, account: dict[str, Any]) -> dict[str, Any]:
         api_new_key=_key_tree([], history=False, anonymisation=False, everything=False),
         # The window "How to use it" (_api_guide.html) - the administrator gets
         # all the addresses, but the list is always passed explicitly.
-        api_guide_paths=api.allowed_paths(account),
-        api_guide_fields=api.path_fields(api.allowed_paths(account)),
+        api_guide_paths=paths,
+        api_guide_fields=api.path_fields(paths),
         api_guide_operators=api_query.OPERATORS,
         # A newly made key shows only once, right after the
         # redirect; so it waits in the server's memory, not in the address nor
@@ -287,17 +272,15 @@ def _section_api(request: Request, account: dict[str, Any]) -> dict[str, Any]:
         # (the macro key_cell).
         new_token=_new_key(request, "new_api_token"),
     )
-    return context
 
 
 def _section_blocks() -> dict[str, Any]:
     """The Blocks section: the blocked addresses and the blocking rules."""
-    context: dict[str, Any] = {}
     blocks = accounts.list_blocks()
     if config.demo_mode:
         # The demo's sign-in details are public: the addresses are strangers' who mistyped the password.
         blocks = [{**block, "ip": applog.HIDDEN_ADDRESS} for block in blocks]
-    context.update(
+    return dict(
         blocks=blocks,
         block_levels=accounts.BLOCK_STEPS,
         block_attempts=accounts.ATTEMPTS_BEFORE_BLOCK,
@@ -311,25 +294,21 @@ def _section_blocks() -> dict[str, Any]:
         local_block_steps=accounts.LOCAL_BLOCK_STEPS,
         local_wrong_max=accounts.LOCAL_WRONG_MAX,
     )
-    return context
 
 
 def _section_import() -> dict[str, Any]:
     """The Import section: the summary of the imported history and the counts for tidying."""
-    context: dict[str, Any] = {}
-    context.update(
+    return dict(
         import_stats=importers.import_summary(),
         last_import=scanner.last_scan("import"),
         # How many duplicate and wrongly assigned records the history holds.
         # Shown in advance, so that it is clear whether the cleanup makes sense at all.
         **_tidy_counts(),
     )
-    return context
 
 
 def _section_database(account: dict[str, Any]) -> dict[str, Any]:
     """The Database section: the saved and the running configuration, the draft form."""
-    context: dict[str, Any] = {}
     # Two different configurations, easy to mix up:
     #
     #   saved    = what is in data/database.json, that is what is used
@@ -347,7 +326,7 @@ def _section_database(account: dict[str, Any]) -> dict[str, Any]:
     # yet), the form shows that - otherwise the filled-in values would be
     # lost at every test.
     draft = _draft_read(account, "database")
-    context.update(
+    context = dict(
         database=draft or saved,
         draft_pending=draft is not None,
         running_database=running,
@@ -376,15 +355,12 @@ def _section_database(account: dict[str, Any]) -> dict[str, Any]:
 
 def _section_accounts() -> dict[str, Any]:
     """The Accounts section: the permissions of the groups and of every account without the administrator's rights."""
-    context: dict[str, Any] = {}
-    context.update(
+    everyone = accounts.all_accounts()
+    return dict(
         reader_tree=access.tree(access.READER),
         reader_anonymise=access.anonymising_enabled(access.READER),
         reader_may_have_key=access.group_may_have_key(access.READER),
         viewer_may_have_key=access.group_may_have_key(access.VIEWER),
-    )
-    everyone = accounts.all_accounts()
-    context.update(
         all_accounts=everyone,
         # How many administrators there are - by that the Delete button is not
         # shown at the last of them. See accounts.delete().
@@ -398,7 +374,7 @@ def _section_accounts() -> dict[str, Any]:
                 "own": access.own_permissions(account) is not None,
                 "group": access.role(account),
                 "tree": access.tree(access.role(account), account),
-                "anonymizace": access.anonymising_enabled(
+                "anonymise": access.anonymising_enabled(
                     access.role(account), account),
                 # The exception for an API key of one's own: group / yes / no.
                 # It is apart from the tree and holds in both modes. The choice
@@ -411,7 +387,6 @@ def _section_accounts() -> dict[str, Any]:
             for account in everyone if not account.get("is_admin")
         },
     )
-    return context
 
 
 def _section_log(log_file: str, log_lines: int, log_level: str, log_kind: str,
@@ -468,9 +443,7 @@ def settings_page(
     log_ip: str = "",
     account: dict[str, Any] = Depends(require_admin),
 ):
-    allowed = {key for key, _name, admin_only in SETTINGS_SECTIONS
-               if account["is_admin"] or not admin_only}
-    if section not in allowed:
+    if section not in dict(SETTINGS_SECTIONS):
         # An unknown section = the first one. Settings are the administrator's only, by the route itself
         # too: every account and its rights are in them; one's own password is changed on My account.
         section = "jellyfin"
@@ -484,9 +457,12 @@ def settings_page(
     context: dict[str, Any] = {
         "section": section,
         "settings": db.get_public_settings(),
-        "section_menu": [(key, _t(name)) for key, name, admin_only
-                         in SETTINGS_SECTIONS
-                         if account["is_admin"] or not admin_only],
+        "section_menu": [(key, _t(name)) for key, name in SETTINGS_SECTIONS],
+        # The offer of zones and the current time in the chosen one - so that after a save it
+        # shows that something really changed. Without it a person would look at a field
+        # with text and have to guess whether the zone holds at all.
+        "time_zones": COMMON_ZONES,
+        "zone_now": formatting.local_datetime_human(datetime.now(formatting.zone())),
     }
 
     if section == "jellyfin":
@@ -520,13 +496,6 @@ def settings_page(
         context.update(_section_log(log_file, log_lines, log_level, log_kind,
                                     log_account, log_key, log_ip))
 
-    # The offer of zones and the current time in the chosen one - so that after a save it
-    # shows that something really changed. Without it a person would look at a field
-    # with text and have to guess whether the zone holds at all.
-    context.setdefault("time_zones", COMMON_ZONES)
-    context.setdefault("zone_now",
-                       datetime.now(formatting.zone()).strftime("%d.%m.%Y %H:%M"))
-
     response = templates.TemplateResponse(
         request, "settings.html", _context(request, account, **context)
     )
@@ -554,28 +523,21 @@ def settings_save(
 ):
     # Input from a form is never saved without a check. A user can
     # (by mistake or on purpose) send anything.
-    if tech_source not in ("jellyfin", "ffprobe"):
-        tech_source = "jellyfin"
-
-    db.set_setting("tech_source", tech_source)
-    # A cleared or missing number keeps the saved one (FastAPI gives it the parameter's default).
-    db.set_setting("poll_interval", _clamp(poll_interval, 2, 300, db.get_int_setting("poll_interval", 2, 300, 10)))
-    # The time of the library synchronisation is not written here any more - it belongs
-    # to the scheduled tasks and is changed in a form of its own. Were both to save it,
-    # they would overwrite each other's value.
+    values = {
+        "tech_source": tech_source if tech_source in ("jellyfin", "ffprobe") else "jellyfin",
+        # A cleared or missing number keeps the saved one (FastAPI gives it the parameter's default).
+        "poll_interval": _clamp(poll_interval, 2, 300, db.get_int_setting("poll_interval", 2, 300, 10))}
     # The capacity is entered in GB or TB. Zero means "find out yourself".
     # With the disk breakdown the capacity is set at the disk. A form opened
     # before the first synchronisation has the field - and saved after it would
     # revive the old capacity the conversion has just moved to the disk.
     if (library_capacity_gb is not None or capacity_field) and not scanner.physical_disks():
         unit = library_capacity_unit if library_capacity_unit in CAPACITY_UNITS else "GB"
-        db.set_setting("library_capacity_unit", unit)
-        db.set_setting(scanner.CAPACITY_KEY,
-                       str(int(_clamp(library_capacity_gb or "0", 0, 10 ** 6, 0))
-                           * CAPACITY_UNITS[unit]))
-    db.set_setting("ffprobe_concurrency",
-                   _clamp(ffprobe_concurrency, 1, 16, db.get_int_setting("ffprobe_concurrency", 1, 16, 3)))
-    db.set_setting("ffprobe_path", ffprobe_path.strip())
+        values |= {"library_capacity_unit": unit,
+                   scanner.CAPACITY_KEY: str(int(_clamp(library_capacity_gb or "0", 0, 10 ** 6, 0)) * CAPACITY_UNITS[unit])}
+    values |= {"ffprobe_concurrency": _clamp(ffprobe_concurrency, 1, 16, db.get_int_setting("ffprobe_concurrency", 1, 16, 3)),
+               "ffprobe_path": ffprobe_path.strip()}
+    db.set_settings(values)
 
     try:
         parsed = json.loads(path_mappings or "[]")

@@ -96,9 +96,11 @@ def id_list(numbers: Iterable[int]) -> str:
     return "".join(f",{n}" for n in sorted(set(numbers))) + ","
 
 
-def _store(now: str, rows: list[tuple[int, str | None, str | None, str | None]], enabled: Iterable[int],
+def _store(now: str, rows: list[Row], enabled: Iterable[int],
            every: timedelta | None) -> bool:
     """One transaction: the sample's own row and the rows of the indexers left out. False = not stored (too early, or this second is sampled)."""
+    # Before the connection: it reads the settings, and a pool of one connection has no second one to lend.
+    own = (now, RUN, id_list(enabled), int(sample_interval().total_seconds()))
     with db.connect() as conn:
         if every is not None:
             conn.execute(dialect.short_lock_wait(conn.kind, SIDE_WRITE_WAIT_MS))
@@ -106,7 +108,6 @@ def _store(now: str, rows: list[tuple[int, str | None, str | None, str | None]],
             since = (datetime.strptime(now, db.TIME_FORMAT) - every).strftime(db.TIME_FORMAT)
             if last and last["last"] and last["last"] > since:
                 return False
-        own = (now, RUN, id_list(enabled), int(sample_interval().total_seconds()))
         if conn.execute(STORE_RUN, own).rowcount != 1:
             return False
         if rows:
@@ -114,7 +115,7 @@ def _store(now: str, rows: list[tuple[int, str | None, str | None, str | None]],
     return True
 
 
-def store_sample(now: str, rows: list[tuple[int, str | None, str | None, str | None]], enabled: Iterable[int],
+def store_sample(now: str, rows: list[Row], enabled: Iterable[int],
                  every: timedelta | None = None) -> bool:
     """Store the sample taken at `now` (UTC, db.TIME_FORMAT): `rows` are the indexers left out, as (number, failing
     since, left out until, most recent failure) - an empty list = nobody; `enabled` the numbers of the indexers there

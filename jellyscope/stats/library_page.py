@@ -7,12 +7,12 @@ from typing import Any
 
 from .. import db
 from ..i18n import translate as _t
-from .viewers import TITLE_KEY, VIEWER_NAME, VIEWER_ORDER, VIEWER_GROUP
-from .kinds import NOT_LIBRARY_TYPES, watching_only, by_titles, video_library_sql
+from .viewers import VIEWER_NAME, VIEWER_ORDER, VIEWER_GROUP
+from .kinds import NOT_LIBRARY_TYPES, REMOVED_AFTER_RUNS, watching_only, by_titles, video_library_sql
 from .periods import _bounds
 from .playback import transcode_description
 from .tech import RESOLUTION_CASE, RANGE_CASE
-from .titles import extra_copies
+from .titles import titles_watched, watched_totals
 
 
 # ---------------------------------------------------------------------------
@@ -62,7 +62,7 @@ _GROUP_COLUMNS = f"""
 # for a big library it would mean thousands of extra queries anyway.
 _PLAYS = f"""
     LEFT JOIN (SELECT item_id, COUNT(*) AS plays
-                 FROM playback WHERE watched_seconds > 60
+                 FROM playback WHERE watched_seconds > 0
                  {by_titles()}
                 GROUP BY item_id) p ON p.item_id = i.id
 """
@@ -82,8 +82,9 @@ def _library_filter(library_id: str | None, search: str | None,
         where.append("i.library_id = ?")
         params.append(library_id)
     if search:
-        where.append(f"(i.name LIKE ? {db.LIKE_ESCAPE} OR i.series_name LIKE ? {db.LIKE_ESCAPE})")
-        params.extend([db.like_contains(search)] * 2)
+        condition, values = db.contains(search, "i.name", "i.series_name")
+        where.append(condition)
+        params.extend(values)
     return where, params
 
 
@@ -101,7 +102,7 @@ def library_rows(limit: int, offset: int, library_id: str | None = None,
     sort_options = {
         "size": "size_bytes DESC, id",
         "bitrate": "MAX(i.bitrate) IS NULL, bitrate DESC, id",
-        "name": "name ASC, id",
+        "name": "alphabetical(MAX(COALESCE(i.series_name, i.name))), id",
         "plays": "plays DESC, id",
         "resolution": "MAX(i.height) IS NULL, height DESC, id",
     }
@@ -221,9 +222,7 @@ def series_detail(series_id: str) -> dict[str, Any]:
                        default=None),
         "last_episode": max((d["date_created"] for d in episodes if d["date_created"]),
                             default=None),
-        "measured": max((d["tech_updated_at"] for d in episodes
-                        if "tech_updated_at" in d.keys() and d["tech_updated_at"]),
-                       default=None),
+        "measured": max((d["tech_updated_at"] for d in episodes if d["tech_updated_at"]), default=None),
     }
 
 
@@ -256,8 +255,10 @@ LIBRARY_TYPE_LABELS = {
     "music": "Music", "books": "Books", "photos": "Photos", "musicvideos": "Music videos",
 }
 TICKS_PER_SECOND = 10_000_000
+# Where the titles of each kind of library are - the archived ones too, so also what is left of a removed one.
+_TITLES_IN = {"music": "music_track", "books": "book"}          # everything else is video: items
 # The music tiles' pieces (library_cards), one row per music library: present albums, present
-# tracks with their size and length, and the newest album with a cover (poradi = 1).
+# tracks with their size and length, and the newest album with a cover (rank = 1).
 _MUSIC_ALBUMS = "SELECT library_id, COUNT(*) AS albums FROM music_album WHERE missing = 0 GROUP BY library_id"
 _MUSIC_TRACKS = ("SELECT library_id, COUNT(*) AS tracks, SUM(size_bytes) AS size_bytes, SUM(runtime_ticks) AS ticks"
                  " FROM music_track WHERE missing = 0 GROUP BY library_id")
@@ -289,7 +290,9 @@ def library_cards() -> list[dict[str, Any]]:
       is the most recently added book with a cover.
     * `unsupported` - a type Jellyscope does not collect yet (photos, ...): name and type.
 
-    A library missing from two library syncs in a row is not shown (`missing_runs`).
+    `left_count` is every title Jellyscope has in the library, the archived ones too. A library Jellyfin no longer has
+    is `removed` and stays as long as something is left in it (the owner, 22 Dec 2026): it used to disappear with its
+    archive, and there was no way to the history in it.
     """
     video = db.query_all(
         f"""
@@ -304,7 +307,7 @@ def library_cards() -> list[dict[str, Any]]:
                  ORDER BY COALESCE(s.size_bytes, 0) DESC, s.id LIMIT 1) AS poster_id
         FROM libraries l
         LEFT JOIN items i ON i.library_id = l.id AND i.is_missing = 0
-        WHERE l.missing_runs < 2 AND {video_library_sql("l")}
+        WHERE {video_library_sql("l")}
         GROUP BY l.id, l.name, l.collection_type
         ORDER BY item_count DESC, l.name
         """
@@ -326,7 +329,7 @@ def library_cards() -> list[dict[str, Any]]:
         LEFT JOIN ({_MUSIC_ALBUMS}) a ON a.library_id = l.id
         LEFT JOIN ({_MUSIC_TRACKS}) t ON t.library_id = l.id
         LEFT JOIN ({_MUSIC_COVERS}) c ON c.library_id = l.id AND c.rank = 1
-        WHERE l.missing_runs < 2 AND l.collection_type = 'music'
+        WHERE l.collection_type = 'music'
         ORDER BY l.name
         """
     )
@@ -344,7 +347,7 @@ def library_cards() -> list[dict[str, Any]]:
         FROM libraries l
         LEFT JOIN ({_BOOKS}) b ON b.library_id = l.id
         LEFT JOIN ({_BOOK_COVERS}) c ON c.library_id = l.id AND c.rank = 1
-        WHERE l.missing_runs < 2 AND l.collection_type = 'books'
+        WHERE l.collection_type = 'books'
         ORDER BY l.name
         """
     )
@@ -355,12 +358,21 @@ def library_cards() -> list[dict[str, Any]]:
         f"""
         SELECT l.id, l.name, l.collection_type
         FROM libraries l
-        WHERE l.missing_runs < 2 AND NOT {video_library_sql("l")} AND l.collection_type NOT IN ({not_shown})
+        WHERE NOT {video_library_sql("l")} AND l.collection_type NOT IN ({not_shown})
         ORDER BY l.name
         """
     )
     rows = ([{**row, "kind": "video"} for row in video] + [{**row, "kind": "music"} for row in music]
             + [{**row, "kind": "books"} for row in books] + [{**row, "kind": "unsupported"} for row in other])
+    removed = {row["id"] for row in db.query_all("SELECT id FROM libraries WHERE missing_runs >= ?", (REMOVED_AFTER_RUNS,))}
+    left: dict[str, int] = {}
+    for table in ("items", *_TITLES_IN.values()):
+        left.update({row["library_id"]: int(row["n"]) for row in db.query_all(
+            f"SELECT library_id, COUNT(*) AS n FROM {table} WHERE library_id IS NOT NULL GROUP BY library_id")})
+    for row in rows:
+        row["left_count"], row["removed"] = left.get(row["id"], 0), row["id"] in removed
+    rows = [row for row in rows if row["left_count"] or not row["removed"]]
+    rows.sort(key=lambda row: row["removed"])                   # the removed ones after the living
     for row in rows:
         # The key - the card translates it when it draws (translating here too made a Spanish "Series",
         # itself an English key, into "Serie").
@@ -372,6 +384,23 @@ def library(library_id: str) -> dict[str, Any] | None:
     return db.query_one("SELECT * FROM libraries WHERE id = ?", (library_id,))
 
 
+def titles_table(row: dict[str, Any]) -> str:
+    """The table the titles of a library (its row) are in."""
+    return _TITLES_IN.get(row["collection_type"] or "", "items")
+
+
+def left_in(library_id: str) -> dict[str, int] | None:
+    """What is left in a library that is no longer in Jellyfin: its titles (files) and their plays, however short. None
+    for a library Jellyfin has."""
+    row = library(library_id)
+    if row is None or row["missing_runs"] < REMOVED_AFTER_RUNS:
+        return None
+    table = titles_table(row)
+    return {"files": int(db.query_value(f"SELECT COUNT(*) FROM {table} WHERE library_id = ?", (library_id,)) or 0),
+            "plays": int(db.query_value(f"SELECT COUNT(*) FROM playback WHERE item_id IN (SELECT id FROM {table} WHERE library_id = ?){by_titles()}",
+                                        (library_id,)) or 0)}
+
+
 def library_overview(library_id: str) -> dict[str, Any]:
     """The summary numbers of one library."""
     return db.query_one(
@@ -379,7 +408,6 @@ def library_overview(library_id: str) -> dict[str, Any]:
         SELECT COUNT(*)                       AS item_count,
                COALESCE(SUM(size_bytes), 0)   AS size_bytes,
                COALESCE(SUM(runtime_ticks), 0) / 36000000000.0 AS hours,
-               COALESCE(AVG(bitrate), 0)      AS avg_bitrate,
                SUM(CASE WHEN {RESOLUTION_CASE} = '4K' THEN 1 ELSE 0 END) AS uhd_count,
                SUM(CASE WHEN {RANGE_CASE} IN ('HDR', 'DOVI') THEN 1 ELSE 0 END) AS hdr_count,
                SUM(CASE WHEN tech_source IS NULL THEN 1 ELSE 0 END) AS without_tech
@@ -414,35 +442,10 @@ def library_activity(library_id: str, days: Any, with_viewers: bool = True) -> d
     )
     for row in recent:
         row["recount"] = transcode_description(row)
-    totals = db.query_one(
-        f"""
-        SELECT COUNT(*) AS plays,
-               COALESCE(SUM(watched_seconds), 0) / 3600.0 AS hours,
-               COUNT(DISTINCT user_id) AS users,
-               COUNT(DISTINCT item_id) AS item_count
-        FROM playback
-        WHERE library_id = ? AND started_at >= ? AND started_at < ?
-          AND watched_seconds > 0
-          {watching_only()}
-        """,
-        (library_id, *_bounds(days)),
-    ) or {}
-    totals["item_count"] = (totals.get("item_count") or 0) - extra_copies(_bounds(days), "p.watched_seconds > 0 AND p.library_id = ?", (library_id,))
+    inside = (" AND p.library_id = ?", (library_id,))
     return {
-        "totals": totals,
-        "top_items": db.query_all(
-            f"""
-            SELECT MAX(COALESCE(series_name, item_name)) AS label, {TITLE_KEY} AS title_key,
-                   SUM(watched_seconds) / 3600.0 AS hours,
-                   COUNT(*) AS plays
-            FROM playback
-            WHERE library_id = ? AND started_at >= ? AND started_at < ?
-              AND watched_seconds > 0
-              {watching_only()}
-            GROUP BY title_key ORDER BY hours DESC LIMIT 10
-            """,
-            (library_id, *_bounds(days)),
-        ),
+        "totals": watched_totals(days, *inside),
+        "top_items": titles_watched(days, where=inside[0], params=inside[1]),
         # With user_id: by it the anonymising knows the label is a viewer's name (without it the chart would show the
         # real names even with hidden ones). One column per viewer - see VIEWER_NAME.
         "top_users": [] if not with_viewers else db.query_all(

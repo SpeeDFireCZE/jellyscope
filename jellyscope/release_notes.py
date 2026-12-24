@@ -16,6 +16,7 @@ No library on purpose (requirements.txt: as few as possible) - this is the whole
 """
 from __future__ import annotations
 
+import functools
 import html
 import re
 
@@ -225,6 +226,9 @@ def _render_escaped(lines: list[str], repository: str, depth: int = 0) -> str:
     return "".join(writer.out)
 
 
+# While a new version waits, its window is a part of every page and of every card refreshed: twenty releases' notes took
+# ten times as long as the rest of what the pages share. The same text gives the same HTML.
+@functools.lru_cache(maxsize=64)
 def to_html(text: str, repository: str = "SpeeDFireCZE/jellyscope") -> str:
     """The release notes (markdown) as HTML for the update window. Escaped first - see the module."""
     if not text:

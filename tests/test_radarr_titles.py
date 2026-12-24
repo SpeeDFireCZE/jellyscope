@@ -49,7 +49,7 @@ from _apps import (  # noqa: E402
 )
 from _package import substitute  # noqa: E402
 from jellyscope import db, stats  # noqa: E402
-from jellyscope.arr import radarr  # noqa: E402
+from jellyscope.arr import history_sync, radarr  # noqa: E402
 
 failures = 0
 db.init_db()
@@ -216,7 +216,7 @@ check(after_first == before + 1 and requests.count("movie") == after_first and t
 
 print()
 print("--- D) stats.radarr_detail_links: where a link leads ---")
-check(stats.radarr_detail_links() == {} and stats.radarr_library() == {}, "an empty library: no movie has a link")
+check(stats.radarr_detail_links(range(1000)) == {} and stats.radarr_library(range(1000)) == {}, "an empty library: no movie has a link")
 now = db.utcnow()
 with db.connect() as conn:
     # The movie Sintel (TMDB 45745) is in the library under a Czech name; Big Buck Bunny (10378) twice,
@@ -230,8 +230,8 @@ with db.connect() as conn:
     conn.execute("INSERT INTO items (id, name, type, tmdb_id, series_id, is_missing, synced_at) VALUES"
                  " ('d-sintel', 'Pilot', 'Episode', '45745', 'serial-x', 0, ?)", (now,))
     conn.commit()
-check(stats.radarr_detail_links() == {2: "/item/f-sintel", 1: "/item/f-bbb"},
-      f"a movie: by its TMDB id, with another name too; an item that disappeared from Jellyfin is not taken ({stats.radarr_detail_links()})")
+check(stats.radarr_detail_links(range(1000)) == {2: "/item/f-sintel", 1: "/item/f-bbb"},
+      f"a movie: by its TMDB id, with another name too; an item that disappeared from Jellyfin is not taken ({stats.radarr_detail_links(range(1000))})")
 check(stats.radarr_library([2])[2]["poster_id"] == "f-sintel", "the poster is the movie's poster")
 # The card asks only for the movies it draws - not for Radarr's whole library (thousands of movies would
 # mean thousands of ids in a query on every page load).
@@ -266,7 +266,7 @@ check(state["queue"]["with_error"][0]["title_id"] == 4 and {k["title_id"] for k 
 
 print()
 print("--- E) deleting the downloaded data ---")
-check(len(titles()) == len(MOVIES) and radarr.delete_data() > 0 and titles() == {}
+check(len(titles()) == len(MOVIES) and asyncio.run(radarr.delete_downloaded_data()) > 0 and titles() == {}
       and (db.forget_settings() or True) and db.get_setting("arr_radarr_titles", "") == "" and db.get_setting("arr_radarr_titles_version", "") == "",
       "deleting Radarr's data deletes its movies and the mark of the list's fetch")
 
@@ -281,7 +281,7 @@ except ValueError as error:
 check(isinstance(odd_id, list) and [r["tmdb_id"] for r in odd_id] == ["", "603"],
       f"an id from digits outside ASCII is stored empty and the list of movies does not fail ({odd_id})")
 try:
-    source: object = radarr.sync._source("²")
+    source: object = history_sync.source("²")
 except ValueError as error:
     source = f"exception {error}"
 check(source == "²", f"an event's source from a digit outside ASCII stays text and the history conversion does not fail ({source})")

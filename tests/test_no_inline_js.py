@@ -240,7 +240,7 @@ for address, k in (("/", admin), ("/login", guest)):
 
 print()
 print("--- (h) pages Python puts together ---")
-# The waiting page after an update (web.settings._update_page) is put together
+# The waiting page after an update (web.settings._waiting_page) is put together
 # without a template and cannot avoid an inline script: the old version renders it
 # over the new files, so it must not touch anything that changes with the version - not
 # even static/js. Its script therefore carries a one-time nonce from the header.

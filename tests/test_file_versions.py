@@ -163,23 +163,19 @@ check("?version=" not in alone, "with a single version the switch is not drawn")
 
 print()
 print("--- the tasks do not wipe out the versions ---")
-# Merging, cleaning up and straightening the data touch the items. The versions point
-# at them by a foreign key, so they must be dealt with together - otherwise
-# the foreign key falls over on PostgreSQL and on SQLite they stay hanging on an id that
-# no longer exists.
-source = "".join(p.read_text(encoding="utf-8")
-                 for p in sorted((PROJECT / "jellyscope" / "scanner").glob("*.py")))
-for name, section in (
-        ("merging by tmdb", "_merge_by_tmdb"),
-        ("moving the history", "move_history"),
-        ("merging the archive", "merge_archive_into_live"),
-        ("cleaning up foreign types", "clean_up_phantoms")):
-    start = source.index(f"def {section}")
-    # The body up to the next function - some are over a hundred lines long and a fixed
-    # piece of characters would measure only its start.
-    following = source.find(chr(10) + "def ", start + 1)
-    body = source[start:following if following > 0 else len(source)]
-    check("item_versions" in body, f"{name} thinks of the versions too")
+# Merging, cleaning up and straightening the data delete items. Their versions and streams go with them by the
+# foreign key (ON DELETE CASCADE) - and those of the items that stay do not.
+with db.connect() as conn:
+    for item_id, kind, gone in (("gone-old", "Movie", 1), ("gone-new", "Movie", 0), ("phantom", "BoxSet", 0)):
+        conn.execute("INSERT INTO items (id, name, type, library_id, tmdb_id, is_missing, synced_at) VALUES (?, 'Gone', ?, 'lib', '4242', ?, ?)",
+                     (item_id, kind, gone, db.utcnow()))
+        conn.execute("INSERT INTO item_streams (item_id, stream_index, type) VALUES (?, 0, 'Video')", (item_id,))
+scanner.write_versions([(item_id, versions[:1]) for item_id in ("gone-old", "gone-new", "phantom")])
+scanner.merge_archive_into_live()
+scanner.clean_up_phantoms()
+left = {table: {r["item_id"] for r in db.query_all(f"SELECT DISTINCT item_id FROM {table} WHERE item_id IN ('gone-old', 'gone-new', 'phantom')")}
+        for table in ("item_versions", "item_streams")}
+check(left == {"item_versions": {"gone-new"}, "item_streams": {"gone-new"}}, f"merging the archive and cleaning up foreign types too ({left})")
 
 # And above all: an empty answer must not delete the versions. Exactly that would happen
 # if some query did not ask for `MediaSources`.

@@ -10,19 +10,17 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import Depends
-
-from . import accounts, api_query, stats
+from . import accounts, api, api_query, stats
 
 KINDS = ("books", "authors")
 _T, _N, _TM = api_query.TEXT, api_query.NUMBER, api_query.TIME
 
-PARAMS: dict[str, set[str]] = {
+api.KNOWN_PARAMS |= {
     "/api/v1/books/summary": {"days"},
     "/api/v1/books/top": {"days", "limit", "kind"},
     "/api/v1/books/history": {"days", "limit", "user"},
 }
-LISTS: dict[str, dict[str, dict[str, str]]] = {
+api.LISTS |= {
     "/api/v1/books/top": {"items": {"id": _T, "name": _T, "author": _T, "kind": _T, "seconds": _N,
                                     "readers": _N, "works": _N}},
     "/api/v1/books/history": {"readings": {"started_at": _TM, "user": _T, "user_id": _T, "title": _T, "author": _T,
@@ -31,7 +29,8 @@ LISTS: dict[str, dict[str, dict[str, str]]] = {
 }
 
 
-def summary(api, query: api_query.Query) -> dict[str, Any]:
+@api.router.get("/books/summary", name="books_summary")
+def summary(query: api.Question) -> dict[str, Any]:
     days = api._query_days(query)
     analysis = stats.books_analysis(days)
     numbers = stats.books_numbers(analysis)
@@ -49,7 +48,8 @@ def _top_row(kind: str, row: dict[str, Any]) -> dict[str, Any]:
             "readers": int(row.get("reader_count") or 0), "works": int(row.get("work_count") or 0)}
 
 
-def top(api, query: api_query.Query) -> dict[str, Any]:
+@api.router.get("/books/top", name="books_top")
+def top(query: api.Question) -> dict[str, Any]:
     days = api._query_days(query)
     limit = api._query_limit(query, 10, 200)
     kind = api_query.choice(query, "kind", "books", KINDS)
@@ -67,7 +67,8 @@ def _reading(row: dict[str, Any]) -> dict[str, Any]:
             "client": row.get("client"), "device": row.get("device_name"), "play_method": row.get("play_method")}
 
 
-def history(api, token: dict[str, Any], query: api_query.Query) -> dict[str, Any]:
+@api.router.get("/books/history", name="books_history")
+def history(token: api.Token, query: api.Question) -> dict[str, Any]:
     days = api._query_days(query)
     limit = api._query_limit(query, 50, 500)
     rows = list(stats.books_analysis(days)["rows"])
@@ -77,19 +78,3 @@ def history(api, token: dict[str, Any], query: api_query.Query) -> dict[str, Any
     rows.sort(key=lambda r: (r.get("started_at") or "", r.get("id") or 0), reverse=True)
     readings = api_query.apply([_reading(row) for row in api._for_owner(token, rows)], *query.for_list("readings"), limit)
     return {"days": days, "count": len(readings), "readings": readings}
-
-
-def install(api) -> None:
-    """Puts the routes straight on the API's router with its dependencies (see api_music.install)."""
-    @api.router.get("/books/summary", name="books_summary")
-    def _summary(query: api_query.Query = Depends(api.request_query)) -> dict[str, Any]:
-        return summary(api, query)
-
-    @api.router.get("/books/top", name="books_top")
-    def _top(query: api_query.Query = Depends(api.request_query)) -> dict[str, Any]:
-        return top(api, query)
-
-    @api.router.get("/books/history", name="books_history")
-    def _history(token: dict[str, Any] = Depends(api.may_open_path),
-                 query: api_query.Query = Depends(api.request_query)) -> dict[str, Any]:
-        return history(api, token, query)

@@ -3,15 +3,15 @@
 Part of the package importers (see jellyscope/importers/__init__.py)."""
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Any
 
-from .. import db, i18n
-from ..jellyfin import JellyfinClient, JellyfinError
-from .base import NOT_LISTENING_OR_READING, _normalize_id, split_episode_title
+from .. import db, i18n, scanner
+from ..jellyfin import JellyfinClient, JellyfinError, id_without_dashes
+from .base import NAMED_ORPHANS, split_episode_title
 from .creation import create_from_jellyfin
-from .duplicates import misplaced_episode_rows
-from .linking import _link_by_episode_number, _link_by_name
+from .linking import _link_by_episode_number, _link_by_name, _orphan_item_ids
 
 log = logging.getLogger("jellyscope.importers")
 
@@ -23,18 +23,7 @@ def orphan_playback_count() -> int:
     from it leads nowhere. The statistics then show the episode "Zvony" as a title of its own beside "Hry o
     truny", instead of merging under it.
     """
-    return db.query_value(
-        f"""
-        SELECT COUNT(*)
-          FROM playback p
-     LEFT JOIN items i ON i.id = p.item_id
-         WHERE p.item_id IS NOT NULL AND p.item_id != ''
-           AND i.id IS NULL
-           AND p.item_name IS NOT NULL AND p.item_name != ''
-           {NOT_LISTENING_OR_READING}
-        """,
-        default=0,
-    ) or 0
+    return db.query_value(f"SELECT COUNT(*) {NAMED_ORPHANS}")
 
 
 def stale_name_rows() -> int:
@@ -83,11 +72,13 @@ def unify_names() -> dict[str, Any]:
       GROUP BY p.item_id, i.name, i.series_name
         """
     )
-    if not candidates:
-        return {"items": 0, "rows": 0}
-
     rows = 0
     with db.connect() as conn:
+        # What has no series and carries its own name as one: a song, a home video, a channel. Every library sync up to
+        # 1.10.2 wrote it there (the audit of 22 Dec 2026).
+        rows += conn.execute(
+            "UPDATE playback SET series_name = NULL WHERE series_name = item_name AND item_type IS NOT NULL"
+            " AND item_type NOT IN ('', 'Movie', 'Episode', 'Series', 'Season')").rowcount or 0
         for row in candidates:
             cursor = conn.execute(
                 "UPDATE playback SET item_name = ?, series_name = ?"
@@ -96,8 +87,9 @@ def unify_names() -> dict[str, Any]:
             )
             rows += cursor.rowcount or 0
 
-    log.info("aligned names in history: %s items, %s rows",
-             len(candidates), rows)
+    if rows:
+        log.info("aligned names in history: %s items, %s rows",
+                 len(candidates), rows)
     return {"items": len(candidates), "rows": rows}
 
 
@@ -107,20 +99,7 @@ def orphan_items_count() -> int:
     The rows tend to be several times more (one plays one episode ten times), so the number of rows alone
     looks worse than the reality is.
     """
-    return int(db.query_value(
-        f"""
-        SELECT COUNT(*) FROM (
-            SELECT p.item_id
-              FROM playback p
-         LEFT JOIN items i ON i.id = p.item_id
-             WHERE p.item_id IS NOT NULL AND p.item_id != '' AND i.id IS NULL
-               AND p.item_name IS NOT NULL AND p.item_name != ''
-               {NOT_LISTENING_OR_READING}
-          GROUP BY p.item_id
-        ) AS t
-        """,
-        default=0,
-    ) or 0)
+    return db.query_value(f"SELECT COUNT(DISTINCT p.item_id) {NAMED_ORPHANS}")
 
 
 # How many orphan ids Jellyfin is asked about at once. There are rarely more than a thousand titles of orphan
@@ -148,30 +127,20 @@ async def look_up_orphans_in_jellyfin() -> dict[str, Any]:
     Jellyfin is only read. When the title is no longer there, the record stays as it was - it is valid
     history, only nothing leads to it.
     """
-    candidates = db.query_all(
-        f"""
-        SELECT p.item_id, MAX(p.item_name) AS item_name
-          FROM playback p
-     LEFT JOIN items i ON i.id = p.item_id
-         WHERE p.item_id IS NOT NULL AND p.item_id != '' AND i.id IS NULL
-           {NOT_LISTENING_OR_READING}
-      GROUP BY p.item_id
-         LIMIT ?
-        """,
-        (LOOKUP_LIMIT,),
-    )
-    if not candidates:
+    # The database in threads: every title Jellyfin knows is a few queries and a write (audit 22 Dec 2026).
+    ids = await asyncio.to_thread(_orphan_item_ids, LOOKUP_LIMIT)
+    if not ids:
         return {"status": "ok", "queried": 0, "found": 0,
                 "linked": 0, "created_count": 0, "filled": 0, "row_count": 0}
 
-    ids = [str(k["item_id"]) for k in candidates]
     try:
         async with JellyfinClient(*db.jellyfin_connection()) as client:
             found = await client.items_by_ids(ids)
+            await scanner.fill_from_series(client, found, {})
     except JellyfinError as exc:
         return {"status": "error", "message": i18n.error_text(exc)}
 
-    result = create_from_jellyfin(found)
+    result = await asyncio.to_thread(create_from_jellyfin, found)
     log.info("looked up in Jellyfin: %s of %s asked, linked %s, "
              "created %s, series filled in for %s",
              len(found), len(ids), result["linked"],
@@ -263,11 +232,7 @@ def analyse_orphans(limit: int = ANALYSIS_LIMIT) -> list[dict[str, Any]]:
                COUNT(*)           AS row_count,
                MIN(p.started_at)  AS since,
                MAX(p.started_at)  AS until
-          FROM playback p
-     LEFT JOIN items i ON i.id = p.item_id
-         WHERE p.item_id IS NOT NULL AND p.item_id != '' AND i.id IS NULL
-           AND p.item_name IS NOT NULL AND p.item_name != ''
-           {NOT_LISTENING_OR_READING}
+          {NAMED_ORPHANS}
       GROUP BY p.item_id
       ORDER BY COUNT(*) DESC
          LIMIT ?
@@ -285,7 +250,7 @@ def analyse_orphans(limit: int = ANALYSIS_LIMIT) -> list[dict[str, Any]]:
     for item in db.query_all(
             "SELECT id, name, series_name FROM items WHERE name IS NOT NULL"):
         by_name.setdefault(str(item["name"]).strip().lower(), []).append(item)
-        by_id.add(_normalize_id(item["id"]))
+        by_id.add(id_without_dashes(item["id"]))
         if item["series_name"]:
             series.add(str(item["series_name"]).strip().lower())
 
@@ -296,7 +261,7 @@ def analyse_orphans(limit: int = ANALYSIS_LIMIT) -> list[dict[str, Any]]:
         parsed = split_episode_title(name)
         series_from_record = str(row["series_name"] or "").strip()
 
-        if _normalize_id(row["item_id"]) in by_id:
+        if id_without_dashes(row["item_id"]) in by_id:
             reason = REASON_ID
         elif len(matches) == 1:
             reason = REASON_ONE_MATCH
@@ -321,7 +286,7 @@ def candidates_for_orphan(search: str, limit: int = 25) -> list[dict[str, Any]]:
     search = (search or "").strip()
     if len(search) < 2:
         return []
-    pattern = db.like_contains(search)
+    condition, values = db.contains(search, "i.name", "i.series_name")
     return db.query_all(
         f"""
         SELECT i.id, i.name, i.series_name, i.type, i.parent_index_number,
@@ -329,12 +294,12 @@ def candidates_for_orphan(search: str, limit: int = 25) -> list[dict[str, Any]]:
                l.name AS library_name
           FROM items i
      LEFT JOIN libraries l ON l.id = i.library_id
-         WHERE i.name LIKE ? {db.LIKE_ESCAPE} OR i.series_name LIKE ? {db.LIKE_ESCAPE}
+         WHERE {condition}
       ORDER BY i.is_missing, i.series_name, i.parent_index_number,
                i.index_number, i.name
          LIMIT ?
         """,
-        (pattern, pattern, limit),
+        (*values, limit),
     )
 
 
@@ -358,6 +323,7 @@ def assign_manually(old_id: str, target_id: str) -> dict[str, Any]:
     rows = cursor.rowcount or 0
     if not rows:
         return {"status": "error", "message": "Those records are no longer anywhere."}
+    db.note_plays_rewritten()
 
     log.info("manually assigned: %s -> %s (%s rows)", old_id, target["id"], rows)
     return {"status": "ok", "rows": rows, "name": target["name"]}
@@ -381,18 +347,3 @@ def relink_orphans() -> dict[str, Any]:
     if items:
         log.info("linked %d history items (%d rows)", items, rows)
     return {"status": "ok", "items": items, "rows": rows}
-
-
-def repair_episode_links() -> dict[str, Any]:
-    """Return merged episode history back to the episodes it belongs to."""
-    repairs = misplaced_episode_rows()
-    if not repairs:
-        return {"status": "ok", "moved": 0}
-
-    with db.connect() as conn:
-        for repair in repairs:
-            conn.execute("UPDATE playback SET item_id = ? WHERE id = ?",
-                         (repair["right_episode"], repair["id"]))
-
-    log.info("moved %d records back to the right episodes", len(repairs))
-    return {"status": "ok", "moved": len(repairs)}

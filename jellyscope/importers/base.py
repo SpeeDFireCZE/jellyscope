@@ -4,6 +4,7 @@ Part of the package importers (see jellyscope/importers/__init__.py)."""
 from __future__ import annotations
 
 import functools
+import logging
 import math
 import re
 import threading
@@ -11,20 +12,24 @@ from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from .. import db, languages
+from .. import db, i18n, languages
 from ..i18n import TranslatableError
-from ..jellyfin import id_without_dashes
-from ..stats.kinds import watching_only
 
-# Listening to music and books (audiobooks, reading) are no orphan records (a piece of SQL for queries over
-# `playback p`). Neither a track nor a book is in `items` - only movies and episodes are there. Without this
-# condition the tidy relinked such a row by name to a movie of the same name ("Interstellar") and looking it up in
-# Jellyfin spent requests on it. `watching_only` leaves out the kinds Audio, Book and AudioBook. The NOT EXISTS
-# clauses concern rows whose kind is missing or wrong: one whose item is a known track in `music_track` is paired
-# by the music sync, one whose item is a known book in `book` by the books sync.
-NOT_LISTENING_OR_READING = (watching_only("p.")
-                            + " AND NOT EXISTS (SELECT 1 FROM music_track hs WHERE hs.id = p.item_id)"
-                            + " AND NOT EXISTS (SELECT 1 FROM book bk WHERE bk.id = p.item_id)")
+log = logging.getLogger("jellyscope.importers")
+
+# The records nothing in the library belongs to, though they can be a film or an episode - those whose kind says so, and
+# those of an import that does not know it (the FROM and WHERE of a query over `playback p`). The library (`items`) has no
+# songs, books, home videos, channels nor trailers, so such a play is no orphan: looked for by its name it became a play
+# of a film ("Interstellar" the song, "Nova" the channel), and looked up in Jellyfin it got its own name for a series
+# after every library sync (the audit of 22 Dec 2026). The NOT EXISTS clauses concern rows whose kind is missing or wrong:
+# one whose item is a known track in `music_track` is paired by the music sync, a known book in `book` by the books sync.
+ORPHANS = ("FROM playback p LEFT JOIN items i ON i.id = p.item_id"
+           " WHERE p.item_id IS NOT NULL AND p.item_id != '' AND i.id IS NULL"
+           " AND (p.item_type IS NULL OR p.item_type IN ('', 'Movie', 'Episode', 'Series', 'Season'))"
+           " AND NOT EXISTS (SELECT 1 FROM music_track hs WHERE hs.id = p.item_id)"
+           " AND NOT EXISTS (SELECT 1 FROM book bk WHERE bk.id = p.item_id)")
+# Of them those with a name.
+NAMED_ORPHANS = f"{ORPHANS} AND p.item_name IS NOT NULL AND p.item_name != ''"
 
 
 class ImportError_(TranslatableError):
@@ -51,8 +56,13 @@ def duration_seconds(value: Any) -> int:
     return int(seconds)
 
 
+# A play before Jellyfin's forefathers or from tomorrow is a damaged record (.NET writes an empty date as the year 1),
+# and it must not end the import of the others: at the edges of the calendar the arithmetic raises.
+OLDEST_PLAY = datetime(1990, 1, 1, tzinfo=UTC)
+
+
 def _parse_time(raw: Any) -> str | None:
-    """Convert a time from a foreign format to our single shape.
+    """Convert a time from a foreign format to our single shape. None = it is none, or nobody could have played then.
 
     Every tool writes time a little differently. Converting to one shape right at the input is the same
     principle as with language codes - normalisation.
@@ -68,49 +78,29 @@ def _parse_time(raw: Any) -> str | None:
     # moved the play by its hours (audit 14 Dec 2026, A4-11). A time without one is UTC, as before. Fractions of a
     # second beyond six digits (Jellystat writes seven) are dropped first - fromisoformat takes at most six.
     iso = re.sub(r"(\.\d{1,6})\d*", r"\1", text.replace("Z", "+00:00"))
-    try:
-        parsed = datetime.fromisoformat(iso)
-    except ValueError:
-        parsed = None
-    if parsed is not None:
-        if parsed.tzinfo is not None:
-            parsed = parsed.astimezone(UTC)
-        return parsed.replace(tzinfo=UTC).strftime(db.TIME_FORMAT)
-
-    candidate = text.replace("T", " ")
-    if "." in candidate:
-        candidate = candidate.split(".", 1)[0]
-
-    for pattern in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%d"):
+    candidate = text.replace("T", " ").split(".", 1)[0].strip()
+    parsed = None
+    for read in (lambda: datetime.fromisoformat(iso), *(lambda pattern=pattern: datetime.strptime(candidate, pattern)
+                                                        for pattern in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%d"))):
         try:
-            parsed = datetime.strptime(candidate.strip(), pattern)
+            parsed = read()
+            break
         except ValueError:
             continue
-        return parsed.replace(tzinfo=UTC).strftime(db.TIME_FORMAT)
-
-    return None
-
-
-def _existing_keys(prefix: str) -> set[str]:
-    """The keys we already have from this source - so that nothing doubles."""
-    rows = db.query_all(
-        "SELECT session_key FROM playback WHERE session_key LIKE ?", (f"{prefix}%",)
-    )
-    return {row["session_key"] for row in rows}
+    if parsed is None:
+        return None
+    try:
+        parsed = parsed.astimezone(UTC) if parsed.tzinfo is not None else parsed.replace(tzinfo=UTC)
+    except OverflowError:
+        return None
+    if not OLDEST_PLAY <= parsed <= datetime.now(UTC) + timedelta(days=1):
+        return None
+    return parsed.strftime(db.TIME_FORMAT)
 
 
-def _normalize_id(value: Any) -> str:
-    """Unify the shape of an identifier from Jellyfin.
-
-    The same user may be written as "a1b2c3d4e5f6..." or "a1b2c3d4-e5f6-...". It is one and the same
-    number, only written differently: Jellyfin sends it in its API without dashes, whereas the Playback
-    Reporting plugin and Jellystat often store it with dashes.
-
-    If we did not deal with it, `users.id = playback.user_id` would not match and question marks would
-    stay in the history for ever instead of names. The one function for the whole app is
-    `jellyfin.id_without_dashes`.
-    """
-    return id_without_dashes(value)
+def plain(value: Any) -> Any:
+    """A value of a foreign file as a column takes it: None for a list or an object where a text or a number belongs."""
+    return None if isinstance(value, (list, dict)) else value
 
 
 def _insert(rows: list[tuple[Any, ...]]) -> int:
@@ -303,3 +293,12 @@ def one_import_at_a_time(run: Callable[..., Awaitable[dict[str, Any]]]) -> Calla
         finally:
             _importing.release()
     return guarded
+
+
+def failed_import(scan_id: int, error: BaseException) -> dict[str, Any]:
+    """An error nobody expected: into the log, the task's record and the answer for the page."""
+    from .. import scanner      # here: the base of the package reaches no other part of the application
+
+    log.exception("the import failed")
+    scanner.finish_task_log(scan_id, "error", message=error)
+    return {"status": "error", "message": i18n.translate_with("Unexpected error: {error}", None, error=error)}

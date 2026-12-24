@@ -94,10 +94,13 @@ else:
 
 print()
 print("--- no test forgot the home ---")
+# Loading the application is enough: a chart asks the database for the language, and two tests of charts asked the one of
+# this checkout. These load it and open none (watched on 23 Dec 2026: nothing appears in data/).
+NO_DATABASE = {"test_api_query", "test_deploy", "test_english_code", "test_geometry", "test_readonly", "test_translations_dictionary"}
 missing = []
 for path in sorted((PROJECT / "tests").glob("test_*.py")):
     text = path.read_text(encoding="utf-8")
-    if 'os.environ["DATABASE_PATH"]' not in text:
+    if 'os.environ["DATABASE_PATH"]' not in text and (path.stem in NO_DATABASE or not re.search(r"^\s*(from|import) jellyscope", text, re.M)):
         continue          # the test needs no database
     if "JELLYSCOPE_HOME" not in text:
         missing.append(path.name)

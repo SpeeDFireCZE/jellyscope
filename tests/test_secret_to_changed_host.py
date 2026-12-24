@@ -89,21 +89,40 @@ base = {"smtp_enabled": "1", "smtp_host": "smtp.home", "smtp_port": "587", "smtp
         "smtp_password": "", "smtp_from": "a@example.test", "smtp_to": "b@example.test", "smtp_tls": "1",
         "smtp_verify": "1"}
 page = admin.post("/settings/notifications", data={**base, "smtp_host": "evil.example"}).text
-check(db.get_setting(key("smtp", "host")) == "smtp.home" and "Fill in the password again" in page,
-      "a new SMTP host with an empty password field is refused, nothing saved", f"({db.get_setting(key('smtp', 'host'))})")
+check(db.get_setting(key("smtp", "host")) == "smtp.home" and "fill in the password again" in page,
+      "a new SMTP host with an empty password field is refused", f"({db.get_setting(key('smtp', 'host'))})")
+db.set_setting(key("smtp", "verify"), "1")
+# The refusal threw away the whole form: a new Discord address, a Telegram token, the recipient (22. 12. 2026, A2-16).
+admin.post("/settings/notifications", data={**base, "smtp_host": "evil.example", "smtp_verify": "", "smtp_to": "new@example.test",
+                                            "discord_webhook": "https://discord.com/api/webhooks/1/new", "telegram_chat": "42"})
+check([db.get_setting(k) for k in (key("smtp", "host"), key("smtp", "verify"), key("smtp", "recipient"), key("discord", "webhook"), key("telegram", "chat"))]
+      == ["smtp.home", "1", "new@example.test", "https://discord.com/api/webhooks/1/new", "42"],
+      "only the mail server stays as it was, everything else typed is saved")
+# Its login too: the new provider's user name beside the old server, and no alarm got out any more.
+db.set_settings({key("smtp", "user"): "me@old.example", key("smtp", "sender"): "me@old.example"})
+admin.post("/settings/notifications", data={**base, "smtp_host": "smtp.new.example", "smtp_user": "me@new.example", "smtp_from": "me@new.example"})
+kept = [db.get_setting(key("smtp", field)) for field in ("host", "user", "sender")]
+check(kept == ["smtp.home", "me@old.example", "me@old.example"], "a refused server leaves the login that works", f"({kept})")
+db.set_settings({key("smtp", "user"): "me", key("smtp", "sender"): "a@example.test"})
+admin.post("/settings/notifications", data={**base, "smtp_host": "", "smtp_enabled": ""})
+check(db.get_setting(key("smtp", "host")) == "" and db.get_setting(key("smtp", "password")) == "smtp-secret-password",
+      "a cleared server passes: nothing is sent anywhere then")
+page = admin.post("/settings/notifications", data={**base, "smtp_host": "evil.example"}).text
+check(db.get_setting(key("smtp", "host")) == "" and "fill in the password again" in page, "and does not open the way to another one")
+db.set_settings({key("smtp", "host"): "smtp.home", key("smtp", "verify"): "1", key("smtp", "tls"): "1"})
 page = admin.post("/settings/notifications", data={**base, "smtp_tls": ""}).text
-check(db.get_setting(key("smtp", "tls")) == "1" and "Fill in the password again" in page,
+check(db.get_setting(key("smtp", "tls")) == "1" and "fill in the password again" in page,
       "switching encryption off with the saved password is refused too")
 # Spaces are no password: saving strips them and keeps the saved one - the guard took them for a typed password and
 # let the host change (the final review of 14 Dec 2026). And unticking "verify the certificate" hands the password to
 # any server that answers TLS, like switching encryption off.
 page = admin.post("/settings/notifications", data={**base, "smtp_host": "evil.example", "smtp_password": "   "}).text
-check(db.get_setting(key("smtp", "host")) == "smtp.home" and "Fill in the password again" in page,
+check(db.get_setting(key("smtp", "host")) == "smtp.home" and "fill in the password again" in page,
       "spaces in the password field are an empty field: a new host is refused", f"({db.get_setting(key('smtp', 'host'))})")
 db.set_setting(key("smtp", "host"), "smtp.home")      # on its own: the same host, only the check switched off
 db.set_setting(key("smtp", "verify"), "1")
 page = admin.post("/settings/notifications", data={**base, "smtp_verify": ""}).text
-check(db.get_setting(key("smtp", "verify")) == "1" and "Fill in the password again" in page,
+check(db.get_setting(key("smtp", "verify")) == "1" and "fill in the password again" in page,
       "switching the certificate check off with the saved password is refused")
 admin.post("/settings/notifications", data=base)
 check(db.get_setting(key("smtp", "password")) == "smtp-secret-password" and db.get_setting(key("smtp", "user")) == "me",
@@ -180,7 +199,7 @@ source = (PROJECT / "run.py").read_text(encoding="utf-8")
 check("{jellyfin_url}" not in source and "shown_address(jellyfin_url)" in source,
       "run.py prints the Jellyfin address only without its credentials (services.shown_address)")
 from jellyscope import services  # noqa: E402
-check(getattr(services, "shown_address", lambda u: u)("http://me:pass@jf.home:8096/x") == "http://jf.home:8096/x",
+check(services.shown_address("http://me:pass@jf.home:8096/x") == "http://jf.home:8096/x",
       "shown_address drops the name and the password")
 # A password with "@" in it: the address's own @ is the last one before the server, as urlsplit and httpx read it -
 # up to the first one only, "http://ssw0rd@jellyfin.lan" was printed (the final review of 14 Dec 2026).

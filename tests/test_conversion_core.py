@@ -198,7 +198,7 @@ from datetime import datetime, timedelta, timezone  # noqa: E402
 
 from jellyscope import formatting, scanner, stats  # noqa: E402
 
-TASK2 = ("library_snapshot", "library_disk_snapshot")
+TASK2 = ("library_snapshot",)          # the disks' snapshots came with 1.9.0, their names are the ones they have
 GB = 1024 ** 3
 TODAY = datetime.now(formatting.zone()).date()
 
@@ -224,16 +224,6 @@ def set_jellyfin(free_movies: int, used_movies: int) -> None:
     db.forget_settings()
 
 
-def physical(table: str, new_column: str) -> str | None:
-    """The column's name in the table now: the new one, or the old one the map names (None = neither)."""
-    present = columns(table)
-    if new_column in present:
-        return new_column
-    rename = next((t for t in schema_names.TABLES if t.new == table), None)
-    old = next((o for o, n in (rename.columns if rename else {}).items() if n == new_column), None)
-    return old if old in present else None
-
-
 def keyless(value: Any) -> Any:
     """The values without the names of the keys (the keys that mirror a column change their names)."""
     if isinstance(value, dict):
@@ -244,11 +234,7 @@ def keyless(value: Any) -> Any:
 
 
 def fingerprints(disk: str) -> list[str]:
-    day_column, fingerprint = physical("library_disk_snapshot", "day"), physical("library_disk_snapshot", "fingerprint")
-    if not (day_column and fingerprint):
-        return []
-    return [str(r["f"]) for r in db.query_all(f"SELECT {fingerprint} AS f FROM library_disk_snapshot WHERE disk = ?"
-                                              f" ORDER BY {day_column}", (disk,))]
+    return [str(r["fingerprint"]) for r in db.query_all("SELECT fingerprint FROM library_disk_snapshot WHERE disk = ? ORDER BY day", (disk,))]
 
 
 db.set_setting(scanner.CONVERTED_KEY, "1")
@@ -324,11 +310,10 @@ def sql(statement: str, params: tuple = ()) -> None:
 
 
 RECENT = (datetime.now(timezone.utc) - timedelta(days=2)).strftime("%Y-%m-%d %H:%M:%S")
-main_id = name_of("items", "main_id", "hlavni_id")
 sql("INSERT INTO libraries (id, name, collection_type) VALUES ('lib-c', 'Filmy', 'movies')")
 for item_id, name, main in (("m1", "Duna", None), ("m1b", "Duna", "m1"), ("m2", "Matrix", None)):
-    sql(f"INSERT INTO items (id, name, type, library_id, path, size_bytes, is_missing, date_created, synced_at, tmdb_id,"
-        f" tech_source, width, height, {main_id}) VALUES (?, ?, 'Movie', 'lib-c', ?, ?, 0, ?, ?, '438631', 'jellyfin', 3840, 2160, ?)",
+    sql("INSERT INTO items (id, name, type, library_id, path, size_bytes, is_missing, date_created, synced_at, tmdb_id,"
+        " tech_source, width, height, main_id) VALUES (?, ?, 'Movie', 'lib-c', ?, ?, 0, ?, ?, '438631', 'jellyfin', 3840, 2160, ?)",
         (item_id, name, f"/media/c/{item_id}.mkv", 20 * GB, RECENT, db.utcnow(), main))
 position, version_name = name_of("item_versions", "position", "poradi"), name_of("item_versions", "name", "nazev")
 for number, (source, label) in enumerate((("s-4k", "4K HDR"), ("s-hd", "1080p"))):
@@ -410,8 +395,7 @@ sql("CREATE TABLE zapomenuti (id INTEGER PRIMARY KEY, user_id TEXT NOT NULL, jme
     " zapomenuto_v TEXT NOT NULL, zaloha TEXT NOT NULL DEFAULT '', stav TEXT NOT NULL DEFAULT 'kos')")
 LEFTOVER_COLUMNS = (("dashboard_layout", "sirka", "TEXT"), ("accounts", "pristup", "TEXT"), ("accounts", "smi_klic", "TEXT"),
                     ("api_tokens", "prava", "TEXT"), ("api_tokens", "stav", "TEXT NOT NULL DEFAULT 'aktivni'"),
-                    ("items", "hlavni_id", "TEXT"), ("playback", "transcode_fps_soucet", "INTEGER NOT NULL DEFAULT 0"),
-                    ("library_disk_snapshot", "otisk", "TEXT NOT NULL DEFAULT ''"))
+                    ("playback", "transcode_fps_soucet", "INTEGER NOT NULL DEFAULT 0"))
 for table, column, kind in LEFTOVER_COLUMNS:
     sql(f"ALTER TABLE {table} ADD COLUMN {column} {kind}")
 try:

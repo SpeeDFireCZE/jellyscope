@@ -5,11 +5,12 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Callable
 from typing import Any
 
 from .. import db, scanner
-from ..jellyfin import JellyfinClient, JellyfinError, id_forms
-from .base import NOT_LISTENING_OR_READING, _normalize_id, split_episode_title
+from ..jellyfin import JellyfinClient, id_forms, id_without_dashes
+from .base import NAMED_ORPHANS, ORPHANS, split_episode_title
 from .creation import create_from_jellyfin
 
 log = logging.getLogger("jellyscope.importers")
@@ -54,7 +55,7 @@ def _unify_ids() -> dict[str, int]:
             correct: dict[str, str] = {}
             disputed: set[str] = set()
             for row in conn.execute(f"SELECT id FROM {table}").fetchall():
-                key = _normalize_id(row["id"])
+                key = id_without_dashes(row["id"])
                 if not key:
                     continue
                 if key in correct and correct[key] != str(row["id"]):
@@ -77,7 +78,7 @@ def _unify_ids() -> dict[str, int]:
 
             for row in unpaired:
                 old = str(row["value"])
-                key = _normalize_id(old)
+                key = id_without_dashes(old)
                 new = correct.get(key)
                 if not new or new == old or key in disputed:
                     continue
@@ -101,7 +102,9 @@ def refresh_playback_metadata() -> dict[str, int]:
     to connect Jellyfin and the old data straighten out by themselves.
 
     We rewrite only what is missing (or is "?"). Values filled in already are not touched: the history is to
-    keep what was true at the moment of playing - say the name of a user who has renamed themselves since.
+    keep what was true at the moment of playing - say the name of a user who has renamed themselves since. But for
+    the library: a play belongs where its title is, as after merging an archive by hand. A library renamed in Jellyfin
+    comes under a new id, and its Activity tab started from nothing (the audit of 22 Dec 2026).
     """
     changes = {"user_names": 0, "item_types": 0, "libraries": 0, "series": 0}
 
@@ -140,10 +143,10 @@ def refresh_playback_metadata() -> dict[str, int]:
             """
             UPDATE playback
                SET library_id = (SELECT i.library_id FROM items i WHERE i.id = playback.item_id)
-             WHERE library_id IS NULL
-               AND item_id IS NOT NULL
+             WHERE item_id IS NOT NULL
                AND EXISTS (SELECT 1 FROM items i WHERE i.id = playback.item_id
-                             AND i.library_id IS NOT NULL)
+                             AND i.library_id IS NOT NULL
+                             AND (playback.library_id IS NULL OR playback.library_id <> i.library_id))
             """
         )
         changes["libraries"] = cursor.rowcount or 0
@@ -166,20 +169,9 @@ def refresh_playback_metadata() -> dict[str, int]:
 
 
 def _orphan_item_ids(limit: int = 2000) -> list[str]:
-    """ItemIds from the history that nothing in the library belongs to."""
-    rows = db.query_all(
-        """
-        SELECT DISTINCT p.item_id
-          FROM playback p
-     LEFT JOIN items i ON i.id = p.item_id
-         WHERE p.item_id IS NOT NULL
-           AND p.item_id != ''
-           AND i.id IS NULL
-         LIMIT ?
-        """,
-        (limit,),
-    )
-    return [str(row["item_id"]) for row in rows]
+    """ItemIds from the history that nothing in the library belongs to, though they could be a film or an episode -
+    not every song and home video ever played: Jellyfin is asked about them after every library sync."""
+    return [str(row["item_id"]) for row in db.query_all(f"SELECT DISTINCT p.item_id {ORPHANS} LIMIT ?", (limit,))]
 
 
 def _relink(old_id: str, new_id: str) -> int:
@@ -193,63 +185,37 @@ def _relink(old_id: str, new_id: str) -> int:
         return cursor.rowcount or 0
 
 
-def _link_by_tmdb(client_items: list[dict[str, Any]]) -> tuple[int, int]:
-    """Pair by the item's identity. Returns (how many items, how many history rows).
-
-    The key is `scanner.item_identity()`, not the bare tmdb_id. For an episode the tmdb_id is shared by
-    the whole series - only one of twenty episodes would fit into the dict and the history of all the others
-    would be rewritten to it. The same trap as with `scanner._merge_by_tmdb()`.
-    """
-    items = rows = 0
-
-    with db.connect() as conn:
-        by_identity = {
-            (str(row["tmdb_id"]),
-             int(row["parent_index_number"]) if row["parent_index_number"] is not None else -1,
-             int(row["index_number"]) if row["index_number"] is not None else -1): str(row["id"])
-            for row in conn.execute(
-                "SELECT id, tmdb_id, parent_index_number, index_number"
-                "  FROM items WHERE tmdb_id IS NOT NULL"
-            ).fetchall()
-        }
-
-    for item in client_items:
-        old_id = str(item.get("Id") or "")
-        identity = scanner.item_identity(item)
-        if not old_id or not identity:
-            continue
-
-        new_id = by_identity.get(identity)
-        if not new_id or new_id == old_id:
-            continue
-
-        rows += _relink(old_id, new_id)
-        items += 1
-        log.info("import: %s -> %s (by identity %s)", old_id, new_id, identity)
-
-    return items, rows
-
-
 def _orphan_records() -> list[dict[str, Any]]:
     """History nothing in the library leads to - one row per title.
 
     The starting point of both fallback ways of linking (by name and by episode number). We take the name
     through MAX(): there are several records and the name may differ among them (the title was renamed over
-    time), but one is enough to look for a match.
+    time), but one is enough to look for a match. `kind` is what the source said it is, NULL when it did not - and
+    when it was Jellystat, whose backup has no kinds: the import takes for a film what names no series.
     """
     return db.query_all(
         f"""
         SELECT p.item_id,
                MAX(p.item_name)   AS item_name,
-               MAX(p.series_name) AS series_name
-          FROM playback p
-     LEFT JOIN items i ON i.id = p.item_id
-         WHERE p.item_id IS NOT NULL AND p.item_id != '' AND i.id IS NULL
-           AND p.item_name IS NOT NULL AND p.item_name != ''
-           {NOT_LISTENING_OR_READING}
+               MAX(p.series_name) AS series_name,
+               MAX(CASE WHEN p.session_key LIKE 'import:jst:%' THEN NULL ELSE p.item_type END) AS kind
+          {NAMED_ORPHANS}
       GROUP BY p.item_id
         """
     )
+
+
+def _only_one(titles: list[dict[str, Any]], mark: Callable[[dict[str, Any]], Any]) -> dict[Any, str | None]:
+    """{mark: the id of the title that has it}; None for a mark several have - then nobody knows which it is.
+
+    The library is read once for all the orphans. Asked about each of them apart, it was a walk through every title
+    (names have no index): with 3 000 old titles of an import a minute of the processor every night, twice.
+    """
+    found: dict[Any, str | None] = {}
+    for title in titles:
+        key = mark(title)
+        found[key] = None if key in found else str(title["id"])
+    return found
 
 
 def _link_by_name() -> tuple[int, int]:
@@ -259,32 +225,31 @@ def _link_by_name() -> tuple[int, int]:
     cut beside the theatrical version), we rather leave the record unpaired - wrongly assigned history is
     worse than none.
     """
-    candidates = _orphan_records()
+    orphans = _orphan_records()
+    if not orphans:
+        return 0, 0
+    titles = db.query_all("SELECT id, name, type, series_name FROM items")
+    in_series = _only_one(titles, lambda title: (title["name"], title["series_name"]))
+    of_kind = _only_one(titles, lambda title: (title["name"], title["type"]))
+    named = _only_one(titles, lambda title: title["name"])
 
     items = rows = 0
-    for row in candidates:
+    for row in orphans:
+        name = row["item_name"]
         if row["series_name"]:
-            matches = db.query_all(
-                "SELECT id FROM items WHERE name = ? AND series_name = ? LIMIT 2",
-                (row["item_name"], row["series_name"]),
-            )
+            new_id = in_series.get((name, row["series_name"]))
+        elif row["kind"] in scanner.MANAGED_TYPES:
+            # A film is looked for among films, an episode among episodes: every other series has a "Pilot" and a
+            # "Gravity" (the audit of 22 Dec 2026).
+            new_id = of_kind.get((name, row["kind"]))
         else:
-            # Without a known series we search by name, whether the item belongs to some series or not.
-            #
-            # `AND series_name IS NULL` used to stand here and so cut off exactly the group this fallback
-            # exists for: an orphan record of an EPISODE. It does not know the series (otherwise it would
-            # have paired earlier), but every episode in the library has a series - so a match was never
-            # found. The overview then kept the episode "Zvony" as a title of its own instead of filing it
-            # under "Hra o truny".
-            matches = db.query_all(
-                "SELECT id FROM items WHERE name = ? LIMIT 2",
-                (row["item_name"],),
-            )
-
-        if len(matches) != 1:
+            # Without a series and a kind by the name alone, whether the title belongs to some series or not: the
+            # record may well be an EPISODE whose source does not say so ("Zvony" of "Hra o truny").
+            new_id = named.get(name)
+        if new_id is None:
             continue  # nothing, or more than one option - we do not guess
 
-        rows += _relink(str(row["item_id"]), str(matches[0]["id"]))
+        rows += _relink(str(row["item_id"]), new_id)
         items += 1
 
     return items, rows
@@ -312,14 +277,14 @@ async def link_imported_history() -> dict[str, Any]:
     try:
         async with JellyfinClient(*db.jellyfin_connection()) as client:
             found = await client.items_by_ids(orphans)
-        tmdb_items, tmdb_rows = await asyncio.to_thread(_link_by_tmdb, found)
-        # What did not pair with an item stored already but Jellyfin knows, we create right away. Without that
-        # the history stayed orphaned, although we knew everything about the title - we only wrote it down
-        # nowhere.
+            await scanner.fill_from_series(client, found, {})
+        # What Jellyfin still knows by its old id is linked to the same title in the library, or created when there is
+        # none. Without that the history stayed orphaned, although we knew everything about the title - we only wrote it
+        # down nowhere.
         from_jellyfin = await asyncio.to_thread(create_from_jellyfin, found)
-        tmdb_items += from_jellyfin["linked"] + from_jellyfin["created_count"]
-        tmdb_rows += from_jellyfin["row_count"]
-    except (JellyfinError, Exception) as exc:  # noqa: BLE001
+        tmdb_items = from_jellyfin["linked"] + from_jellyfin["created_count"]
+        tmdb_rows = from_jellyfin["row_count"]
+    except Exception as exc:  # noqa: BLE001
         # The import has run and the data are stored. When the look-up fails, it is a pity, not a reason to
         # report an error - it is tried again at the next import.
         log.warning("lookup by tmdb failed: %s", exc)
@@ -360,41 +325,27 @@ def _link_by_episode_number() -> tuple[int, int]:
     When more such episodes come out (two copies of the same), rather do not touch - wrongly assigned
     history is worse than history we know is aside.
     """
-    candidates = _orphan_records()
+    orphans = [(record, parts) for record in _orphan_records() if (parts := split_episode_title(record["item_name"]))]
+    if not orphans:
+        return 0, 0
+    episodes = db.query_all("SELECT id, name, series_name, parent_index_number, index_number FROM items"
+                            " WHERE series_name IS NOT NULL")
+    by_number = _only_one(episodes, lambda e: (e["series_name"].lower(), e["parent_index_number"], e["index_number"]))
+    by_name = _only_one(episodes, lambda e: (e["series_name"].lower(), str(e["name"]).lower()))
 
     items = rows = 0
-    for candidate in candidates:
-        parsed = split_episode_title(candidate["item_name"])
-        if not parsed:
-            continue
-
-        matches = db.query_all(
-            """
-            SELECT id FROM items
-             WHERE LOWER(series_name) = LOWER(?)
-               AND parent_index_number = ?
-               AND index_number = ?
-             LIMIT 2
-            """,
-            (parsed["series"], parsed["season"], parsed["episode"]),
-        )
-
+    for record, parts in orphans:
+        series = parts["series"].lower()
         # When the episode's number does not fit, we also try the episode's name within the same series -
         # sometimes the numbering differs between sources.
-        if len(matches) != 1 and parsed["name"]:
-            matches = db.query_all(
-                "SELECT id FROM items WHERE LOWER(series_name) = LOWER(?)"
-                "   AND LOWER(name) = LOWER(?) LIMIT 2",
-                (parsed["series"], parsed["name"]),
-            )
-
-        if len(matches) != 1:
+        new_id = by_number.get((series, parts["season"], parts["episode"])) or (
+            by_name.get((series, parts["name"].lower())) if parts["name"] else None)
+        if new_id is None:
             continue
 
-        rows += _relink(str(candidate["item_id"]), str(matches[0]["id"]))
+        rows += _relink(str(record["item_id"]), new_id)
         items += 1
         log.info("history: %s -> %s (by %s S%02dE%02d)",
-                 candidate["item_id"], matches[0]["id"], parsed["series"],
-                 parsed["season"], parsed["episode"])
+                 record["item_id"], new_id, parts["series"], parts["season"], parts["episode"])
 
     return items, rows

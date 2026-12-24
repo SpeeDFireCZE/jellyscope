@@ -1,10 +1,9 @@
 """The apps of the *Arr page in one place.
 
 The *Arr page has a tab for every connected app, Settings → *Arr a card for every app, and the task
-"Synchronizace *Arr" syncs them all. The web and the task used to have Sonarr and Radarr written in;
-now they ask this registry. Another app is only added here (Bazarr is the third, Prowlarr the fourth)
-- with functions that do the same for it: save the settings, test the connection, sync, tell the
-state, delete the downloaded data, give the cards.
+"*Arr sync" syncs them all. The web and the task name none of them, they ask this registry. Another app
+is only added here - with functions that do the same for it: save the settings, test the connection,
+sync, tell the state, delete the downloaded data, give the cards.
 
 Every app is an `App`: a few facts and functions without the app argument (it is filled in already).
 The order in the dict `APPS` is the order of the tabs and of the cards in Settings.
@@ -30,13 +29,15 @@ import httpx
 
 from .. import cards_bazarr, cards_lidarr, cards_prowlarr, cards_radarr, cards_readarr, cards_sonarr
 from ..cards_base import Card
-from ..services import SYNC_ALREADY_RUNNING, ServiceError, is_connected
+from ..services import SYNC_ALREADY_RUNNING as ALREADY_RUNNING
+from ..services import ServiceError, is_connected
 from . import bazarr, lidarr, prowlarr, radarr, readarr, sonarr
 
 log = logging.getLogger("jellyscope.arr")
 
-# The error "the sync is already running" (shared by every app, services.py) - the task does not take it as an error.
-ALREADY_RUNNING = SYNC_ALREADY_RUNNING
+# What the deletion dialog says of Sonarr, Radarr, Lidarr and Readarr (App.delete_note, a translation key).
+HISTORY_GOES_WITH_TITLES = ("An app deletes the history of a title together with the title. Records of titles it no longer has, "
+                            "or from before it was installed anew, will not come back after deleting.")
 
 
 @dataclass(frozen=True)
@@ -60,19 +61,18 @@ class App:
     period: Callable[[Any], Any]                            # the cards' period ("the whole history" of the app)
     sample_url: str                                         # the hint in the address field
     key_hint: str                                           # where to find the key in the app (a translation key)
-    already_running: str = ALREADY_RUNNING                  # the template of the error "the sync is already running"
     # What else to say in the dialog "Delete downloaded data" (delete downloaded data; a translation key); empty = nothing.
     delete_note: str = ""
     # Only apps that download (the card "Downloading"); the others do not have them and the web answers 404.
     # The provisional poster of a title being downloaded: (title id) -> (content, image type), or None.
     provisional_poster: Callable[[int], Awaitable[tuple[bytes, str] | None]] | None = None
-    # The data of the slice of the card "Downloading" for an admin (True) or the others (False), with `refresh`.
     # The live state (queue, calendar, health; 3 s, a minute's memory) - the API reads it (api_arr).
     live_state: Callable[[], Awaitable[dict[str, Any]]] | None = None
     # The API's statistics of the app (arr/<app>/api_data.py): (days, the live state) -> the answer of /stats;
     # Prowlarr also every indexer's availability (/indexers).
     api_stats: Callable[[int, dict[str, Any]], dict[str, Any]] | None = None
     api_indexers: Callable[[int, dict[str, Any]], dict[str, Any]] | None = None
+    # The data of the slice of the card "Downloading" for an admin (True) or the others (False), with `refresh`.
     downloading: Callable[[bool], Awaitable[dict[str, Any]]] | None = None
     downloading_template: str = ""                          # the template of that slice
     # The name of the app that really answers when it can differ from `name` (Readarr, Chaptarr or Bookshelf).
@@ -98,10 +98,10 @@ class App:
         return (self.detected_name() if self.detected_name else "") or self.name
 
 
-def _later(package: Any, name: str, *bound: Any) -> Callable[..., Any]:
-    """A package function looked up only when called, with the `bound` arguments filled in."""
+def _later(package: Any, name: str) -> Callable[..., Any]:
+    """A package function looked up only when called."""
     def call(*args: Any, **kwargs: Any) -> Any:
-        return getattr(package, name)(*bound, *args, **kwargs)
+        return getattr(package, name)(*args, **kwargs)
     return call
 
 
@@ -117,7 +117,7 @@ def _demo(package: Any) -> Callable[[], Callable[[httpx.Request], httpx.Response
 
 
 def _slice_data(package: Any, cards: Any) -> Callable[[bool], Awaitable[dict[str, Any]]]:
-    """The data of one app's slice of the card "Stahuje se": the queue's state (the package) and the template's data from it (the cards)."""
+    """The data of one app's slice of the card "Downloading": the queue's state (the package) and the template's data from it (the cards)."""
     async def data(admin: bool) -> dict[str, Any]:
         state = await package.download_state()
         # Looking up titles in the library is a database query - in a thread, so the web runs meanwhile.
@@ -125,195 +125,48 @@ def _slice_data(package: Any, cards: Any) -> Callable[[bool], Awaitable[dict[str
     return data
 
 
-def _sonarr_app() -> App:
-    """Sonarr: series. A package, tables and cards of its own."""
-    return App(
-        key="sonarr", name=sonarr.NAME,
-        stored_settings=_later(sonarr, "stored_settings"),
-        save_settings=_later(sonarr, "save_settings"),
-        check_connection=_later(sonarr, "check_connection"),
-        synchronize=_later(sonarr, "synchronize"),
-        refresh_counts=_later(sonarr, "refresh_counts"),
-        sync_running=_later(sonarr, "sync_running"),
-        sync_state=_later(sonarr, "sync_state"),
-        live_state=_later(sonarr, "live_state"),
-        api_stats=_later(sonarr, "api_stats"),
-        event_count=_later(sonarr, "event_count"),
-        delete_downloaded_data=_later(sonarr, "delete_downloaded_data"),
-        cards=lambda: cards_sonarr.CARDS,
-        card_key=cards_sonarr.card_key,
-        sections=cards_sonarr.SECTIONS,
-        template="arr_sonarr.html",
-        period=cards_sonarr.sonarr_period,
-        sample_url="http://localhost:8989",
+def _app(key: str, package: Any, cards: Any, **own: Any) -> App:
+    """An app from its package and its cards. What every app has goes under one name in all of them; `own` is what
+    this app has differently, or as the only one."""
+    in_package = ("stored_settings", "save_settings", "check_connection", "synchronize", "refresh_counts", "sync_running", "sync_state",
+                  "live_state", "api_stats", "event_count", "delete_downloaded_data")
+    shared = dict(
+        key=key, name=package.NAME, template=f"arr_{key}.html", demo=_demo(package),
+        cards=lambda: cards.CARDS, card_key=cards.card_key, sections=cards.SECTIONS,
         key_hint="In the app: Settings → General → Security → API Key.",
-        provisional_poster=_later(sonarr, "provisional_poster"),
-        downloading=_slice_data(sonarr, cards_sonarr),
-        downloading_template="_sonarr_downloading_body.html",
-        demo=_demo(sonarr),
-    )
+        **{name: _later(package, name) for name in in_package})
+    return App(**shared | own)
 
 
-def _radarr_app() -> App:
-    """Radarr: movies. A package, tables and cards of its own."""
-    return App(
-        key="radarr", name=radarr.NAME,
-        stored_settings=_later(radarr, "stored_settings"),
-        save_settings=_later(radarr, "save_settings"),
-        check_connection=_later(radarr, "check_connection"),
-        synchronize=_later(radarr, "synchronize"),
-        refresh_counts=_later(radarr, "refresh_counts"),
-        sync_running=_later(radarr, "sync_running"),
-        sync_state=_later(radarr, "sync_state"),
-        live_state=_later(radarr, "live_state"),
-        api_stats=_later(radarr, "api_stats"),
-        event_count=_later(radarr, "event_count"),
-        delete_downloaded_data=_later(radarr, "delete_downloaded_data"),
-        cards=lambda: cards_radarr.CARDS,
-        card_key=cards_radarr.card_key,
-        sections=cards_radarr.SECTIONS,
-        template="arr_radarr.html",
-        period=cards_radarr.radarr_period,
-        sample_url="http://localhost:7878",
-        key_hint="In the app: Settings → General → Security → API Key.",
-        provisional_poster=_later(radarr, "provisional_poster"),
-        downloading=_slice_data(radarr, cards_radarr),
-        downloading_template="_radarr_downloading_body.html",
-        demo=_demo(radarr),
-    )
+def _downloading_app(key: str, package: Any, cards: Any, **own: Any) -> App:
+    """An app that downloads: besides the rest it has the card "Downloading" and the provisional posters."""
+    return _app(key, package, cards, delete_note=HISTORY_GOES_WITH_TITLES,
+                provisional_poster=_later(package, "provisional_poster"), downloading=_slice_data(package, cards), **own)
 
 
-def _lidarr_app() -> App:
-    """Lidarr: music, the unit is the album. A package, tables and cards of its own."""
-    return App(
-        key="lidarr", name=lidarr.NAME,
-        stored_settings=_later(lidarr, "stored_settings"),
-        save_settings=_later(lidarr, "save_settings"),
-        check_connection=_later(lidarr, "check_connection"),
-        synchronize=_later(lidarr, "synchronize"),
-        refresh_counts=_later(lidarr, "refresh_counts"),
-        sync_running=_later(lidarr, "sync_running"),
-        sync_state=_later(lidarr, "sync_state"),
-        live_state=_later(lidarr, "live_state"),
-        api_stats=_later(lidarr, "api_stats"),
-        event_count=_later(lidarr, "event_count"),
-        delete_downloaded_data=_later(lidarr, "delete_downloaded_data"),
-        cards=lambda: cards_lidarr.CARDS,
-        card_key=cards_lidarr.card_key,
-        sections=cards_lidarr.SECTIONS,
-        template="arr_lidarr.html",
-        period=cards_lidarr.lidarr_period,
-        sample_url="http://localhost:8686",
-        key_hint="In the app: Settings → General → Security → API Key.",
-        provisional_poster=_later(lidarr, "provisional_poster"),
-        downloading=_slice_data(lidarr, cards_lidarr),
-        downloading_template="_lidarr_downloading_body.html",
-        demo=_demo(lidarr),
-    )
-
-
-def _readarr_app() -> App:
-    """Readarr: books, the unit is the book (and its forks Chaptarr and Bookshelf). A package, tables and cards of its own."""
-    return App(
-        key="readarr", name=readarr.NAME,
-        stored_settings=_later(readarr, "stored_settings"),
-        save_settings=_later(readarr, "save_settings"),
-        check_connection=_later(readarr, "check_connection"),
-        synchronize=_later(readarr, "synchronize"),
-        refresh_counts=_later(readarr, "refresh_counts"),
-        sync_running=_later(readarr, "sync_running"),
-        sync_state=_later(readarr, "sync_state"),
-        live_state=_later(readarr, "live_state"),
-        api_stats=_later(readarr, "api_stats"),
-        event_count=_later(readarr, "event_count"),
-        delete_downloaded_data=_later(readarr, "delete_downloaded_data"),
-        cards=lambda: cards_readarr.CARDS,
-        card_key=cards_readarr.card_key,
-        sections=cards_readarr.SECTIONS,
-        template="arr_readarr.html",
-        period=cards_readarr.readarr_period,
-        sample_url="http://localhost:8787",
-        key_hint="In the app: Settings → General → Security → API Key.",
-        provisional_poster=_later(readarr, "provisional_poster"),
-        downloading=_slice_data(readarr, cards_readarr),
-        downloading_template="_readarr_downloading_body.html",
-        detected_name=_later(readarr, "app_name"),
-        demo=_demo(readarr),
-    )
-
-
-def _bazarr_app() -> App:
-    """Bazarr: a package, a table and cards of its own - for the web and the task the same functions as Sonarr's."""
-    return App(
-        key="bazarr", name=bazarr.NAME,
-        stored_settings=_later(bazarr, "stored_settings"),
-        save_settings=_later(bazarr, "save_settings"),
-        check_connection=_later(bazarr, "check_connection"),
-        synchronize=_later(bazarr, "synchronize"),
-        refresh_counts=_later(bazarr, "refresh_counts"),
-        sync_running=_later(bazarr, "sync_running"),
-        sync_state=_later(bazarr, "sync_state"),
-        live_state=_later(bazarr, "live_state"),
-        api_stats=_later(bazarr, "api_stats"),
-        event_count=_later(bazarr, "event_count"),
-        delete_downloaded_data=_later(bazarr, "delete_downloaded_data"),
-        cards=lambda: cards_bazarr.CARDS,
-        card_key=cards_bazarr.card_key,
-        sections=cards_bazarr.SECTIONS,
-        template="arr_bazarr.html",
-        period=cards_bazarr.bazarr_period,
-        sample_url="http://localhost:6767",
-        key_hint="In Bazarr: Settings → General → Security → API Key.",
-        demo=_demo(bazarr),
-    )
-
-
-def _prowlarr_app() -> App:
-    """Prowlarr: a package, tables and cards of its own - for the web and the task the same functions as the others'.
-
-    Unlike them it keeps its history only for a limited time: after the downloaded data is deleted,
-    only what it still has comes back from it, and the samples of the indexers' availability
-    (stored by its package) not at all. The deletion dialog says so.
-    """
-    return App(
-        key="prowlarr", name=prowlarr.NAME,
-        stored_settings=_later(prowlarr, "stored_settings"),
-        save_settings=_later(prowlarr, "save_settings"),
-        check_connection=_later(prowlarr, "check_connection"),
-        synchronize=_later(prowlarr, "synchronize"),
-        refresh_counts=_later(prowlarr, "take_sample"),
-        sync_running=_later(prowlarr, "sync_running"),
-        sync_state=_later(prowlarr, "sync_state"),
-        live_state=_later(prowlarr, "live_state"),
-        api_stats=_later(prowlarr, "api_stats"),
-        api_indexers=_later(prowlarr, "api_indexers"),
-        event_count=_later(prowlarr, "event_count"),
-        delete_downloaded_data=_later(prowlarr, "delete_downloaded_data"),
-        cards=lambda: cards_prowlarr.CARDS,
-        card_key=cards_prowlarr.card_key,
-        sections=cards_prowlarr.SECTIONS,
-        template="arr_prowlarr.html",
-        period=cards_prowlarr.prowlarr_period,
-        sample_url="http://localhost:9696",
-        key_hint="In the app: Settings → General → Security → API Key.",
-        delete_note=("Prowlarr keeps its history only for a limited time (30 days by default). "
-                     "Anything older will not come back after deleting. "
-                     "The samples of the indexers' availability are deleted too and cannot be fetched again."),
-        watch_settings=_later(prowlarr, "watch_settings"),
-        save_watch_settings=_later(prowlarr, "save_watch_settings"),
-        marker=_later(prowlarr, "status_marker"),
-        demo=_demo(prowlarr),
-    )
-
-
-APPS: dict[str, App] = {
-    "sonarr": _sonarr_app(),
-    "radarr": _radarr_app(),
-    "lidarr": _lidarr_app(),
-    "readarr": _readarr_app(),
-    "bazarr": _bazarr_app(),
-    "prowlarr": _prowlarr_app(),
-}
+APPS: dict[str, App] = {app.key: app for app in (
+    _downloading_app("sonarr", sonarr, cards_sonarr, period=cards_sonarr.sonarr_period, sample_url="http://localhost:8989",
+                     downloading_template="_sonarr_downloading_body.html"),
+    _downloading_app("radarr", radarr, cards_radarr, period=cards_radarr.radarr_period, sample_url="http://localhost:7878",
+                     downloading_template="_radarr_downloading_body.html"),
+    # Music, the unit is the album.
+    _downloading_app("lidarr", lidarr, cards_lidarr, period=cards_lidarr.lidarr_period, sample_url="http://localhost:8686",
+                     downloading_template="_lidarr_downloading_body.html"),
+    # Books, the unit is the book; Readarr or one of its forks (Chaptarr, Bookshelf).
+    _downloading_app("readarr", readarr, cards_readarr, period=cards_readarr.readarr_period, sample_url="http://localhost:8787",
+                     downloading_template="_readarr_downloading_body.html", detected_name=_later(readarr, "app_name")),
+    _app("bazarr", bazarr, cards_bazarr, period=cards_bazarr.bazarr_period, sample_url="http://localhost:6767",
+         key_hint="In Bazarr: Settings → General → Security → API Key."),
+    # Unlike the others Prowlarr keeps its history only for a limited time: after the downloaded data is deleted, only
+    # what it still has comes back from it, and the samples of the indexers' availability (stored by its package) not at all.
+    _app("prowlarr", prowlarr, cards_prowlarr, period=cards_prowlarr.prowlarr_period, sample_url="http://localhost:9696",
+         delete_note=("Prowlarr keeps its history only for a limited time (30 days by default). "
+                      "Anything older will not come back after deleting. "
+                      "The samples of the indexers' availability are deleted too and cannot be fetched again."),
+         refresh_counts=_later(prowlarr, "take_sample"), api_indexers=_later(prowlarr, "api_indexers"),
+         watch_settings=_later(prowlarr, "watch_settings"), save_watch_settings=_later(prowlarr, "save_watch_settings"),
+         marker=_later(prowlarr, "status_marker")),
+)}
 
 
 def connected() -> list[str]:
@@ -335,7 +188,7 @@ async def synchronize_all() -> dict[str, dict[str, Any]]:
         try:
             results[key] = await app.synchronize()
         except ServiceError as error:
-            if error.template == app.already_running:
+            if error.template == ALREADY_RUNNING:      # no error: the button in Settings and the task met
                 results[key] = {"running": True}
                 continue
             log.warning("%s sync failed: %s", app.name, error)

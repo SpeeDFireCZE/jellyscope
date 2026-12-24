@@ -20,7 +20,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from .. import content_kinds, db
-from .free_space import CAPACITY_KEY, JF_TOTAL_KEY, SOURCE_KEY, _library_free_space
+from .free_space import CAPACITY_KEY, SOURCE_KEY, _library_free_space
 
 log = logging.getLogger("jellyscope.scanner")
 
@@ -49,15 +49,6 @@ MAX_AGE_DAYS = 3
 LOCK = threading.RLock()
 
 
-def _json(key: str, default: Any) -> Any:
-    """A setting stored as JSON. Broken or of another shape = the default value."""
-    try:
-        value = json.loads(db.get_setting(key, "") or "null")
-    except ValueError:
-        return default
-    return value if isinstance(value, type(default)) else default
-
-
 def _int(value: Any) -> int:
     try:
         return max(0, int(float(value)))
@@ -78,8 +69,8 @@ def _space(value: Any) -> int | None:
     return number if number >= 0 else None
 
 
-# The fingerprint of a disk's settings is computed from the words stored before 1.9.0 (Czech): the snapshots of
-# 1.8.x carry fingerprints of them, and other input would cut the forecast of space off at the conversion.
+# The fingerprint of a disk's settings is computed from the Czech words the code had when the snapshots came: every
+# stored snapshot carries one made of them, and other input would cut the forecast of space off.
 FINGERPRINT_WORDS = {"physical": "fyzicky", "virtual": "virtualni", "single": "jedno", "manual": "rucne"}
 
 
@@ -184,7 +175,7 @@ def _same_groups() -> dict[str, str]:
     Groups with a shared disk join: when the admin confirmed A = C and then C = E, it is one disk A, C, E.
     """
     groups: list[set[str]] = []
-    for group in _json(SAME_KEY, []):
+    for group in db.get_json(SAME_KEY, []):
         if not isinstance(group, list) or len(group) < 2:
             continue
         new = {str(device) for device in group}
@@ -203,7 +194,7 @@ def physical_disks() -> list[dict[str, Any]]:
     """Physical disks from the library folders: by DeviceId and the confirmed groups."""
     confirmed = _same_groups()
     disks: dict[str, dict[str, Any]] = {}
-    for folder in _json(FOLDERS_KEY, []):
+    for folder in db.get_json(FOLDERS_KEY, []):
         if not isinstance(folder, dict) or not folder.get("path"):
             continue
         device = str(folder.get("device") or folder["path"])
@@ -234,7 +225,7 @@ def suspicions(disks: list[dict[str, Any]]) -> list[tuple[str, str]]:
     pair they marked as different disks is not offered - even after a merge: when C ≠ D and B = C, then B ≠ D
     too.
     """
-    different = {frozenset(str(x) for x in pair) for pair in _json(DIFFERENT_KEY, [])
+    different = {frozenset(str(x) for x in pair) for pair in db.get_json(DIFFERENT_KEY, [])
                  if isinstance(pair, list) and len(pair) == 2}
     result: list[tuple[str, str]] = []
     measured = [disk for disk in disks if disk["free"] is not None]
@@ -274,7 +265,7 @@ def virtual_disks() -> list[dict[str, Any]]:
     nothing needs converting, it is written the new way at the next save.
     """
     result = []
-    for disk in _json(VIRTUAL_KEY, []):
+    for disk in db.get_json(VIRTUAL_KEY, []):
         if not isinstance(disk, dict):
             continue
         paths = disk_paths(disk["paths"] if "paths" in disk else disk.get("path"))
@@ -470,13 +461,9 @@ def _single_state() -> dict[str, Any]:
     free = _library_free_space()
     source = db.get_setting(SOURCE_KEY, "")
     manual = db.get_int_setting(CAPACITY_KEY, 0, 10 ** 18, 0)
-    total = manual or db.get_int_setting(JF_TOTAL_KEY, 0, 10 ** 18, 0) or None
-    outside = None
-    if source == "jellyfin" and total and free is not None:
-        outside = max(0, total - free - library)
     row = {"fingerprint": _fingerprint(_old("single"), _old(source), manual),
            "key": SINGLE_DISK, "name": "Library", "kind": "single", "type": "", "source": source,
-           "total": total, "free": free, "library": library, "outside": outside, "libraries": [],
+           "total": manual or None, "free": free, "library": library, "outside": None, "libraries": [],
            "paths": [], "device": [], "suspicions": [], "without_file": library == 0, "kinds": kinds}
     return {"mode": "single", "disks": [row], "suspicions": [], "outdated_list": ""}
 
@@ -494,14 +481,14 @@ def disk_state() -> dict[str, Any]:
     convert_old_capacity()
     virtual = virtual_disks()
     files = files_by_disk(disks, virtual)
-    capacities = _json(DISK_CAPACITY_KEY, {})
+    capacities = db.get_json(DISK_CAPACITY_KEY, {})
     suspected = suspicions(disks)
     stale = stale_since()
-    names = _json(DISK_NAMES_KEY, {})
+    names = db.get_json(DISK_NAMES_KEY, {})
     rows = [_physical_row(disk, files, capacities, suspected, virtual, bool(stale), names) for disk in disks]
     # The admin can take back the answer to "the same disk?" - the button only where there is some answer (a
     # merged disk, or "different disks").
-    answered = {str(x) for pair in _json(DIFFERENT_KEY, []) if isinstance(pair, list) for x in pair}
+    answered = {str(x) for pair in db.get_json(DIFFERENT_KEY, []) if isinstance(pair, list) for x in pair}
     for row in rows:
         row["answered"] = len(row["device"]) > 1 or bool(answered & set(row["device"]))
     for disk in virtual:
@@ -527,7 +514,7 @@ def _disk_for_old_capacity(disks: list[dict[str, Any]]) -> str:
     """
     row = db.query_one(
         "SELECT path FROM items WHERE is_missing = 0 AND path IS NOT NULL AND path != ''"
-        " ORDER BY COALESCE(size_bytes, 0) DESC")
+        " ORDER BY COALESCE(size_bytes, 0) DESC LIMIT 1")
     key = _assigner(disks, [])(str((row or {}).get("path") or ""))
     if key:
         return key
@@ -551,7 +538,7 @@ def convert_old_capacity() -> bool:
         return False
     with LOCK:
         capacity = db.get_int_setting(CAPACITY_KEY, 0, 10 ** 18, 0)
-        if capacity <= 0 or _json(DISK_CAPACITY_KEY, {}):
+        if capacity <= 0 or db.get_json(DISK_CAPACITY_KEY, {}):
             db.set_setting(CONVERTED_KEY, "1")
             return False
         key = _disk_for_old_capacity(disks)

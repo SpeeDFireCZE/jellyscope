@@ -1,0 +1,36 @@
+{# The window "Merge into another library" of a library's archive (library_detail.html) - expects `merge_targets`
+   (stats.merge_targets) and `library`. Every library that has some of the archived titles, with what would be merged; the
+   button merges all of it at once (web/library_archive.archive_merge), the rest is for assigning by hand. #}
+<dialog class="modal modal-layout" id="modal-merge" aria-labelledby="modal-merge-title">
+    <form method="dialog" class="modal-head">
+        <h2 id="modal-merge-title">{{ _("Merge into another library") }}</h2>
+        <button class="btn modal-close" type="submit" aria-label="{{ _("Close") }}">&times;</button>
+    </form>
+    <p class="card-note" style="margin:0 0 14px">
+        {{ _("The history and statistics of the archived titles move to the same titles in the other library, all at once, and the archived ones are deleted. A database backup is taken right before.") }}
+    </p>
+    <div class="modal-body" style="flex:1; min-height:0">
+        {% for target in merge_targets %}
+        <section class="merge-target">
+            <h3>{{ target.name }}</h3>
+            <p>{{ _("Moves there: {files}, {plays}.").format(files=_n("{n} files", target.files), plays=_n("{n} playbacks", target.plays)) }}
+                {% if target.left %}{{ _("Stays in the archive for assigning by hand: {files}.").format(files=_n("{n} files", target.left)) }}{% endif %}</p>
+            <form method="post" action="/library/{{ library.id }}/archive/merge"
+                  data-confirm="{{ _("Merge the archive into {library}? Only restoring the backup takes it back.").format(library=target.name) }}">
+                <input type="hidden" name="target" value="{{ target.id }}">
+                <button class="btn primary" type="submit">{{ _("Merge into {library}").format(library=target.name) }}</button>
+            </form>
+            <details class="fallback">
+                <summary>{{ _("What will be merged") }}</summary>
+                <ul class="merge-titles">
+                    {% for title in target.titles[:500] %}
+                    <li><strong>{{ title.name }}</strong>
+                        <small>{% if title.files > 1 %}{{ _n("{n} episodes", title.files) }} &middot; {% endif %}{{ _n("{n} playbacks", title.plays) }}</small></li>
+                    {% endfor %}
+                    {% if target.titles | length > 500 %}<li>{{ _("Showing the first 500 items with the most playbacks.") }}</li>{% endif %}
+                </ul>
+            </details>
+        </section>
+        {% endfor %}
+    </div>
+</dialog>

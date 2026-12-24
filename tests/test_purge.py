@@ -102,7 +102,7 @@ print()
 print("--- tidying switched off does not delete ---")
 result = asyncio.run(tasks.TASKS["purge"].runner())
 check(count() == 10, f"the task deleted nothing with tidying switched off ({count()})")
-check(result.get("deleted") == 0, "and says so in the result too")
+check(result == {"status": "ok", "message": "Clearing out is switched off, nothing was deleted."}, f"and says so in the result too ({result})")
 
 print()
 print("--- tidying switched on deletes, but only the old and finished ---")
@@ -111,7 +111,8 @@ db.forget_settings()
 check(purge.enabled() is True, "tidying is on")
 
 result = asyncio.run(tasks.TASKS["purge"].runner())
-check(result["deleted"] == 5, f"it deleted five sessions ({result['deleted']})")
+run = db.query_one("SELECT status, items_total, items_ok FROM scan_log WHERE kind = 'purge' ORDER BY id DESC LIMIT 1")
+check(result["status"] == "ok" and (run["items_total"], run["items_ok"]) == (5, 5), f"it deleted five sessions ({result['message']}, {run})")
 check(count() == 5, f"and five were left in the database ({count()})")
 
 live = db.query_one("SELECT COUNT(*) AS count FROM playback WHERE is_active = 1")
@@ -119,7 +120,7 @@ check(int(live["count"]) == 1,
       "a LIVE session half a year old stayed - it belongs to the collector")
 
 # The second run has nothing to do any more.
-check(asyncio.run(tasks.TASKS["purge"].runner())["deleted"] == 0,
+check(asyncio.run(tasks.TASKS["purge"].runner())["status"] == "ok" and count() == 5,
       "the second run has nothing to delete")
 
 print()
@@ -254,16 +255,19 @@ def locked(*args, **kwargs):
 db.set_setting("task_purge_enabled", "1")
 db.forget_settings()
 real_overview = purge.overview
+heard: list[str] = []
+listener = logging.Handler(logging.ERROR)
+listener.emit = lambda record: heard.append(f"{record.getMessage()}: {record.exc_info[1] if record.exc_info else ''}")  # type: ignore[method-assign]
+logging.getLogger("jellyscope").addHandler(listener)
 purge.overview = locked
 try:
-    asyncio.run(tasks.TASKS["purge"].runner())
-    raised = ""
-except sqlite3.OperationalError as error:
-    raised = str(error)
+    ended = asyncio.run(tasks.TASKS["purge"].runner())
 finally:
     purge.overview = real_overview
+    logging.getLogger("jellyscope").removeHandler(listener)
 record = scanner.last_scan("purge") or {}
-check(raised == "database is locked", f"the error still reaches the scheduler's log ({raised!r})")
+check(ended == {"status": "error", "message": "database is locked"} and heard == ["task purge failed: database is locked"],
+      f"the error is in the result and in the application's log ({ended}, {heard})")
 check(record.get("status") == "error" and bool(record.get("finished_at")),
       f"and the run is closed as failed ({record.get('status')}, {record.get('finished_at')})")
 
