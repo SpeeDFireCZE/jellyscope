@@ -1,7 +1,8 @@
 # -*- coding: utf-8 -*-
 r"""The Update button when something fails, over a real git clone (the audit of 22 Dec 2026, A11).
 
-* the application starts where Python has no fcntl (Windows, README): updates.py imported it and nothing ran;
+* the application starts where Python has no fcntl (Windows, README): updates.py imported it and nothing ran - and where
+  the output cannot write every character;
 * no git on the machine is a reason not to update, not a 500 of the page and of the daily check;
 * a fetch that fails says what git says - "try again in a moment" was all, on the page and in the log;
 * folders of another account (an update run as root once) are found before anything changes;
@@ -18,6 +19,7 @@ import asyncio
 import logging
 import os
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -49,6 +51,22 @@ code = ("import sys\nfor name in ('fcntl', 'pwd', 'grp', 'resource', 'termios'):
 found = subprocess.run([sys.executable, "-c", code], cwd=PROJECT, capture_output=True, text=True,
                        env={**os.environ, "JELLYSCOPE_HOME": str(Path(_tmp) / "windows")})
 check("imported False" in found.stdout, f"the web app is imported without them ({(found.stderr.strip().splitlines() or ['yes'])[-1]})")
+
+# An output that goes to a file or belongs to a service gets the encoding of the system's language on Windows. It knows no arrow
+# and not every letter of a folder's name, and the first start ended with an error over its own first lines (GitHub's trial
+# start on Windows, 26 Dec 2026).
+home = Path(_tmp) / "Čeněk"
+code = "import run, uvicorn\nuvicorn.run = lambda *a, **k: print('served')\nraise SystemExit(run.main())"
+windows = {**os.environ, "JELLYSCOPE_HOME": str(home), "DATABASE_PATH": str(home / "j.db"), "JELLYFIN_URL": "", "JELLYFIN_API_KEY": "", "PYTHONIOENCODING": "cp1252"}
+started = subprocess.run([sys.executable, "-c", code], cwd=PROJECT, capture_output=True, env=windows)
+shown = started.stdout.decode("cp1252")
+check(started.returncode == 0 and "served" in shown and "not set - fill it in under Settings -> Jellyfin" in shown and "j.db" in shown,
+      f"a new installation starts with an output in cp1252 ({started.returncode} {(started.stderr.decode('cp1252').strip().splitlines() or [''])[-1]})")
+with sqlite3.connect(home / "j.db") as conn:
+    conn.execute("INSERT INTO accounts (username, password_hash, is_admin, created_at) VALUES ('Řehoř', '!', 0, '2026-01-01 00:00:00')")
+conn.close()
+listed = subprocess.run([sys.executable, "manage.py", "accounts"], cwd=PROJECT, capture_output=True, env=windows)
+check(listed.returncode == 0 and b"eho" in listed.stdout, f"manage.py lists a name it cannot write there ({listed.returncode} {(listed.stderr.decode('cp1252').strip().splitlines() or [''])[-1]})")
 
 if not shutil.which("git"):
     print("SKIPPED  git is missing")

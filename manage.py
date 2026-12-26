@@ -28,6 +28,7 @@ import os
 import sys
 
 from jellyscope import accounts, db
+from jellyscope.config import forgiving_output
 from jellyscope.formatting import datetime_human
 
 
@@ -185,6 +186,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
+    forgiving_output()
     parser = build_parser()
     args = parser.parse_args(argv)
     if not getattr(args, "func", None):

@@ -13,7 +13,7 @@ import sys
 
 import uvicorn
 
-from jellyscope.config import load_config
+from jellyscope.config import forgiving_output, load_config
 
 
 def _outage_mode(config, error: Exception) -> int:
@@ -38,6 +38,7 @@ def _outage_mode(config, error: Exception) -> int:
 
 
 def main(log_level: str = "info") -> int:
+    forgiving_output()
     # Everything the app creates is for its user only: the database holds the apps' keys and passwords readably,
     # the logs and backups the same. With the usual umask 022 they were readable to every account on the machine.
     os.umask(0o077)
@@ -121,7 +122,7 @@ def main(log_level: str = "info") -> int:
         print(f"Jellyfin:               {services.shown_address(jellyfin_url)}")
     else:
         print("Jellyfin:               not set "
-              "- fill it in under Settings → Jellyfin")
+              "- fill it in under Settings -> Jellyfin")
 
     if accounts.any_exists():
         print(f"Accounts:               {accounts.count()} (sign in with yours)")

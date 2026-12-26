@@ -8,6 +8,7 @@ nothing away.
 
 from __future__ import annotations
 
+import io
 import logging
 import os
 import secrets
@@ -139,6 +140,14 @@ def use_time_zone(name: str) -> None:
 
 # The shortest signing key that is taken for one: the generated one has 64 characters, a stored one is used from 32.
 SHORTEST_SECRET_KEY = 32
+
+
+def forgiving_output() -> None:
+    """What the output cannot write comes out as a question mark. An output that goes to a file or belongs to a service gets
+    the encoding of the system's language on Windows: it has no arrow and not every letter of a folder's name, and the start
+    ended with an error over its own first lines. (stderr is forgiving by itself; there is no output under pythonw.)"""
+    if isinstance(sys.stdout, io.TextIOWrapper):
+        sys.stdout.reconfigure(errors="replace")
 
 
 def load_config(reload: bool = False) -> Config:
