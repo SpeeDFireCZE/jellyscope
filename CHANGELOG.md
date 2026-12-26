@@ -7,8 +7,75 @@ The last one goes up for a fix or a small addition, and one useful
 feature on its own usually counts as that, because an existing capability
 grows rather than a new one arriving.
 
-The database migrates itself on start, so upgrading is `git pull` and a
-restart.
+Upgrading is `bash deploy/update.sh`, or a new image in Docker (DEPLOY.md,
+*Updates*): a bare `git pull` leaves the old versions of the libraries. The
+database migrates itself on start.
+
+## 1.10.3
+
+A fix release after a review of the whole project. Repeated plays of an import are no longer deleted, a library removed from Jellyfin keeps its history until you decide, and backups, updates, the *Arr apps and the pages got over two hundred fixes.
+
+**Before you upgrade:** if you imported history from Playback Reporting or Jellystat, run the import once more after the update. Earlier versions deleted repeated plays (songs, cartoons) of an import at night; a new import brings them back and doubles nothing. A blank `HOST=` in `.env` now means this computer only, write `HOST=0.0.0.0` to keep the app open to your network. A sign-in now ends 30 days after signing in, so whoever signed in earlier signs in once more, a screen that shows Jellyscope all day too; set the days, leave accounts out (*Do not sign out*) or switch it off in **Settings → Accounts**.
+
+### ✨ Features
+
+- Keep a library removed from Jellyfin while it still has titles or an archive
+- Merge the archive of a library into another library at once
+- Delete a removed library with its whole history
+- Notify when the backup fails and when it works again, off by default
+- Write dates in the language of the page, off by default in Settings → Interface
+- Ask for a new sign-in 30 days after the last one; set the days, leave accounts out or switch it off in Settings → Accounts
+- List viewers known only from an import in Users, each with a page
+
+### 🐛 Fixes
+
+- Keep repeated plays of an import, and count a title played twice in a row as two plays
+- Keep a title's history when its file, folder, library path or TMDB id changes
+- Keep the plays of a replaced film in its own library when two libraries have it
+- Tell series, films and viewers of one name apart on every page
+- Compare an unfinished period with the same part of the previous one
+- Find names with accents whatever the case, and sort them right, on SQLite
+- Open the music overview of 30 000 songs in a moment instead of 11 seconds
+- Keep the sign-in of somebody who only looks at pages, and of a screen nobody touches; it ended after two weeks
+- Security: take the same time to refuse every name at sign-in
+- Security: keep hidden names hidden in the order of rows, and passwords in addresses out of the log
+- Read a changed `.env` and time zone after a restart from Settings
+- Restore backups of a newer `pg_dump` on PostgreSQL 13 to 16
+- Check every backup, and refuse to write a damaged one over a good database
+- Serve the other pages while the database is locked or away
+- Keep the history of a Sonarr, Radarr, Lidarr, Readarr or Seerr that was installed anew
+- Show what comes out today in the *Arr calendars, films, albums and books by their day
+- Count a long outage of an indexer once, and a requested season only once it is in the library
+- Put the files and the packages back when an update fails half-way
+- Start on Windows again, broken since 1.9.5
+- Watch every disk by itself for running out of space, without false alarms after a night off
+- Fit every page on a phone, and stop an iPhone from enlarging the page in a field
+- Send a form once when its button is pressed twice
+- Keep a browser from filling your password into the fields of API keys
+- Show the rights of the right key, account and webhook after going Back; the browser ticked those of another one
+- Read the pages with a keyboard, a screen reader and in Windows high contrast
+- Show the Year in review as cards on old televisions
+- Keep an open page refreshing on old televisions; it did so once and stopped
+
+### 🔧 Changes
+
+- Take only released versions in `update.sh`, as the Update button does; `UNRELEASED=1` takes the branch
+- Remove `GET /api/now-playing`; use `GET /api/v1/now-playing`
+- Return `null` in the API for an app that does not answer, and work on four requests of a key at a time
+- Send pages, styles and scripts compressed
+- Share the history sync and the download queue between Sonarr, Radarr, Lidarr and Readarr
+- Update FastAPI to 0.168.3, Starlette to 1.11.2, uvicorn to 0.58.0, python-multipart to 0.0.37 and two more
+
+### 📚 Documentation
+
+- Correct the commands for installing, updating and going back
+- Describe the removed libraries, the merge of an archive and the new notification
+
+### 🌍 Translations
+
+- Update German from Weblate by @MarcBucher
+
+**Full Changelog**: https://github.com/SpeeDFireCZE/jellyscope/compare/1.10.2...1.10.3
 
 ## 1.10.2
 
