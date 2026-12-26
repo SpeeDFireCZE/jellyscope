@@ -33,11 +33,11 @@ httpcore==1.0.9             # httpx
 httptools==0.9.0            # uvicorn[standard] - the fast HTTP parser
 idna==3.22                  # httpx, anyio
 MarkupSafe==3.0.4           # Jinja2 - the escaping of the pages
-opentelemetry-api==1.46.1   # FastAPI (tracing, which Jellyscope does not switch on)
+opentelemetry-api==1.46.2   # FastAPI (tracing, which Jellyscope does not switch on)
 pydantic==2.14.4            # FastAPI
 pydantic_core==2.50.5       # pydantic
 python-dotenv==1.2.4        # uvicorn[standard]
-PyYAML==6.0.4               # uvicorn[standard]
+PyYAML==6.0.5               # uvicorn[standard]
 typing-inspection==0.4.5    # FastAPI, pydantic
 typing_extensions==4.16.0   # FastAPI, pydantic, anyio
 uvloop==0.24.0              # uvicorn[standard], not on Windows

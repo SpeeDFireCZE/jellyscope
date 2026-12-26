@@ -11,20 +11,20 @@
 # them - see the top of that file for why.
 -c constraints.txt
 
-fastapi==0.168.0           # web framework - routing, validation, async
-starlette==1.10.0          # what FastAPI is built on: routing, sessions,
+fastapi==0.168.3           # web framework - routing, validation, async
+starlette==1.11.2          # what FastAPI is built on: routing, sessions,
                            # static files, multipart. Pinned explicitly even
                            # though FastAPI pulls it in, because the security
                            # fixes below live here, not in FastAPI - an
                            # unpinned transitive dependency is exactly where
                            # an old version hides.
-uvicorn[standard]==0.56.0  # the server that actually runs the FastAPI app
+uvicorn[standard]==0.58.0  # the server that actually runs the FastAPI app
 httpx==0.29.0              # HTTP client - talks to the Jellyfin API
 jinja2==3.1.6              # templating - turns HTML templates into pages
                            # (3.1.6 fixes CVE-2025-27516; Jellyscope does not
                            #  run templates in a sandbox, so it was a formality)
 itsdangerous==2.2.0        # signs the login cookie
-python-multipart==0.0.34   # reads HTML form data (POST)
+python-multipart==0.0.37   # reads HTML form data (POST)
 tzdata==2026.6             # time-zone database for the "Time zone" setting.
                            # Linux has one of its own and Python uses that
                            # first; Windows and minimal container images
