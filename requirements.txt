@@ -11,7 +11,7 @@
 # them - see the top of that file for why.
 -c constraints.txt
 
-fastapi==0.168.3           # web framework - routing, validation, async
+fastapi==0.168.4           # web framework - routing, validation, async
 starlette==1.11.2          # what FastAPI is built on: routing, sessions,
                            # static files, multipart. Pinned explicitly even
                            # though FastAPI pulls it in, because the security
