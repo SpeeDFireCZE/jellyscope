@@ -154,6 +154,8 @@
     "account %s no longer exists in Jellyfin, but it is the last administrator, so it stays": "účet %s už v Jellyfinu není, ale je poslední správce - zůstává",
     "account %s is no administrator in Jellyfin any more, but it is the last administrator here, so it keeps the rights": "účet %s už v Jellyfinu není správce, ale je tu poslední správce - práva si nechává",
     "account %s: rights %s": "účet %s: práva %s",
+    "account %s is left out of the limit of a sign-in's length": "účet %s je vyňatý z omezení délky přihlášení",
+    "the limit of a sign-in's length holds for account %s again": "omezení délky přihlášení zase platí i pro účet %s",
     "accounts without a user in Jellyfin removed: %s": "účty bez uživatele v Jellyfinu odebrány: %s",
     "demo data generated again: %s titles, %s playbacks": "ukázková data vyrobena znovu: %s titulů, %s přehrávání",
     "refreshing the demo data failed": "obnova ukázkových dat selhala",

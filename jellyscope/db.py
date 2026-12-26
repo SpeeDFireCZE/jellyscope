@@ -1092,6 +1092,9 @@ MIGRATIONS: dict[str, dict[str, str]] = {
         # The year whose Year in review the account was offered in the window after signing in (or opened by
         # itself), "2026"; NULL = not yet - the window comes once a year. See web.base.year_greeting().
         "year_greeted": "TEXT",
+        # "1" = the limit of a sign-in's length does not hold for the account (Settings → Accounts, Do not sign out), only
+        # 14 days without a visit do. NULL = it holds. See web_sessions.limit_days().
+        "keep_signed_in": "TEXT",
     },
     "users": {
         # A fingerprint of the profile picture from Jellyfin (PrimaryImageTag

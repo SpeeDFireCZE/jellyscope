@@ -8,6 +8,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, Form, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
+from starlette.middleware.sessions import Session
 
 from .. import access, accounts, api, api_query, db, i18n, web_sessions
 from ..jellyfin import JellyfinClient, JellyfinError, QUICK_TIMEOUT
@@ -45,6 +46,7 @@ def my_account(request: Request, account: dict[str, Any] = Depends(require_login
         account_language=account.get("ui_language") or "",
         from_jellyfin=bool(account.get("jellyfin_user_id")),
         may_have_key=access.may_have_key(account),
+        lasts_until=web_sessions.lasts_until(request.session.get(web_sessions.COOKIE_KEY), account),
         api_keys=api.list_tokens(account["id"]),
         # The window "How to use it" (_api_guide.html) shows only these addresses.
         api_guide_paths=paths,
@@ -171,16 +173,22 @@ def my_account_key_revoke(request: Request, token_id: str = Form(""),
 
 @router.post("/account/sign-out-others")
 def my_account_sign_out_others(request: Request, account: dict[str, Any] = Depends(require_login)):
-    """Ends every other sign-in of the account; this browser gets a new one (audit 14 Dec 2026, A1-03).
+    """Ends every other sign-in of the account; this one goes on (audit 14 Dec 2026, A1-03).
 
     A Jellyfin account could not do this at all: its sign-in does not depend on a password kept here, so changing
-    it in Jellyfin left every other browser signed in.
+    it in Jellyfin left every other browser signed in. The limit since the sign-in goes on: nobody was asked who
+    they are, so a stolen session must not gain days this way.
     """
-    ended = web_sessions.end_all(account["id"])
-    start_session(request, account)
-    log.info("account %s signed out its other devices (%d sessions)", account["username"], max(ended - 1, 0))
+    back = RedirectResponse("/account#devices", status_code=303)
+    kept = web_sessions.keep_only(request.session.get(web_sessions.COOKIE_KEY), account["id"])
+    if kept is None:
+        # Another request of this sign-in was faster (a button pressed twice): the cookie it sent holds, this answer sends none.
+        request.scope["session"] = Session()
+        return back
+    request.session[web_sessions.COOKIE_KEY], ended = kept
+    log.info("account %s signed out its other devices (%d sessions)", account["username"], ended)
     _flash(request, "Every other device is signed out.", "success")
-    return RedirectResponse("/account#devices", status_code=303)
+    return back
 
 
 @router.post("/account/password")

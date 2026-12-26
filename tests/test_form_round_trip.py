@@ -52,7 +52,7 @@ def check(condition: bool, label: str) -> None:
 SAVING_FORMS = {
     "/settings/interface", "/settings/language", "/settings/notifications", "/settings/notifications/events",
     "/settings/notifications/texts", "/settings/tasks", "/settings/accounts/keys", "/settings/readers",
-    "/settings/viewers", "/settings", "/settings/api/key-limit",
+    "/settings/viewers", "/settings", "/settings/api/key-limit", "/settings/accounts/sign-in-limit",
 }
 # Left out, and why: /settings/connection and /settings/arr/<app>, /settings/seerr test a connection;
 # /settings/database switches the database; the rest start, delete, restore or download something.
@@ -79,7 +79,7 @@ AWAY_FROM_DEFAULTS = {
     "backup_path": str(Path(_tmp) / "backups"), "backup_keep": "17", "pg_dump_path": "/opt/pg/bin/pg_dump",
     "poll_interval": "17", "tech_source": "ffprobe", "ffprobe_concurrency": "5", "ffprobe_path": "/opt/ffprobe",
     "path_mappings": '[{"from": "/a", "to": "/b"}]',
-    "api_key_limit_enabled": "1", "api_key_limit": "6", access.LOGIN_KEY: "1",
+    "api_key_limit_enabled": "1", "api_key_limit": "6", "session_limit_enabled": "1", "session_limit_days": "45", access.LOGIN_KEY: "1",
 }
 # Settings with a default no saving form writes: the connection has a form of its own, which tests it; the version is
 # what the server said.

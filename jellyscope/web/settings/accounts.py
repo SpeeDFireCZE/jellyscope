@@ -10,7 +10,7 @@ from fastapi.responses import RedirectResponse
 from starlette.datastructures import FormData
 from typing import Any
 
-from ... import access, accounts, api, db
+from ... import access, accounts, api, db, web_sessions
 from ..base import _clamp, _flash, _form_number, _hold_new_key, log, require_admin, sent_form
 
 router = APIRouter()
@@ -40,6 +40,31 @@ def settings_keys(request: Request, reader_may_have_key: str = Form(""),
                      for who, value in ((access.READER, reader_may_have_key), (access.VIEWER, viewer_may_have_key))})
     _flash(request, "Saved. Accounts with their own exception are not affected.", "success")
     return RedirectResponse("/settings?section=accounts#keys", status_code=303)
+
+
+@router.post("/settings/accounts/sign-in-limit")
+def sign_in_limit(request: Request, session_limit_enabled: str = Form(""), session_limit_days: str = Form(""),
+                  keep_signed_in: list[str] = Form([]), account: dict[str, Any] = Depends(require_admin)):
+    """After how many days since signing in everybody signs in again (web_sessions.limit_days), and the ids of the accounts
+    it does not hold for (keep_signed_in, nobody else). Both at once.
+
+    An unticked box is not sent at all (empty = off); a cleared or senseless number keeps the saved one. Whoever the new
+    number puts out is out for good, not only until it is raised (clean_up). The accounts are left out before the limit is
+    saved and put back under it after: a request in between must not end a sign-in neither the old choice nor the new ends.
+    """
+    everyone = accounts.all_accounts()
+    for row in everyone:
+        if str(row["id"]) in keep_signed_in:
+            accounts.save_keep_signed_in(row, True)
+    _, saved = web_sessions.limit_setting()
+    db.set_settings({web_sessions.LIMIT_ENABLED: "1" if session_limit_enabled else "0",
+                     web_sessions.LIMIT_DAYS: _clamp(session_limit_days, web_sessions.LIMIT_MIN, web_sessions.LIMIT_MAX, saved)})
+    for row in everyone:
+        if str(row["id"]) not in keep_signed_in:
+            accounts.save_keep_signed_in(row, False)
+    web_sessions.clean_up()
+    _flash(request, "Saved.", "success")
+    return RedirectResponse("/settings?section=accounts#sign-in-limit", status_code=303)
 
 
 # The choice "Own API keys" in the Permissions window -> the value of the column accounts.may_have_key.

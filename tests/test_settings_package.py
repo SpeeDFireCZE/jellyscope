@@ -76,7 +76,7 @@ WITH_ROUTES = [m for m in SUBMODULES if m != "common"]
 MAY = {"common": set(), "page": {"common", "accounts", "webhooks"}, "accounts": set(), "connection": {"common", "updates"},
        "notifications": {"common"}, "interface": {"common"}, "updates": set(), "tasks": {"common"},
        "history": {"common"}, "arr": {"common"}, "seerr": {"common"}, "webhooks": set()}
-ROUTES = 60   # 47 of the page + three routes /settings/arr/{app}… (*Arr) + three /settings/seerr… (Seerr)
+ROUTES = 61   # 48 of the page + three routes /settings/arr/{app}… (*Arr) + three /settings/seerr… (Seerr)
               # + closing the stripe about the backup before the conversion (tasks) + forgetting a secret (notifications)
               # + the limit on keys of one's own (accounts) + four /settings/webhooks/… (webhooks)
 

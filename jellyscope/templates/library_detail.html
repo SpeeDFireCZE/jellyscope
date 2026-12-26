@@ -243,7 +243,7 @@
         <button class="btn modal-close" type="submit" aria-label="{{ _("Close") }}">&times;</button>
     </form>
     <form method="post" action="/library/{{ library.id }}/archive/delete"
-          data-archive-delete class="modal-steps">
+          data-archive-delete class="modal-steps" autocomplete="off">
         <div class="modal-step" data-step="select">
             <p class="card-note" style="margin:0 0 14px">
                 {{ _("Tick what should be deleted. A title goes together with its whole playback history. A database backup is made right before that.") }}

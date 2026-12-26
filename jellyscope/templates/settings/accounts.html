@@ -223,7 +223,7 @@
         <button class="btn modal-close" type="submit"
                 aria-label="{{ _("Close") }}">&times;</button>
     </form>
-    <form method="post" action="/settings/accounts/permissions" class="account-permissions">
+    <form method="post" action="/settings/accounts/permissions" class="account-permissions" autocomplete="off">
         <input type="hidden" name="account_id" value="{{ row.id }}">
 
         <div class="modal-body">
@@ -373,3 +373,75 @@
         </div>
     </form>
 </div>
+
+{# ------------------------------------------------------------------ #}
+{# After how many days since signing in everybody signs in again      #}
+{# (web_sessions.limit_days), and the accounts left out of it - in a  #}
+{# window, a big server's would make the page endless. The window     #}
+{# belongs to the card's form: whatever button saves it, days typed   #}
+{# and accounts ticked are saved together.                            #}
+{# Without a visit for 14 days a sign-in ends whatever is set here    #}
+{# (web_sessions.LIFETIME_SECONDS).                                   #}
+{# ------------------------------------------------------------------ #}
+<div class="card" id="sign-in-limit">
+    <div class="card-head">
+        <h2>{{ _("How long a sign-in lasts") }}</h2>
+    </div>
+    <form method="post" action="/settings/accounts/sign-in-limit" id="sign-in-limit-form" autocomplete="off">
+        <label class="switch">
+            <input type="checkbox" name="session_limit_enabled" {{ 'checked' if session_limit_on }}>
+            <span>
+                {{ _("Limit how long a sign-in lasts") }}
+                <span class="hint">{{ _("Whoever comes every day signs in again too. A stolen sign-in stops working then as well.") }}</span>
+            </span>
+        </label>
+        <div class="field" style="margin-top:12px">
+            <label for="session-limit-days">{{ _("Days from signing in") }}</label>
+            <input type="number" id="session-limit-days" name="session_limit_days"
+                   min="{{ session_limit_min }}" max="{{ session_limit_max }}" value="{{ session_limit_days }}">
+            <p class="hint">{{ _("It holds at once, for those signed in already and for you too.") }}</p>
+        </div>
+        <div class="field" role="group" aria-labelledby="keep-signed-in-label">
+            {% set left_out = all_accounts | selectattr("keep_signed_in") | list %}
+            <label id="keep-signed-in-label">{{ _("Do not sign out") }}</label>
+            <div class="btn-row">
+                <button class="btn" type="button" data-modal="modal-keep-signed-in">{{ _("Choose accounts") }}</button>
+                {# settings-accounts.js writes the names again as they are ticked - in the same way. #}
+                <span class="chosen-names" data-nobody="{{ _("no account") }}">
+                    {{- left_out[:5] | join(", ", attribute="username") or _("no account") -}}
+                    {%- if left_out | length > 5 %} +{{ left_out | length - 5 }}{% endif -%}
+                </span>
+            </div>
+            <p class="hint">{{ _("The days above do not count for the chosen accounts, only 14 days without a visit sign them out. For a service account, or a screen Jellyscope runs on all the time.") }}</p>
+        </div>
+        {# A box, not the end of the hint: whoever sets 30 and is signed out after 14 looks for the reason here. #}
+        <div class="flash info" style="margin:14px 0 0">
+            <span class="dot"></span>
+            <span>{{ _("After 14 days without a visit a sign-in ends in any case, even when more days are set here.") }}</span>
+        </div>
+        <div class="btn-row" style="margin-top:16px">
+            <button data-keep-scroll class="btn primary" type="submit">{{ _("Save") }}</button>
+        </div>
+    </form>
+</div>
+
+<dialog class="modal modal-scrolling" id="modal-keep-signed-in" aria-labelledby="modal-keep-signed-in-title">
+    <form method="dialog" class="modal-head">
+        <h2 id="modal-keep-signed-in-title">{{ _("Do not sign out") }}</h2>
+        <button class="btn modal-close" type="submit"
+                aria-label="{{ _("Close") }}">&times;</button>
+    </form>
+    <div class="modal-body account-boxes" role="group" aria-labelledby="modal-keep-signed-in-title">
+        {# The ones left out first: among many they would be below the window's edge. #}
+        {% for row in left_out + (all_accounts | rejectattr("keep_signed_in") | list) %}
+        <label class="switch">
+            <input type="checkbox" name="keep_signed_in" value="{{ row.id }}" form="sign-in-limit-form" {{ 'checked' if row.keep_signed_in }}>
+            <span>{{ row.username }}</span>
+        </label>
+        {% endfor %}
+    </div>
+    <div class="modal-foot">
+        {# formnovalidate: about a wrong number of days the browser would speak under the window. The server puts it right. #}
+        <button data-keep-scroll class="btn primary" type="submit" form="sign-in-limit-form" formnovalidate>{{ _("Save") }}</button>
+    </div>
+</dialog>

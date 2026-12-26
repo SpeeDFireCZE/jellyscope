@@ -709,10 +709,11 @@ def get(account_id: int) -> dict[str, Any] | None:
 def all_accounts() -> list[dict[str, Any]]:
     # `jellyfin_user_id` and `permissions` are here because of Settings: the first
     # tells a viewer from Jellyfin, the second own permissions; `may_have_key` is
-    # the exception for an own API key (the Permissions window).
+    # the exception for an own API key (the Permissions window), `keep_signed_in`
+    # the one from the limit of a sign-in's length.
     return [dict(r) for r in db.query_all(
         "SELECT id, username, is_admin, created_at, last_login,"
-        " jellyfin_user_id, permissions, may_have_key"
+        " jellyfin_user_id, permissions, may_have_key, keep_signed_in"
         " FROM accounts ORDER BY is_admin DESC, LOWER(username)"
     )]
 
@@ -1162,6 +1163,19 @@ def save_may_have_key(account_id: int, value: str | None) -> None:
     with db.connect() as conn:
         conn.execute("UPDATE accounts SET may_have_key = ? WHERE id = ?",
                      (value if value in ("1", "0") else None, account_id))
+
+
+def save_keep_signed_in(account: dict[str, Any], keep: bool) -> None:
+    """Leaves the account (a row of all_accounts) out of the limit of a sign-in's length, or puts it back under it
+    (web_sessions.limit_days). Nothing is written when it is so already."""
+    if bool(account["keep_signed_in"]) == keep:
+        return
+    with db.connect() as conn:
+        conn.execute("UPDATE accounts SET keep_signed_in = ? WHERE id = ?", ("1" if keep else None, account["id"]))
+    if keep:
+        log.info("account %s is left out of the limit of a sign-in's length", account["username"])
+    else:
+        log.info("the limit of a sign-in's length holds for account %s again", account["username"])
 
 
 def set_language(account_id: int, language: str | None) -> None:

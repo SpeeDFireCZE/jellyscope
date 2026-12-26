@@ -154,6 +154,8 @@
     "account %s no longer exists in Jellyfin, but it is the last administrator, so it stays": "account %s no longer exists in Jellyfin, but it is the last administrator, so it stays",
     "account %s is no administrator in Jellyfin any more, but it is the last administrator here, so it keeps the rights": "account %s is no administrator in Jellyfin any more, but it is the last administrator here, so it keeps the rights",
     "account %s: rights %s": "account %s: rights %s",
+    "account %s is left out of the limit of a sign-in's length": "account %s is left out of the limit of a sign-in's length",
+    "the limit of a sign-in's length holds for account %s again": "the limit of a sign-in's length holds for account %s again",
     "accounts without a user in Jellyfin removed: %s": "accounts without a user in Jellyfin removed: %s",
     "demo data generated again: %s titles, %s playbacks": "demo data generated again: %s titles, %s playbacks",
     "refreshing the demo data failed": "refreshing the demo data failed",

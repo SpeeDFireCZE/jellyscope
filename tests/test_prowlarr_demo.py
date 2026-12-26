@@ -422,7 +422,7 @@ print("--- (h) a refresh while the loop measures ---")
 chain = watch.Chain()
 asyncio.run(watch.watch_once(chain))
 check(bool(chain.sampled_at), f"the loop measures on after the seed ({chain.sampled_at!r})")
-wiped, refreshed, outcome = threading.Event(), threading.Event(), {}
+wiped, landed, refreshed, outcome = threading.Event(), threading.Event(), threading.Event(), {}
 real_delete, real_extend, real_store = prowlarr_sync._delete, watch.extend_watched, watch.store_watched
 late_stores: list[tuple[str, bool]] = []
 
@@ -430,6 +430,9 @@ late_stores: list[tuple[str, bool]] = []
 def deleting() -> int:
     count = real_delete()
     wiped.set()
+    # Held here until the late round has written: the seed that follows holds the database's lock, and on a busy machine
+    # the round gave it up after 200 ms. It is not measured then, which is right too - but nothing was left to check.
+    landed.wait(30)
     return count
 
 
@@ -451,6 +454,7 @@ def late_extend(sampled_at: str, moment: str) -> str:
 def late_store(*args) -> bool:
     stored = real_store(*args)
     late_stores.append((args[0], stored))
+    landed.set()
     return stored
 
 

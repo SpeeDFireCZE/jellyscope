@@ -436,7 +436,8 @@ CREATE TABLE IF NOT EXISTS login_blocks (
 -- Sign-in sessions (jellyscope/web_sessions.py): one row per sign-in of a browser. The session cookie
 -- carries a random token, the row only its hash - whoever reads the database signs in with nothing.
 -- A page opens only while its row exists, so signing out (deleting it) ends every copy of the cookie.
--- A row unused for the cookie's life (14 days) is over and is cleaned up.
+-- A row unused for the cookie's life (14 days) is over and is cleaned up; one is over as well some days after the
+-- sign-in, as the administrator sets it (web_sessions.limit_days).
 CREATE TABLE IF NOT EXISTS web_sessions (
     token_hash    TEXT PRIMARY KEY,             -- sha256 of the token in the cookie
     account_id    INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,

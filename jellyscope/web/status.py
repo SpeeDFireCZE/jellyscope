@@ -3,10 +3,10 @@
 A part of the web package (see jellyscope/web/__init__.py)."""
 from __future__ import annotations
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Depends, Request
 
 from .. import __version__, access, collector, db, formatting, scanner, stats
-from .base import STARTED_AT, _self_refresh, change_markers, current_account
+from .base import STARTED_AT, _renew_cookie, _self_refresh, change_markers, current_account, require_login
 
 router = APIRouter()
 
@@ -59,3 +59,14 @@ def health(request: Request):
         # (Settings -> Interface): switched off, no page asks for them.
         **({"markers": change_markers(account, versions)} if _self_refresh() else {}),
     }
+
+
+@router.get("/health/session", dependencies=[Depends(require_login)])
+def session(request: Request):
+    """The sign-in's cookie once more, for a page that stands open: it asks once a day (app.js).
+
+    The cookie lives 14 days and comes again with an opened page. Nobody opens one on a screen on a wall, so the sign-in
+    there ended 14 days after the last, though the page asked for its cards all the time.
+    """
+    _renew_cookie(request)
+    return {"status": "ok"}

@@ -32,6 +32,7 @@ from ... import (
     seerr,
     stats,
     tasks,
+    web_sessions,
 )
 from ...arr import registry
 from ...config import BASE_DIR as PROJECT_DIR
@@ -356,7 +357,12 @@ def _section_database(account: dict[str, Any]) -> dict[str, Any]:
 def _section_accounts() -> dict[str, Any]:
     """The Accounts section: the permissions of the groups and of every account without the administrator's rights."""
     everyone = accounts.all_accounts()
+    limited, days = web_sessions.limit_setting()
     return dict(
+        session_limit_on=limited,
+        session_limit_days=days,
+        session_limit_min=web_sessions.LIMIT_MIN,
+        session_limit_max=web_sessions.LIMIT_MAX,
         reader_tree=access.tree(access.READER),
         reader_anonymise=access.anonymising_enabled(access.READER),
         reader_may_have_key=access.group_may_have_key(access.READER),

@@ -17,6 +17,7 @@ from __future__ import annotations
 import os
 import sys
 import tempfile
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 PROJECT = Path(__file__).resolve().parent.parent
@@ -59,16 +60,15 @@ with db.connect() as conn:
 
 def insert(session_key: str, language: str | None, seconds: int = 3600,
            user: str = "u1", item: str = "film-1") -> None:
+    when = (datetime.now(UTC) - timedelta(days=2)).strftime(db.TIME_FORMAT)
     with db.connect() as conn:
         conn.execute(
             """INSERT INTO playback (session_key, user_id, user_name, item_id,
                                      item_name, item_type, audio_language,
                                      subtitle_language, started_at, last_seen_at,
                                      ended_at, watched_seconds, is_active)
-               VALUES (?,?,'Karel',?,'Matrix','Movie',?,NULL,
-                       datetime('now','-2 days'), datetime('now','-2 days'),
-                       datetime('now','-2 days'), ?, 0)""",
-            (session_key, user, item, language, seconds),
+               VALUES (?,?,'Karel',?,'Matrix','Movie',?,NULL, ?, ?, ?, ?, 0)""",
+            (session_key, user, item, language, when, when, when, seconds),
         )
 
 

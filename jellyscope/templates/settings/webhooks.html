@@ -6,7 +6,7 @@
 
 {% macro webhook_form(hook) %}
 {% set prefix = "webhook-" ~ (hook.id if hook else "new") %}
-<form method="post" action="/settings/webhooks/save">
+<form method="post" action="/settings/webhooks/save" autocomplete="off">
     <input type="hidden" name="webhook_id" value="{{ hook.id if hook else '' }}">
     <div class="period-fields">
         <div class="field">

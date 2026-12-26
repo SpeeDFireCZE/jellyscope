@@ -1466,8 +1466,11 @@ disabled in Jellyfin cannot sign in, a browser signed in before is signed
 out at the next sync, and their own API key stops. The account is not
 deleted, so enabled again they are back with their settings. A password
 changed in Jellyfin does not end a session already open here, since
-Jellyscope never learns of it; to end one at once, delete the account in
-**Settings → Accounts** (it is made again at the next sign-in).
+Jellyscope never learns of it. That person ends it at once by *Sign out
+other devices* on the My account page, you by deleting the account in
+**Settings → Accounts** (it is made again at the next sign-in); otherwise it
+ends with the limit of sign-ins, 30 days unless you set it differently in
+the same place or leave the account out of it.
 
 Beside the switch is a tree of what a viewer sees. Their own statistics
 and their own history are always visible, since that is what they signed
@@ -1849,6 +1852,13 @@ What the app does on its own:
 - passwords are stored as PBKDF2-SHA256 hashes (600 000 iterations, salted)
 - a failed login does not reveal whether the name or the password was wrong
 - signing in discards the old session (session fixation)
+- a sign-in ends after 14 days without a visit, and 30 days after signing in
+  however often the person comes. In **Settings → Accounts** the administrator
+  sets the number of days, switches this limit off, or leaves accounts out of
+  it (*Do not sign out*, for a service account or a screen on a wall): for
+  those only the 14 days hold, and a page that runs on a screen counts as a
+  visit. A changed password and *Sign out other devices* on the My account page
+  end the others at once
 - repeated failed logins block that address, each block longer than the
   last (1, 2, 5, 15 minutes, then permanent); administrators can lift a
   block in **Settings → Blocked logins**

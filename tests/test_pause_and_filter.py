@@ -21,6 +21,7 @@ import asyncio
 import os
 import sys
 import tempfile
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 PROJECT = Path(__file__).resolve().parent.parent
@@ -47,6 +48,13 @@ def check(condition: bool, label: str) -> None:
 db.init_db()
 
 TICK = 10_000_000  # one second in Jellyfin's ticks
+
+
+def ago(**time: float) -> str:
+    return (datetime.now(UTC) - timedelta(**time)).strftime(db.TIME_FORMAT)
+
+
+YESTERDAY = ago(days=1)
 
 
 class FakeClient:
@@ -117,8 +125,7 @@ print()
 print("--- and after half an hour it is not resumed ---")
 with db.connect() as conn:
     conn.execute("UPDATE playback SET is_active = 0,"
-                 " last_seen_at = datetime('now', '-2 hours'),"
-                 " ended_at = datetime('now', '-2 hours')")
+                 " last_seen_at = ?, ended_at = ?", (ago(hours=2), ago(hours=2)))
 client.sessions_now = [session("s4", 900)]
 snapshot()
 check(db.query_value("SELECT COUNT(*) FROM playback") == 3,
@@ -140,10 +147,9 @@ with db.connect() as conn:
             "INSERT INTO playback (session_key, user_id, user_name, item_id,"
             " item_name, item_type, play_method, client, audio_language,"
             " started_at, last_seen_at, ended_at, watched_seconds)"
-            " VALUES (?,?,?,?,?,?,?,?,?, datetime('now','-1 day'),"
-            " datetime('now','-1 day'), datetime('now','-1 day'), ?)",
+            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (key, user, name, f"i-{key}", f"Titul {key}", kind,
-             method, client_, language, seconds),
+             method, client_, language, YESTERDAY, YESTERDAY, YESTERDAY, seconds),
         )
 
 check(stats.history_count() == 4, "without a filter they are all there")
@@ -185,9 +191,8 @@ with db.connect() as conn:
         conn.execute(
             "INSERT INTO playback (session_key, user_id, user_name, item_id,"
             " item_name, item_type, play_method, started_at, last_seen_at, ended_at, watched_seconds)"
-            " VALUES (?, 'u1', 'Jana', ?, ?, 'Movie', ?, datetime('now','-1 day'),"
-            " datetime('now','-1 day'), datetime('now','-1 day'), 600)",
-            (key, f"i-{key}", f"Titul {key}", method),
+            " VALUES (?, 'u1', 'Jana', ?, ?, 'Movie', ?, ?, ?, ?, 600)",
+            (key, f"i-{key}", f"Titul {key}", method, YESTERDAY, YESTERDAY, YESTERDAY),
         )
 transcodes = db.query_value(
     f"SELECT COUNT(*) FROM playback WHERE watched_seconds > 0 AND {stats.transcode_condition()}")
@@ -252,8 +257,7 @@ try:
             conn.execute(
                 "INSERT INTO playback (session_key, user_id, user_name, item_id, item_name, item_type, play_method,"
                 " client, started_at, last_seen_at, ended_at, watched_seconds) VALUES ('h', 'u1', 'Jana', 'i-h',"
-                " 'Novinka', 'Movie', 'DirectPlay', 'Nový přehrávač', datetime('now','-1 day'),"
-                " datetime('now','-1 day'), datetime('now','-1 day'), 600)")
+                " 'Novinka', 'Movie', 'DirectPlay', 'Nový přehrávač', ?, ?, ?, 600)", (YESTERDAY, YESTERDAY, YESTERDAY))
         before = len(counted)
         page = browser.get("/history", params={"client": "Nový přehrávač"})
         check(len(counted) == before + 1 and "Novinka" in page.text and "Titul e" not in page.text,
@@ -272,7 +276,7 @@ with db.connect() as conn:
     conn.execute(
         "INSERT INTO playback (session_key, user_id, user_name, item_id, item_name, item_type, play_method,"
         " started_at, last_seen_at, ended_at, watched_seconds) VALUES ('g', 'u1', 'Jana', 'i-g', 'Up_Down 100%',"
-        " 'Movie', 'DirectPlay', datetime('now','-1 day'), datetime('now','-1 day'), datetime('now','-1 day'), 600)")
+        " 'Movie', 'DirectPlay', ?, ?, ?, 600)", (YESTERDAY, YESTERDAY, YESTERDAY))
 found = {text: stats.history_count(search=text) for text in ("_", "%", "p_D", "100%", "pxD", "!")}
 check(found == {"_": 1, "%": 1, "p_D": 1, "100%": 1, "pxD": 0, "!": 0},
       f"only the title that has the characters is found ({found})")

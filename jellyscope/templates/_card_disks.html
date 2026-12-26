@@ -199,7 +199,7 @@
             </p>
             {# The capacity: what Jellyfin reports, or by hand - for a mount that
                reports nonsense about itself. A number in the unit that fits. #}
-            <form method="post" action="/library/disks/capacity">
+            <form method="post" action="/library/disks/capacity" autocomplete="off">
                 <input type="hidden" name="disk" value="{{ d.key }}">
                 {# The name: empty = after the libraries on the disk (the placeholder shows it). An emptied field
                    arrives like a missing one (FastAPI gives a form's "" its default), so the window says it has
@@ -262,7 +262,7 @@
                 <h2 id="modal-disk-{{ loop.index }}-title">{{ _("Virtual disk “{disk}”").format(disk=d.name) }}</h2>
                 <button class="btn modal-close" type="submit" aria-label="{{ _("Close") }}">&times;</button>
             </form>
-            <form method="post" action="/library/disks/virtual/edit">
+            <form method="post" action="/library/disks/virtual/edit" autocomplete="off">
                 <input type="hidden" name="id" value="{{ d.key[5:] }}">
                 {{ virtual_disk_fields('disk-' ~ loop.index, refused or d) }}
                 <div class="btn-row">

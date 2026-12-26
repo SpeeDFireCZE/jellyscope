@@ -224,7 +224,7 @@
         <button class="btn modal-close" type="submit"
                 aria-label="{{ _("Close") }}">&times;</button>
     </form>
-    <form method="post" action="/settings/api/token/permissions" class="key-permissions">
+    <form method="post" action="/settings/api/token/permissions" class="key-permissions" autocomplete="off">
         <input type="hidden" name="token_id" value="{{ token.id }}">
         <div class="modal-body">
             {{ key_permissions(api_key_permissions[token.id], "key-permissions-may-" ~ token.id, dashboard_name) }}

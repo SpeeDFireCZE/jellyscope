@@ -18,3 +18,16 @@ document.querySelectorAll("form.account-permissions").forEach(function (form) {
     });
     update();
 });
+
+/* The accounts not to be signed out: the card names the ones ticked in the window at once, because its own button saves them
+   too - the window's cross only closes it. */
+(function () {
+    var line = document.querySelector(".chosen-names");
+    var boxes = Array.from(document.querySelectorAll('#modal-keep-signed-in input[name="keep_signed_in"]'));
+    boxes.forEach(function (box) {
+        box.addEventListener("change", function () {
+            var names = boxes.filter(function (b) { return b.checked; }).map(function (b) { return b.parentNode.textContent.trim(); });
+            line.textContent = (names.slice(0, 5).join(", ") || line.dataset.nobody) + (names.length > 5 ? " +" + (names.length - 5) : "");
+        });
+    });
+})();

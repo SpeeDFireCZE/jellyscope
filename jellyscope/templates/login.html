@@ -17,6 +17,10 @@
             {%- if holiday %}{% include "_event_game.html" %}{% endif %}
         </div>
 
+        {# Why a person who was signed in is here (web.base._drop_session): the sign-in ended. #}
+        {% if flash %}
+            <div class="flash {{ flash.level }}"><span class="dot"></span><span>{{ flash.message }}</span></div>
+        {% endif %}
         {% if error %}
             <div class="flash error"><span class="dot"></span><span>{{ error }}</span></div>
         {% endif %}

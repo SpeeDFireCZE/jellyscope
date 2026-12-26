@@ -853,18 +853,21 @@ print("--- every path to a test named in the repo leads to a file ---")
 TEST_PATH = re.compile(r"tests/((?:test_|_)\w+)\.py")
 
 
-def dead_test_paths(text: str, allowed_missing: set[str]) -> set[str]:
-    """Paths tests/<name>.py in the text that lead to no file (minus the ones allowed to be missing)."""
+def dead_test_paths(text: str, allowed_missing: set[str], stay_in_dev: set[str]) -> set[str]:
+    """Paths tests/<name>.py in the text that lead to no file (minus the ones allowed to be missing), or to one that stays
+    in dev: in prod it leads nowhere, and only prod's own run said so."""
     found = {f"tests/{name}.py" for name in TEST_PATH.findall(text)}
-    return {path for path in found if not (PROJECT / path).is_file()} - allowed_missing
+    return {path for path in found if path in stay_in_dev or not (PROJECT / path).is_file()} - allowed_missing
 
 
 trap = "see " + "tests/" + "test_neexistuje.py and tests/_package.py"
-check(dead_test_paths(trap, set()) == {"tests/" + "test_neexistuje.py"},
-      f"a path to a test that does not exist is found, an existing one passes ({sorted(dead_test_paths(trap, set()))})")
+check(dead_test_paths(trap, set(), set()) == {"tests/" + "test_neexistuje.py"},
+      f"a path to a test that does not exist is found, an existing one passes ({sorted(dead_test_paths(trap, set(), set()))})")
+check(dead_test_paths(trap, set(), {"tests/_package.py"}) == {"tests/" + "test_neexistuje.py", "tests/_package.py"}, "a path to a test that stays in dev is found")
 # Dev-only files are missing in prod on purpose (FINISHED_DEV_ONLY names them). In dev every path must lead
 # to a file - DEV_ONLY of the sync script included: a stale entry there would quietly ship a renamed dev test to prod.
 allowed_missing = set() if SYNC_SCRIPT.is_file() else set(FINISHED_DEV_ONLY)
+stay_in_dev = dev_only if SYNC_SCRIPT.is_file() else set()
 import subprocess  # noqa: E402
 
 try:
@@ -886,7 +889,7 @@ else:
             text = path.read_text(encoding="utf-8")
         except (UnicodeDecodeError, OSError):
             continue
-        dead += [f"{name}: {p}" for p in sorted(dead_test_paths(text, allowed_missing))]
+        dead += [f"{name}: {p}" for p in sorted(dead_test_paths(text, allowed_missing, set() if name in stay_in_dev else stay_in_dev))]
     check(not dead, f"every path tests/<name>.py in the repo leads to a test that exists ({dead[:5]})")
 
 print()

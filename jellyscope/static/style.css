@@ -3489,8 +3489,10 @@ input[type="checkbox"].menu-toggle { display: none; }
 .modal-body {
     max-height: 70vh;
     overflow-y: auto;
-    /* Room for the scrollbar, so the text does not jump while filtering. */
-    padding-right: 4px;
+    /* Room for the scrollbar, so the text does not jump while filtering, and for the ring around a box the keyboard is on:
+       what sticks out of a scrolling box is cut off. */
+    padding: 4px;
+    margin: -4px 0 -4px -4px;
 }
 
 .modal-body .session { break-inside: avoid; }
@@ -3513,6 +3515,10 @@ input[type="checkbox"].menu-toggle { display: none; }
 }
 .modal-scrolling .modal-body { max-height: none; flex: 1; min-height: 0; }
 .modal-scrolling .modal-head { flex: none; }
+
+/* The accounts left out of the limit of a sign-in's length: names to tick beside each other, and the chosen ones on the card. */
+.account-boxes { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(180px, 100%), 1fr)); column-gap: 16px; align-content: start; }
+.account-boxes .switch span, .chosen-names { overflow-wrap: anywhere; min-width: 0; }
 
 /* A freshly made API key in a table row (macro key_cell). It is
    long (over 40 characters): it wraps anywhere, but the column does not drop below

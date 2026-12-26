@@ -129,6 +129,7 @@ GET /arr/{app} arr_page
 GET /arr/{app}/poster/{title_id} arr_poster
 GET /dashboard custom_dashboard
 GET /health health
+GET /health/session session
 GET /history history
 GET /history/new history_new
 GET /image/{item_id} item_image
@@ -218,6 +219,7 @@ POST /settings/accounts/keys settings_keys
 POST /settings/accounts/password account_password
 POST /settings/accounts/permissions settings_account_permissions
 POST /settings/accounts/role account_role
+POST /settings/accounts/sign-in-limit sign_in_limit
 POST /settings/api/key-limit api_key_limit
 POST /settings/api/token api_token_new
 POST /settings/api/token/disable api_token_disable

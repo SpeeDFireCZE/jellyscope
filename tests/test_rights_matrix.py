@@ -231,7 +231,7 @@ CARDS_ADDRESS = "/partials/cards?keys=" + ",".join(card.key for card in cards.AL
 # counts every play History?kind=music lists.
 NEW_PLAYS_ADDRESS = "/history/new?known=0&known_id=0&kind=music"
 # History with the kind chosen in the address: music and books only with "who listened" and "who read".
-ALWAYS_PAGES = ["/history", "/history?kind=music", "/history?kind=books", "/account", "/health",
+ALWAYS_PAGES = ["/history", "/history?kind=music", "/history?kind=books", "/account", "/health", "/health/session",
                 "/library/filmy?tab=activity", CARDS_ADDRESS, NEW_PLAYS_ADDRESS]
 # Addresses that belong to more areas: they open when at least one holds.
 # The Movies/Series switch by the Most watched card on the Overview calls it

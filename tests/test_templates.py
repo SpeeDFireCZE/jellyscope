@@ -33,7 +33,11 @@ Jinja environment and checks, without rendering:
       Browsers ignore autocomplete="off" there and fill the saved password of Jellyscope into the field of an
       API key - and the next Save stores it as the key;
   (n) a field with a visible label carries its words in its aria-label too: a person who controls the page by voice
-      says what they see (WCAG 2.5.3).
+      says what they see (WCAG 2.5.3);
+  (o) a form whose fields stand for rows of a list - it is drawn in a loop, its fields are, or they belong to it from a loop
+      elsewhere (form="...") - has autocomplete="off". A browser that comes Back to a page puts back what was ticked by the
+      order of the fields: a row made, deleted or moved meanwhile, and the ticks were somebody else's - a key limited to one
+      area showed "Everything", and its Save gave it that.
 
 Traps: every check runs once more over a temporary folder with planted faults and has to report
 each of them - a check that cannot fail would pass over anything.
@@ -390,6 +394,49 @@ def label_words_lost(texts: dict[str, str]) -> list[str]:
     return lost
 
 
+# Forms with rows the rule (o) does not hold for, and why: nothing goes astray in them.
+NAMED_ROWS = {"/settings/notifications/texts": "the messages are a fixed list",
+              "/settings/tasks": "every field is named after its task",
+              "/library/{{ library.id }}/archive/assign": "every field is named after its title"}
+_ATTRIBUTES = r"""(?:[^>"']|"[^"]*"|'[^']*')*"""
+_FIELD = re.compile(rf"""<(?:select|textarea|input(?!{_ATTRIBUTES}\stype="(?:hidden|submit)"))\b{_ATTRIBUTES}>""")
+
+
+def _blocks(text: str, name: str) -> list[tuple[int, int]]:
+    """(start, end) of every {% name ... %} ... {% endname %}, those one in another too."""
+    opened, found = [], []
+    for tag in re.finditer(rf"{{%-?\s*(end)?{name}\b", text):
+        if not tag.group(1):
+            opened.append(tag.start())
+        elif opened:
+            found.append((opened.pop(), tag.end()))
+    return found
+
+
+def moving_forms(texts: dict[str, str], named: dict[str, str] = NAMED_ROWS) -> list[str]:
+    """(o) Forms that send data, have fields for the rows of a list and let the browser put them back."""
+    texts = {name: re.sub(r"{#.*?#}", lambda m: re.sub(r"[^\n]", " ", m.group()), text, flags=re.S) for name, text in texts.items()}
+    macros = {(name, a, b): re.match(r"{%-?\s*macro\s+(\w+)", text[a:]).group(1)              # type: ignore[union-attr]
+              for name, text in texts.items() for a, b in _blocks(text, "macro")}
+    drawing = "|".join(sorted({macro for (name, a, b), macro in macros.items() if _FIELD.search(texts[name][a:b])})) or "$^"
+    repeated = {called for text in texts.values() for a, b in _blocks(text, "for") for called in re.findall(r"{{-?\s*(\w+)\(", text[a:b])}
+    found = []
+    for name, text in texts.items():
+        loops = _blocks(text, "for") + [(a, b) for (where, a, b), macro in macros.items() if where == name and macro in repeated]
+        fields = [m.start() for m in _FIELD.finditer(text)] + [m.start() for m in re.finditer(rf"{{{{-?\s*(?:{drawing})\(", text)]
+        from_afar = {one for a, b in loops for tag in _FIELD.findall(text[a:b]) for one in re.findall(r'\sform="([^"]+)"', tag)}
+        for form in re.finditer(rf"<form\b({_ATTRIBUTES})>.*?</form>", text, re.S):
+            tag, (a, b) = form.group(1), form.span()
+            action = (re.findall(r'action="([^"]*)"', tag) or [""])[0]
+            if 'method="post"' not in tag or 'autocomplete="off"' in tag or action in named:
+                continue
+            mine = [f for f in fields if a < f < b]
+            if (any(c < a and b < d for c, d in loops) and mine or any(a < c < f < d < b for c, d in loops for f in mine)
+                    or any(f'id="{one}"' in tag for one in from_afar)):
+                found.append(f"{name}:{text.count(chr(10), 0, a) + 1} {action}")
+    return found
+
+
 def english(name: str) -> bool:
     return any(fnmatch.fnmatch(name, pattern) for pattern in ENGLISH)
 
@@ -473,6 +520,9 @@ print()
 print("--- fields ---")
 check(not open_password_fields(texts), f"(m) every password field says what a password manager may do ({open_password_fields(texts)})")
 check(not label_words_lost(texts), f"(n) an aria-label keeps the words of the visible label ({label_words_lost(texts)})")
+check(not moving_forms(texts), f"(o) the browser puts nothing back into a form whose fields stand for rows ({moving_forms(texts)})")
+stale = sorted(set(NAMED_ROWS) - {one.partition(" ")[2] for one in moving_forms(texts, {})})
+check(not stale, f"no exception of (o) is stale ({stale})")
 
 print("--- comments in English ---")
 english_names = [name for name in texts if english(name)]
@@ -542,6 +592,18 @@ with tempfile.TemporaryDirectory() as folder:
                         '<label for="i">{{ _("From") }}</label><input id="i" aria-label="{{ _(\'From\') }} - {{ _(\'Hour\') }}">'}
     check(open_password_fields(fields) == ["f.html:1"], "(m) a password field with autocomplete off is found")
     check(label_words_lost(fields) == ["f.html:3 h"], "(n) an aria-label without the words of the label is found")
+    row, box = "{% for r in rows %}", '<input type="checkbox" name="b" value="{{ r }}">'
+    forms = {"in.html": f'{row}<form method="post" action="/in"><input type="hidden" name="id">{box}</form>{{% endfor %}}',
+             "holds.html": f'<form method="post" action="/holds">{row}{box}{{% endfor %}}</form>',
+             "macro.html": f'{{% macro one(r) %}}<form method="post" action="/macro">{box}</form>{{% endmacro %}}{row}{{{{ one(r) }}}}{{% endfor %}}',
+             "drawn.html": f'{row}<form method="post" action="/drawn">{{{{ boxes(r) }}}}</form>{{% endfor %}}', "boxes.html": f"{{% macro boxes(r) %}}{box}{{% endmacro %}}",
+             "afar.html": f'<form method="post" action="/afar" id="far"><input name="x"></form>{row}{box.replace(">", " form=" + chr(34) + "far" + chr(34) + ">")}{{% endfor %}}'}
+    check(sorted(moving_forms(forms)) == ["afar.html:1 /afar", "drawn.html:1 /drawn", "holds.html:1 /holds", "in.html:1 /in", "macro.html:1 /macro"],
+          f"(o) a form in a loop, one with a loop, of a macro, with fields of a macro and with fields elsewhere are found ({moving_forms(forms)})")
+    fine = {"off.html": forms["in.html"].replace("<form ", '<form autocomplete="off" '), "get.html": forms["holds.html"].replace("post", "get"),
+            "options.html": f'<form method="post"><select name="s">{row}<option>{{{{ r }}}}</option>{{% endfor %}}</select></form>',
+            "button.html": f'{row}<form method="post"><input type="hidden" name="id"><button>x</button></form>{{% endfor %}}'}
+    check(not moving_forms(fine), f"(o) one with the attribute, a filter, a list of options and a mere button are not ({moving_forms(fine)})")
     check(czech_comments("orphan.html", trap_texts["orphan.html"]) == ["orphan.html:1: č"],
           "(g) a Czech comment is found")
     check(not czech_comments("q.html", '{# the menu item "Přehled" and „Knihovna“ #}'),

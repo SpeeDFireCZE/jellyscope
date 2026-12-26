@@ -125,9 +125,10 @@
     <div class="card-head">
         <h2>{{ _("Signed-in devices") }}</h2>
     </div>
-    <p class="card-note">{{ _("Signed in somewhere you no longer use, or on a device you lost? Sign out everywhere else; this device stays signed in.") }}</p>
+    <p class="card-note">{{ _("Signed in somewhere you no longer use, or on a device you lost? Sign out everywhere else; this device stays signed in.") }}
+        {% if lasts_until %}{{ _("This sign-in lasts until {time} at the longest. 14 days without a visit end it too.").format(time=lasts_until | datetime) }}{% endif %}</p>
     <form method="post" action="/account/sign-out-others">
-        <div class="btn-row">
+        <div class="btn-row" style="margin-top:12px">
             <button data-keep-scroll class="btn" type="submit">{{ _("Sign out other devices") }}</button>
         </div>
     </form>

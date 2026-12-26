@@ -97,17 +97,23 @@ templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
 def asked_by_the_page(request: Request) -> bool:
     """Is this a request the page sends by itself - its scripts', the clock's /health, a picture - not a page a person
     opens? Such an answer must not touch the session cookie: the browser keeps the one that came last, and this one may
-    have left before another tab got a newer one."""
+    have left before another tab got a newer one. (Only /health/session does, once a day.)"""
     return ("x-requested-with" in request.headers or request.url.path == "/health"
             or request.headers.get("accept", "").startswith("image/"))
 
 
 def _drop_session(request: Request) -> None:
-    """The sign-in in the cookie holds no more. The cookie is deleted with a page a person opens only."""
+    """The sign-in in the cookie holds no more. It is forgotten with a page a person opens only, and the sign-in page they
+    land on says so (sign_in_page)."""
     if asked_by_the_page(request):
         request.scope["session"] = Session()        # nothing is sent back
-    else:
-        request.session.clear()
+        return
+    request.session.clear()
+    if request.method in ("GET", "HEAD"):
+        _flash(request, "Your sign-in has expired")
+    elif not request.url.path.startswith("/login"):
+        # A form sent after the end: what was typed is gone, so nobody should think it was saved.
+        _flash(request, "Your sign-in has expired - nothing was saved.")
 
 
 def current_account(request: Request) -> dict[str, Any] | None:
@@ -135,8 +141,8 @@ def current_account(request: Request) -> dict[str, Any] | None:
     # The record and the account in one lookup.
     account = web_sessions.account_of(token)
     if account is None or str(account["id"]) != str(account_id):
-        # No live record: signed out (maybe in another copy of this cookie), unused for too
-        # long, the account deleted - or a cookie from before the records, which signs in once more.
+        # No live record: signed out (maybe in another copy of this cookie), unused for too long, over the limit
+        # since the sign-in, the account deleted - or a cookie from before the records, which signs in once more.
         _drop_session(request)
         account = None
     elif request.session.get("fingerprint") != accounts.session_fingerprint(account):
@@ -165,7 +171,8 @@ def start_session(request: Request, account: dict[str, Any]) -> None:
     you their session ID before you sign in and then "rides along" in it. The new one gets a
     record of its own (web_sessions). And the password's fingerprint must not be missing -
     current_account() ends a session without it at once, so a path that forgot it would
-    silently sign the person out.
+    silently sign the person out. Only for somebody who has just proved who they are: the days of the limit begin here
+    (web_sessions.limit_days).
     """
     web_sessions.end(request.session.get(web_sessions.COOKIE_KEY))
     request.session.clear()
@@ -256,10 +263,15 @@ class StaleForm(Exception):
 
 
 def sign_in_page(request: Request, error: str | None = None, status: int = 200, username: str = "") -> Response:
-    """The sign-in page, with what went wrong (web/login.py and the demo's web/demo_sign_in.py)."""
-    return templates.TemplateResponse(
-        request, "login.html", {"error": error, "username": username, "jellyfin_login": access.login_enabled()},
+    """The sign-in page, with what went wrong (web/login.py and the demo's web/demo_sign_in.py).
+
+    It takes the word a dropped sign-in left (_drop_session) - with a page a person opens, not with a request a page sends by
+    itself. A page with the word is not kept by the browser: Back would say "expired" to somebody signed in again."""
+    flash = None if asked_by_the_page(request) else request.session.pop("flash", None)
+    response = templates.TemplateResponse(
+        request, "login.html", {"error": error, "username": username, "jellyfin_login": access.login_enabled(), "flash": flash},
         status_code=status)
+    return _no_cache(response) if flash else response
 
 
 def require_login(request: Request) -> dict[str, Any]:
@@ -269,18 +281,20 @@ def require_login(request: Request) -> dict[str, Any]:
         # /setup on the very first run - no account exists yet.
         raise HTTPException(status_code=307, headers={"Location": "/login" if accounts.any_exists() else "/setup"})
     _markers_at_start(request, account)
-    _renew_cookie(request)
+    if request.method == "GET" and not asked_by_the_page(request):
+        _renew_cookie(request)
     return account
 
 
 def _renew_cookie(request: Request) -> None:
-    """The cookie lives as long as the record on the server: sent again once a day, with a page a person opens.
+    """The cookie lives as long as the record on the server: sent again once a day, with a page a person opens or to one that
+    stands open and asks for it (/health/session, web/status.py).
 
     SessionMiddleware sends it only with a changed session, so whoever only looked was signed out two weeks after the
     last change of it, though they came every day (the audit of 22 Dec 2026).
     """
     today = date.today().isoformat()
-    if request.method == "GET" and not asked_by_the_page(request) and request.session.get("renewed") != today:
+    if request.session.get("renewed") != today:
         request.session["renewed"] = today
 
 
@@ -1074,11 +1088,11 @@ def _new_key(request: Request, key: str) -> dict[str, Any] | None:
 
 
 def _no_cache(response: Response) -> Response:
-    """A page the browser must not keep - the whole API key is in it.
+    """A page the browser must not keep: with a whole API key in it, or the word that a sign-in has expired.
 
     Without it the Back button would return it from the cache (bfcache) with the
     key, even after signing out on a shared computer. The key is to show only
-    once.
+    once, the word only until the person signs in.
     """
     response.headers["Cache-Control"] = "no-store"
     return response

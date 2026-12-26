@@ -11,7 +11,10 @@ its record exists and the fingerprint still fits (both must hold); signing out d
 the checks that end a session (a changed password, an account disabled in Jellyfin, Jellyfin sign-in switched
 off for viewers). A deleted account takes its records with it (ON DELETE CASCADE).
 
-A record lives as long as the cookie did: LIFETIME_SECONDS since it was last used. Every request looks it up
+A record lives LIFETIME_SECONDS since it was last used, as the cookie does, and at the longest the administrator's
+number of days since the person signed in (limit_setting): a stolen session somebody keeps using ends too. An account
+the administrator left out of that (accounts.keep_signed_in: a service account, a screen on a wall) has the first rule
+only. What begins the days again is proving who one is - a sign-in, a changed password. Every request looks the record up
 once by the primary key and writes nothing - the time of the last use moves at most every TOUCH_SECONDS:
 SQLite has a single writer, and an image or a style is a request too. Expired records are cleaned at start and
 by the quick refresh (tasks._run_recent); one that nobody cleaned yet is refused all the same.
@@ -38,6 +41,10 @@ COOKIE_KEY = "session_token"
 LIFETIME_SECONDS = 14 * 24 * 3600
 # The time of the last use moves at most this often.
 TOUCH_SECONDS = 300
+# The limit since the sign-in (Settings → Accounts): on, and after how many days.
+LIMIT_ENABLED = "session_limit_enabled"
+LIMIT_DAYS = "session_limit_days"
+LIMIT_DEFAULT, LIMIT_MIN, LIMIT_MAX = 30, 1, 365
 # How long a write on the side waits for another writer's lock before it is skipped.
 SIDE_WRITE_WAIT_MS = 200
 
@@ -85,6 +92,21 @@ def side_write(sql: str, params: Any) -> bool:
     return _write(sql, params, best_effort=True, in_request=True) > 0
 
 
+def limit_setting() -> tuple[bool, int]:
+    """The limit since the sign-in as saved: (on, how many days). Both of one moment: "on" from before a save with the
+    number from after it would end a sign-in for good."""
+    enabled, days = db.get_settings_together(LIMIT_ENABLED, LIMIT_DAYS)
+    return enabled != "0", max(LIMIT_MIN, min(LIMIT_MAX, int(days))) if days.isdecimal() else LIMIT_DEFAULT
+
+
+def limit_days(account: dict[str, Any] | None = None) -> int:
+    """After how many days since signing in everybody signs in again, however often they come; 0 = never - for an
+    `account` the administrator left out too."""
+    enabled, days = limit_setting()
+    # .get: a restored backup of 1.10.2 has no such column until the restart, and somebody may be signing in already.
+    return days if enabled and not (account or {}).get("keep_signed_in") else 0
+
+
 def create(account_id: int) -> str:
     """A record of a new sign-in. Returns the token for the cookie - the only place it is kept."""
     token = secrets.token_urlsafe(32)
@@ -95,21 +117,52 @@ def create(account_id: int) -> str:
     return token
 
 
+def keep_only(token: Any, account_id: int) -> tuple[str, int] | None:
+    """Ends every other session of the account. This one goes on under a new token - its own record, so its days since the
+    sign-in go on too. Returns (the new token, how many others ended).
+
+    One transaction, and None when this session has ended meanwhile: another request of it was faster, or somebody ended it.
+    A new record written then would begin the days again without anybody proving who they are - two requests at once
+    gave a stolen session as many days as it wanted (the review of 25 Dec 2026).
+    """
+    if not isinstance(token, str) or not token:
+        return None
+    fresh = secrets.token_urlsafe(32)
+    with db.connect() as conn:
+        if not conn.execute("UPDATE web_sessions SET token_hash = ? WHERE token_hash = ? AND account_id = ?",
+                            (_hash(fresh), _hash(token), account_id)).rowcount:
+            return None
+        others = conn.execute("DELETE FROM web_sessions WHERE account_id = ? AND token_hash <> ?", (account_id, _hash(fresh)))
+    return fresh, int(others.rowcount or 0)
+
+
+def lasts_until(token: Any, account: dict[str, Any]) -> str:
+    """The moment the limit ends this session of the account (UTC, db.TIME_FORMAT). "" = there is no limit for it, or no
+    such session."""
+    days = limit_days(account)
+    if not days or not isinstance(token, str) or not token:
+        return ""
+    since = db.query_value("SELECT created_at FROM web_sessions WHERE token_hash = ?", (_hash(token),))
+    return (datetime.strptime(str(since), db.TIME_FORMAT) + timedelta(days=days)).strftime(db.TIME_FORMAT) if since else ""
+
+
 def account_of(token: Any) -> dict[str, Any] | None:
     """The account whose live record the token is - one lookup by the primary key. None = no such session.
 
     The account's row comes in the same query, so a request asks the database once. An expired record is
-    deleted here; a used one is touched only when TOUCH_SECONDS passed since the last time.
+    deleted here, unused for too long or over the limit since the sign-in; a used one is touched only when
+    TOUCH_SECONDS passed since the last time.
     """
     if not isinstance(token, str) or not token:
         return None
     token_hash = _hash(token)
-    row = db.query_one("SELECT s.last_used_at AS session_last_used_at, a.* FROM web_sessions s"
+    row = db.query_one("SELECT s.created_at AS session_created_at, s.last_used_at AS session_last_used_at, a.* FROM web_sessions s"
                        " JOIN accounts a ON a.id = s.account_id WHERE s.token_hash = ?", (token_hash,))
     if row is None:
         return None
-    last_used = str(row.pop("session_last_used_at") or "")
-    if last_used < _cutoff(LIFETIME_SECONDS):
+    signed_in, last_used = str(row.pop("session_created_at") or ""), str(row.pop("session_last_used_at") or "")
+    days = limit_days(row)
+    if last_used < _cutoff(LIFETIME_SECONDS) or (days and signed_in < _cutoff(days * 86400)):
         end(token, best_effort=True, in_request=True)
         return None
     if last_used < _cutoff(TOUCH_SECONDS):
@@ -156,9 +209,14 @@ def reset() -> None:
 
 
 def clean_up(at_most: int | None = None) -> int:
-    """Deletes the records unused for longer than their life - on the side, skipped under a lock. Returns how many.
+    """Deletes the records unused for longer than their life and those over the limit since the sign-in - on the side,
+    skipped under a lock. Returns how many. Called as soon as the limit is saved too: what a lower number ended must not
+    open again when the number is raised.
     `at_most` = no more than that many stay, the ones used last (a public demo, where anybody signs in)."""
-    ended = _write("DELETE FROM web_sessions WHERE last_used_at < ?", (_cutoff(LIFETIME_SECONDS),), best_effort=True)
+    days = limit_days()
+    ended = _write("DELETE FROM web_sessions WHERE last_used_at < ?"
+                   " OR (created_at < ? AND account_id IN (SELECT id FROM accounts WHERE keep_signed_in IS NULL))",
+                   (_cutoff(LIFETIME_SECONDS), _cutoff(days * 86400) if days else ""), best_effort=True)
     if at_most is not None:
         ended += _write("DELETE FROM web_sessions WHERE token_hash NOT IN"
                         " (SELECT token_hash FROM web_sessions ORDER BY last_used_at DESC, created_at DESC LIMIT ?)", (at_most,), best_effort=True)

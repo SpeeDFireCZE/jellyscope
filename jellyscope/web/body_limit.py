@@ -58,7 +58,8 @@ def _declared_length(scope: dict[str, Any]) -> int:
 
 
 async def _answer(scope: dict[str, Any], receive: Any, send: Any) -> None:
-    """The administrator's upload goes back to Import with the reason, as when the route measured it; else 413."""
+    """The administrator's upload goes back to Import with the reason, as when the route measured it, or to signing in when
+    the sign-in has ended; else 413."""
     request = Request(scope)
     account = (await asyncio.to_thread(current_account, request) or {}) if scope["path"] in UPLOAD_PATHS else {}
     if account.get("is_admin"):
@@ -68,6 +69,9 @@ async def _answer(scope: dict[str, Any], receive: Any, send: Any) -> None:
         finally:
             i18n.reset_account_language(token)
         response: Any = RedirectResponse(BACK_TO_IMPORT, status_code=303)
+    elif scope["path"] in UPLOAD_PATHS and request.session.get("flash"):
+        # The administrator's sign-in has just ended (base._drop_session): the file may be all right, the sign-in page says why.
+        response = RedirectResponse("/login", status_code=303)
     else:
         response = PlainTextResponse(i18n.translate("The request is too large."), status_code=413)
     await response(scope, receive, send)

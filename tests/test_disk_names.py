@@ -124,7 +124,7 @@ admin, reader = sign_in("admin"), sign_in("reader")
 def window_form(disk: str) -> dict[str, str]:
     """The hidden fields of a physical disk's window as the Library page draws them - what the browser sends."""
     page = admin.get("/library").text
-    for form_html in re.findall(r'<form method="post" action="/library/disks/capacity">(.*?)</form>', page, re.S):
+    for form_html in re.findall(r'<form method="post" action="/library/disks/capacity"[^>]*>(.*?)</form>', page, re.S):
         hidden = dict(re.findall(r'<input type="hidden" name="([^"]+)" value="([^"]*)"', form_html))
         if hidden.get("disk") == disk:
             return hidden
@@ -168,7 +168,7 @@ print("--- E) a rename keeps a manual capacity (the window rounds it to four pla
 def capacity_in_window(action: str, hidden_name: str, hidden_value: str) -> dict[str, str]:
     """The capacity and unit a disk's window shows, plus its hidden fields - what saving it sends back."""
     page = admin.get("/library").text
-    for form_html in re.findall(rf'<form method="post" action="{action}">(.*?)</form>', page, re.S):
+    for form_html in re.findall(rf'<form method="post" action="{action}"[^>]*>(.*?)</form>', page, re.S):
         hidden = dict(re.findall(r'<input type="hidden" name="([^"]+)" value="([^"]*)"', form_html))
         if hidden.get(hidden_name) == hidden_value:
             value = re.search(r'<input[^>]*name="capacity"[^>]*value="([^"]*)"', form_html, re.S)

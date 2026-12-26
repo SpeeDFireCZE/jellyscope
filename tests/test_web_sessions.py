@@ -388,6 +388,7 @@ def at_moved(seconds: float = 0.0) -> str:
 
 signature.TimestampSigner.get_timestamp = lambda self: int(real_time() + moved[0])          # type: ignore[method-assign]
 db.utcnow, web_sessions._cutoff, web_base.date = at_moved, at_moved, Day                    # type: ignore[assignment, misc]
+db.set_setting(web_sessions.LIMIT_ENABLED, "0")         # the limit since the sign-in is another matter (tests/test_sign_in_limit.py)
 accounts.create("daily", "dailypassword")
 everyday, seldom = login("daily", "dailypassword"), login("daily", "dailypassword")
 sent = 0
@@ -404,8 +405,24 @@ check(answers == {200} and 28 <= sent <= 32, f"a page every five hours for a mon
 check(seldom.get("/account", follow_redirects=False).headers.get("location") == "/login", "somebody who did not come for a month signs in again")
 moved[0] += 24 * 3600
 asked_by_itself = [everyday.get("/partials/now-playing", headers={"X-Requested-With": "fetch"}), everyday.get("/image/nothing", headers={"Accept": "image/avif,*/*;q=0.8"})]
-check(not any("set-cookie" in answer.headers for answer in asked_by_itself) and "set-cookie" in everyday.get("/account").headers,
+opened = everyday.get("/account", follow_redirects=False)
+check(not any("set-cookie" in answer.headers for answer in asked_by_itself) and opened.status_code == 200 and "set-cookie" in opened.headers,
       "a new day begins with a card or a picture: only the page a person opens sends the cookie")
+# A screen on a wall, its account left out of the limit (Settings → Accounts, Do not sign out): nobody opens a page there, so
+# the page asks for the cookie itself once a day (app.js).
+db.set_setting(web_sessions.LIMIT_ENABLED, "1")
+accounts.create("screen", "screenpassword")
+accounts.save_keep_signed_in(next(row for row in accounts.all_accounts() if row["username"] == "screen"), True)
+hung, wall, by_the_page = moved[0], login("screen", "screenpassword"), {"headers": {"X-Requested-With": "fetch"}, "follow_redirects": False}
+answers, sent = set(), 0
+for hour in range(6, 24 * 60, 6):
+    moved[0] = hung + hour * 3600
+    answers.add(wall.get("/partials/now-playing", **by_the_page).status_code)
+    if hour % 24 == 0:
+        again = [wall.get("/health/session", **by_the_page) for _ in range(2)]
+        answers |= {answer.status_code for answer in again}
+        sent += sum("set-cookie" in answer.headers for answer in again)
+check(answers == {200} and 58 <= sent <= 60, f"a page that stands open on a screen: signed in after two months, the cookie sent once a day ({answers}, {sent})")
 moved[0] = 0.0
 signature.TimestampSigner.get_timestamp = real_stamp                                        # type: ignore[method-assign]
 db.utcnow, web_sessions._cutoff, web_base.date = real_utcnow, real_cutoff, real_date        # type: ignore[assignment, misc]
@@ -420,14 +437,18 @@ for what, address, form in (("the password changed", "/account/password", {"curr
     before = me.cookies.get(COOKIE)
     me.post(address, data=form)
     late = TestClient(web.app)
-    late.cookies.set(COOKIE, before)
+    late.cookies.set(COOKIE, before, domain="testserver.local")        # as if this server had sent it: the next one replaces it
     answer = late.get("/health")
     picture = late.get("/image/nothing", headers={"Accept": "image/avif,image/webp,*/*;q=0.8"}, follow_redirects=False)
-    check(set(answer.json()) == {"status", "started_at"} and "set-cookie" not in answer.headers and "set-cookie" not in picture.headers,
+    cookie_again = late.get("/health/session", **by_the_page)
+    check(set(answer.json()) == {"status", "started_at"} and cookie_again.headers.get("location") == "/login"
+          and not any("set-cookie" in one.headers for one in (answer, picture, cookie_again)),
           f"{what}: a late request of another tab is refused and leaves the browser's new cookie alone ({answer.headers.get('set-cookie')})")
     check(me.get("/account", follow_redirects=False).status_code == 200 and phone.get("/account", follow_redirects=False).headers.get("location") == "/login",
           f"{what}: this browser stays signed in, the others do not")
-    check("null" in (late.get("/account", follow_redirects=False).headers.get("set-cookie") or ""), f"{what}: a page a person opens with the old cookie does delete it")
+    late.get("/account", follow_redirects=False)
+    check(list(session_of(late)) == ["flash"], f"{what}: a page a person opens with the old cookie takes the sign-in out of it, only the word why stays")
+    check("null" in (late.get("/login").headers.get("set-cookie") or ""), f"{what}: ... and the sign-in page deletes it")
 
 print()
 print(f"DONE - failures: {failures}")

@@ -102,9 +102,10 @@ function onClick(selector, handler) {
         if (form.getAttribute("method") !== "post" || ALLOWED.indexOf(whereTo) !== -1) { return; }
 
         event.preventDefault();
-        // Into the open window, when the form is in one: a window is in the top layer and the message
-        // on the page would stay under its dimmed backdrop (the same trap as with the value tooltip).
-        (form.closest("dialog[open]") || document.body).appendChild(flash);
+        // Into the open window, when there is one: a window is in the top layer and the message on the
+        // page would stay under its dimmed backdrop (the same trap as with the value tooltip). The form
+        // itself may lie outside it (form="...", the accounts not to be signed out).
+        (document.querySelector("dialog[open]") || document.body).appendChild(flash);
         flash.textContent = TEXTS.demo;
         flash.classList.add("shown");
         clearTimeout(timer);
@@ -1001,7 +1002,8 @@ function repeated(initial, ask, changed) {
                 errors += 1;
                 if (errors >= ERRORS_IN_A_ROW) { rhythm(Math.max(seconds, AFTER_FAILURE)); }
             })
-            .finally(function () { running = false; });
+            // Not finally(): a television of 2018 does not know it, and its page asked once and never again.
+            .then(function () { running = false; });
     }
 
     var asking = {
@@ -1032,6 +1034,22 @@ function startAsking() {
     window.addEventListener("focus", allOf);
     window.addEventListener("online", allOf);
 }
+
+// Once a day every open page asks for the sign-in's cookie again, one that shows nothing alive too: the cookie lives 14 days
+// and otherwise comes only with an opened page, so a screen on a wall was signed out though it was in use all the time
+// (web/status.py, /health/session).
+(function () {
+    var renewed = Date.now();
+    repeated(3600, function () {
+        if (Date.now() - renewed < 24 * 3600 * 1000) { return Promise.resolve(); }
+        return fetch("/health/session", {
+            headers: { "X-Requested-With": "fetch" },
+            cache: "no-store"
+        }).then(function (r) {
+            if (r.ok && !r.redirected) { renewed = Date.now(); }
+        });
+    });
+})();
 
 // ------------------------------------------------------------------
 // The "Now playing" card refreshes itself
@@ -1449,7 +1467,7 @@ function startAsking() {
         }
     }
 
-    // The sign-in has expired (14 days, signed out in another tab, a disabled account): one bar at the top says
+    // The sign-in has expired (14 days unused, the limit since signing in, signed out in another tab, a disabled account): one bar at the top says
     // so and the asking stops - otherwise the cards would stand still without a word.
     function expire() {
         markersAsking.stop();
@@ -2327,9 +2345,6 @@ function startAsking() {
                 .replace("{n}", playback.toLocaleString(LANGUAGE));
             showStep(true);
         });
-        /* On returning to the page the browser can restore the ticks -
-           the count on the button has to be right at once. */
-        align();
     });
 
     /* A click on the dimmed backdrop closes. The browser reports a click on

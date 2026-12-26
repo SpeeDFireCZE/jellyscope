@@ -154,6 +154,8 @@
     "account %s no longer exists in Jellyfin, but it is the last administrator, so it stays": "la cuenta %s ya no existe en Jellyfin, pero es el último administrador, así que se queda",
     "account %s is no administrator in Jellyfin any more, but it is the last administrator here, so it keeps the rights": "la cuenta %s ya no es administrador en Jellyfin, pero es el último administrador aquí, así que conserva los permisos",
     "account %s: rights %s": "cuenta %s: permisos %s",
+    "account %s is left out of the limit of a sign-in's length": "la cuenta %s queda fuera del límite de duración de la sesión",
+    "the limit of a sign-in's length holds for account %s again": "el límite de duración de la sesión vuelve a valer para la cuenta %s",
     "accounts without a user in Jellyfin removed: %s": "eliminadas las cuentas sin usuario en Jellyfin: %s",
     "demo data generated again: %s titles, %s playbacks": "datos de la demo generados de nuevo: %s títulos, %s reproducciones",
     "refreshing the demo data failed": "la renovación de los datos de la demo ha fallado",
