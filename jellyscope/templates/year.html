@@ -17,7 +17,8 @@
    viewers it shows only the place (the top five) or the share of viewers with less (the rest) - stats/year.py never
    gives both - and the titles the viewer saw first. A number that counts up carries data-count (the value) and
    data-shown (the value as the page writes it) - the script replaces data-shown in the text while counting, so the
-   word form next to it stays right. -#}
+   word form next to it stays right.
+   Every sentence says a year by its number: the story is read in January too, when "this year" is another one. -#}
 {%- from "_macros.html" import head -%}
 {%- set months = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October",
                   "November", "December"] -%}
@@ -43,7 +44,7 @@
     {%- elif story.hours < 500 -%}{%- set hours_quip = _("The server earned its electricity.") -%}
     {%- else -%}{%- set hours_quip = _("The server barely got a night off.") -%}{%- endif -%}
 {%- else -%}
-    {%- if story.hours < 10 -%}{%- set hours_quip = _("Just a few moments this year - the screen got some rest.") -%}
+    {%- if story.hours < 10 -%}{%- set hours_quip = _("Just a few moments - the screen got some rest.") -%}
     {%- elif story.hours < 50 -%}{%- set hours_quip = _("A handful of proper evenings.") -%}
     {%- elif story.hours < 150 -%}{%- set hours_quip = _("The couch knows your shape by now.") -%}
     {%- elif story.hours < 500 -%}{%- set hours_quip = _("That is practically a second job.") -%}
@@ -81,7 +82,7 @@
 
 <section class="year-slide year-theme-gold year-in-wipe" data-slide="hours" data-tone="light">
     <div class="year-marquee" aria-hidden="true"></div>
-    <h2>{{ _("Played on the server this year") if server else _("In front of the screen this year") }}</h2>
+    <h2>{{ (_("Played on the server in {year}") if server else _("In front of the screen in {year}")).format(year=year) }}</h2>
     {{ counted(rounded_hours, hours_text, " year-punch") }}
     {% set whole_days = (story.hours // 24) | int %}
     {% if whole_days >= 1 %}<p class="year-line">{{ (_("That is more than {days}.") if story.hours > whole_days * 24 else _("That is {days}.")).format(days=_n("{n} days", whole_days)) }}</p>{% endif %}
@@ -90,7 +91,7 @@
 
 <section class="year-slide year-theme-blue year-in-rise" data-slide="plays" data-tone="dark">
     <div class="year-filmstrip" aria-hidden="true"></div>
-    <h2>{{ _("Plays this year") }}</h2>
+    <h2>{{ _("Plays in {year}").format(year=year) }}</h2>
     {{ counted(story.plays, _n("{n} plays", story.plays), " year-punch") }}
     <p class="year-line">{{ _n("{n} titles", story.titles) }}</p>
     <p class="year-quip">{{ plays_quip }}</p>
@@ -182,7 +183,7 @@
             {% if server and story.first.who %}<p class="year-ticket-who">{{ _("Played by {name}").format(name=story.first.who) }}</p>{% endif %}
         </div>
         <div class="year-ticket year-ticket-last">
-            <p class="year-ticket-label">{{ _("The last one so far") }}</p>
+            <p class="year-ticket-label">{{ _("The last one") }}</p>
             <p class="year-ticket-title">{{ story.last.title }}</p>
             <p class="year-ticket-date">{{ story.last.at | date }}</p>
             {% if server and story.last.who %}<p class="year-ticket-who">{{ _("Played by {name}").format(name=story.last.who) }}</p>{% endif %}
@@ -217,12 +218,12 @@
     {% if standing %}<p class="year-big year-big-text">{{ standing }}</p>{% endif %}
     {% if story.rank == 1 %}{% set others_quip = _("Gold medal in watching.") %}
     {% elif story.rank and story.rank <= 3 %}{% set others_quip = _("On the podium.") %}
-    {% elif story.rank %}{% set others_quip = _("Just off the podium - next year?") %}
+    {% elif story.rank %}{% set others_quip = _("Just off the podium. Maybe in {year}?").format(year=year + 1) %}
     {% elif story.above_percent and story.above_percent >= 50 %}{% set others_quip = _("Ahead of most of the crowd.") %}
     {% else %}{% set others_quip = _("Quality over quantity.") %}{% endif %}
     <p class="year-quip">{{ others_quip }}</p>
     {% if story.firsts %}
-    <p class="year-label">{{ _("This year these started on the server with you first:") }}</p>
+    <p class="year-label">{{ _("In {year} these started on the server with you first:").format(year=year) }}</p>
     <ul class="year-list">{% for title in story.firsts %}<li><span class="year-list-name">{{ title }}</span></li>{% endfor %}</ul>
     {% endif %}
 </section>
@@ -230,17 +231,18 @@
 
 {% if story.last_year_hours %}
 {% set change = ((story.hours - story.last_year_hours) / story.last_year_hours * 100) | round | int %}
+{% set before = year - 1 %}
 <section class="year-slide year-theme-pink year-in-wipe-up" data-slide="last_year" data-tone="light">
-    <h2>{{ _("Compared with last year") }}</h2>
+    <h2>{{ _("Compared with {year}").format(year=before) }}</h2>
     <div class="year-arrow {{ 'year-arrow-up' if change > 0 else ('year-arrow-down' if change < 0 else 'year-arrow-flat') }}" aria-hidden="true"></div>
     <p class="year-big year-big-text">
-        {% if change > 0 %}{{ _("{percent} % more than last year").format(percent=change) }}
-        {% elif change < 0 %}{{ _("{percent} % less than last year").format(percent=-change) }}
-        {% else %}{{ _("As much as last year") }}{% endif %}
+        {% if change > 0 %}{{ _("{percent} % more than in {year}").format(percent=change, year=before) }}
+        {% elif change < 0 %}{{ _("{percent} % less than in {year}").format(percent=-change, year=before) }}
+        {% else %}{{ _("As much as in {year}").format(year=before) }}{% endif %}
     </p>
-    <p class="year-line">{{ _("Last year: {hours}").format(hours=story.last_year_hours | hours) }}</p>
-    {% if change > 0 %}<p class="year-quip">{{ _("This year the volume went up.") }}</p>
-    {% elif change < 0 %}<p class="year-quip">{{ _("A calmer year than the last one.") }}</p>{% endif %}
+    <p class="year-line">{{ _("In {year}: {hours}").format(year=before, hours=story.last_year_hours | hours) }}</p>
+    {% if change > 0 %}<p class="year-quip">{{ _("The volume went up.") }}</p>
+    {% elif change < 0 %}<p class="year-quip">{{ _("A calmer year than the one before.") }}</p>{% endif %}
 </section>
 {% endif %}
 
@@ -267,14 +269,14 @@
     for the others, one for the server. The coming year is counted from the year, so the slide holds every year. -#}
 {% set coming = year + 1 %}
 {% if server %}{% set toast = _("More films, more shows, more evenings together in {year}.") %}
-{% elif story.rank == 1 %}{% set toast = _("First place this year. In {year}, defend it.") %}
+{% elif story.rank == 1 %}{% set toast = _("First place. In {year}, defend it.") %}
 {% elif story.rank == 2 %}{% set toast = _("So close to first. In {year}, go and take it.") %}
-{% elif story.rank == 3 %}{% set toast = _("Bronze this year. In {year}, aim for gold.") %}
-{% elif story.rank == 4 %}{% set toast = _("Fourth this year - in {year} the podium is one step away.") %}
-{% elif story.rank == 5 %}{% set toast = _("Fifth this year - in {year}, climb higher.") %}
+{% elif story.rank == 3 %}{% set toast = _("Bronze. In {year}, aim for gold.") %}
+{% elif story.rank == 4 %}{% set toast = _("Fourth place - in {year} the podium is one step away.") %}
+{% elif story.rank == 5 %}{% set toast = _("Fifth place - in {year}, climb higher.") %}
 {% elif story.above_percent and story.above_percent >= 70 %}{% set toast = _("Ahead of nearly everyone. In {year}, the top five are waiting.") %}
 {% elif story.above_percent and story.above_percent >= 40 %}{% set toast = _("Right in the thick of it. In {year}, pull ahead.") %}
-{% else %}{% set toast = _("A fresh year, a fresh watchlist - see you in {year}.") %}{% endif %}
+{% else %}{% set toast = _("A fresh year, a fresh watchlist - {year} is yours.") %}{% endif %}
 <section class="year-slide year-theme-ink year-in-burst" data-slide="next_year" data-tone="dark">
     <div class="year-fireworks" aria-hidden="true"><span></span><span></span><span></span></div>
     <h2>{{ _("Here's to {year}!").format(year=coming) }}</h2>

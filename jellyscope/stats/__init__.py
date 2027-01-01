@@ -18,7 +18,7 @@ The package by topic (jellyscope/stats/), in the order of dependencies - a modul
 * `titles` - Grouping plays into titles (a series, a movie) and the most watched titles.
 * `genres` - The genres of movies and series: watched by genre, and the library by genre.
 * `viewers` - Viewers: summaries by viewer, the viewer table, a viewer's detail.
-* `year` - The Year in review: a viewer's year and the server's year, open from 15 to 31 December.
+* `year` - The Year in review: a viewer's year and the server's year, open around New Year.
 * `play_history` - The play history: filters, the page and the API.
 * `tech` - The library's technique: resolution, codecs, dynamic range.
 * `library_page` - The library by titles: rows, a series' detail, the tiles and the library's activity.
@@ -111,8 +111,11 @@ from .genres import (
     watched_genres,
 )
 from .year import (
+    YEAR_CLOSES,
+    YEAR_OPENS,
     available_year,
     has_year,
+    history_for_year,
     server_has_year,
     server_year,
     viewer_year,
@@ -391,6 +394,6 @@ __all__ = [
     "tech_coverage", "title_files", "title_items", "title_key", "top_items", "top_users", "transcode_condition",
     "transcode_speed", "type_label", "user_detail", "user_table",
     "video_library_genres", "watched_genres",
-    "available_year", "has_year", "server_has_year", "server_year", "viewer_year", "year_subject",
+    "YEAR_CLOSES", "YEAR_OPENS", "available_year", "has_year", "history_for_year", "server_has_year", "server_year", "viewer_year", "year_subject",
     "video_range_breakdown", "viewer_countries", "watching_locations", "watching_only", "whole_history_period",
 ]

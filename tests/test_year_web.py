@@ -133,7 +133,7 @@ check(len(themes) == len(slides) and all(a != b for a, b in zip(themes, themes[1
 entrances = re.findall(r'<section class="year-slide[^"]*\byear-in-([a-z-]+)\b[^"]*" data-slide="[a-z_]+"', story.text)
 check(len(entrances) == len(slides) and all(a != b for a, b in zip(entrances, entrances[1:]))
       and len(set(entrances)) >= len(slides) - 1, "every step comes in its own way, never two alike in a row", repr(entrances))
-check("Just a few moments this year" in story.text and "Just one more episode" in story.text,
+check("Just a few moments - " in story.text and "Just one more episode" in story.text,
       "the lines answer the numbers: four hours are a few moments, three episodes are just one more")
 check("&lt;b&gt;Heat&lt;/b&gt;" in story.text and "<b>Heat</b>" not in story.text, "a title is written as text")
 check(not any(word in story.text for word in ("Beata", "Cyril", "u-b", "u-c")), "nothing of the other viewers")
@@ -284,6 +284,13 @@ admin.post("/settings/interface", data={"ui_events": "1", "ui_year_review": "1"}
 check(adam.get("/users/u-a/year/2026").status_code == 200, "switched on again: the year is back")
 
 print("--- outside the window ---")
+db.set_setting("ui_language", "cs")
+db.forget_settings()
+on(date(2027, 1, 2))
+closed = html.unescape(admin.get("/year/2026").text)
+check("Rok v kostce tu teď není." in closed, "the address of a closed year says so in the reader's language", closed[closed.find("404"):][:200])
+db.set_setting("ui_language", "en")
+db.forget_settings()
 for day in (date(2026, 12, 10), date(2027, 1, 2)):
     on(day)
     check(adam.get("/users/u-a/year/2026").status_code == 404 and "/year/" not in adam.get("/users/u-a").text,
@@ -292,6 +299,99 @@ check(admin.get("/year/2026").status_code == 404, "the server's year closes too"
 on(date(2030, 12, 20))
 check(adam.get("/users/u-a").status_code == 200 and adam.get("/users/u-a/year/2030").status_code == 404,
       "a test date years ahead: no Year in review, no error")
+
+print("--- from which day to which, as the administrator set it ---")
+
+
+def window_days(opens: str, closes: str) -> None:
+    db.set_settings({web_base.YEAR_REVIEW_FROM: opens, web_base.YEAR_REVIEW_TO: closes})
+    db.forget_settings()
+
+
+def has_year_on(day: date) -> bool:
+    """Does Adam have his year 2026 on that day - the page and the button alike?"""
+    on(day)
+    page, button = adam.get("/users/u-a/year/2026").status_code == 200, "/year/2026" in adam.get("/users/u-a").text
+    check(page == button, f"{day}: the page and its button agree", [page, button])
+    return page
+
+
+check(web_base.year_review_days() == ((12, 15), (12, 31)), "15 to 31 December until somebody says otherwise", web_base.year_review_days())
+window_days("12-20", "01-06")
+check([has_year_on(day) for day in (date(2026, 12, 19), date(2026, 12, 20), date(2026, 12, 31), date(2027, 1, 1), date(2027, 1, 6), date(2027, 1, 7))]
+      == [False, True, True, True, True, False], "20 December to 6 January: both days in, the year stays 2026 over New Year")
+on(date(2026, 12, 31))
+forget("adam")
+check(window(adam, "/users/u-a") != "" and greeted("adam") == "2026", "the invitation comes in December")
+on(date(2027, 1, 2))
+check(window(adam, "/users/u-a") == "", "and not again in January")
+forget("adam")
+check('href="/users/u-a/year/2026"' in window(adam, "/users/u-a"), "whoever did not come in December is invited to the same year in January")
+check(adam.get("/users/u-a/year/2027").status_code == 404 and admin.get("/year/2026").status_code == 200, "no year 2027 in January, and the server's year is open as well")
+for opens, closes in (("", ""), ("13-45", "nonsense"), ("06-01", "08-31"), ("12-32", "01-00")):
+    window_days(opens, closes)
+    check(web_base.year_review_days() == ((12, 15), (12, 31)), f"{opens!r} to {closes!r} are no days of the season: the usual ones hold", web_base.year_review_days())
+window_days("12-15", "12-31")
+INTERFACE = "/settings?section=interface"
+
+
+def chosen(page: str) -> dict[str, str]:
+    """What the four lists on the page say: {name: the chosen value}."""
+    return {name: re.search(r'value="(\d\d)" selected', options).group(1)                       # type: ignore[union-attr]
+            for name, options in re.findall(r'<select[^>]*name="(year_(?:from|to)_\w+)"[^>]*>(.*?)</select>', page, re.S)}
+
+
+def set_days(first: tuple[str, str], last: tuple[str, str], **others: str) -> str:
+    """The Interface page saved with these days (day, month); returns the page that comes back."""
+    answer = admin.post("/settings/interface", data={"ui_year_review": "1", "year_from_day": first[0], "year_from_month": first[1],
+                                                     "year_to_day": last[0], "year_to_month": last[1], **others})
+    db.forget_settings()
+    return answer.text
+
+
+page = admin.get(INTERFACE).text
+check(chosen(page) == {"year_from_day": "15", "year_from_month": "12", "year_to_day": "31", "year_to_month": "12"}, "the page shows 15 to 31 December", str(chosen(page)))
+months = re.findall(r'<option value="(\d+)"', re.search(r'<select[^>]*name="year_to_month"[^>]*>(.*?)</select>', page, re.S).group(1))    # type: ignore[union-attr]
+check(months == ["12", "01"], "December and January are all there is to choose", str(months))
+page = set_days(("20", "12"), ("06", "01"))
+check(web_base.year_review_days() == ((12, 20), (1, 6)) and chosen(page) == {"year_from_day": "20", "year_from_month": "12", "year_to_day": "06", "year_to_month": "01"}
+      and "Saved." in page, "20 December to 6 January: saved and shown", str([web_base.year_review_days(), chosen(page)]))
+page = set_days(("20", "12"), ("10", "12"), ui_events="0")
+check(web_base.year_review_days() == ((12, 20), (1, 6)) and "the last one is before the first" in html.unescape(page) and db.get_setting("ui_events") == "0",
+      "the last day before the first: the days stay, the page says so, and what else it had is saved", str(web_base.year_review_days()))
+check(web_base.year_review_days() == ((12, 20), (1, 6)) and set_days(("05", "01"), ("20", "12")) and web_base.year_review_days() == ((12, 20), (1, 6)),
+      "January before December is such an order too")
+older = admin.post("/settings/interface", data={"ui_year_review": "1"}).text
+db.forget_settings()
+check(web_base.year_review_days() == ((12, 20), (1, 6)) and "Saved." in older, "a form without the fields (an older page) leaves the days alone and is saved as any other")
+both = html.unescape(set_days(("20", "12"), ("10", "12"), ui_dashboard="1", dashboard_name=""))
+check("needs a page name" in both and "the last one is before the first" in both, "a second thing wrong on the page does not hide the first", both[both.find("flash"):][:300])
+db.set_settings({"task_purge_enabled": "1", "history_retention_days": "365"})
+db.forget_settings()
+HINT = "the beginning of the year will be missing"
+on(date(2027, 1, 2))
+page = html.unescape(admin.get(INTERFACE).text)
+check(HINT in page and "keeps only 365 days" in page and "At least 371 days" in page, "the history cleared after 365 days and the year open to 6 January: the page says how long to keep it", page[page.find("year_to_month"):][:900])
+db.set_settings({"history_retention_days": "371"})
+db.forget_settings()
+check(HINT not in html.unescape(admin.get(INTERFACE).text), "kept long enough: no such word")
+db.set_settings({"task_purge_enabled": "0", "history_retention_days": "365"})
+db.forget_settings()
+check(HINT not in html.unescape(admin.get(INTERFACE).text), "nor with the clearing off")
+window_days("12-15", "12-31")
+db.set_settings({"task_purge_enabled": "1"})
+db.forget_settings()
+check(HINT not in html.unescape(admin.get(INTERFACE).text), "nor in the usual days")
+db.set_settings({"task_purge_enabled": "0"})
+window_days("12-20", "01-06")
+for first, last in ((("01", "06"), ("31", "08")), (("00", "12"), ("31", "12")), (("32", "12"), ("31", "01")), (("x", "12"), ("", "")), (("15", "12"), ("31", "02")), (("5", "12"), ("6", "1"))):
+    set_days(first, last)
+    check(web_base.year_review_days() == ((12, 20), (1, 6)), f"{first} to {last}, what the lists do not have: the days stay", str(web_base.year_review_days()))
+set_days(("24", "12"), ("24", "12"))
+check(web_base.year_review_days() == ((12, 24), (12, 24)), "one day is a window too", str(web_base.year_review_days()))
+on(date(2026, 12, 20))
+check(adam.get("/users/u-a/year/2026").status_code == 404 and "/year/2026" not in adam.get("/users/u-a").text, "a window moved away from today closes the year at once")
+window_days("12-15", "12-31")
 
 print("--- the window goes by the app's time zone, not the process's ---")
 
@@ -338,8 +438,68 @@ check("u obrazovky" in czech and "obrazovka si odpočinula" in czech and 'data-l
 db.set_setting("ui_language", "en")
 db.forget_settings()
 check('data-label-share="Share image"' in adam.get("/users/u-a/year/2026").text, "the English share button")
-check("This year these started on the server with you first" in admin.get("/users/u-b/year/2026").text,
-      "Beata saw Dune first this year - said with \"this year\"")
+check("In 2026 these started on the server with you first" in admin.get("/users/u-b/year/2026").text,
+      "Beata saw Dune first that year")
+
+print("--- the words hold in December and in January ---")
+# In January the story tells the year that has just ended: "this year" would be the new one and "last year" the told one.
+LEANS_ON_TODAY = re.compile(r"\b(next year|this year|last year|so far|yet|příští\w*|letos\w*|letoš\w*|loni|loňsk\w*|vloni|zatím|dosud"
+                            r"|que viene|este año|año pasado|hasta ahora|todavía)\b", re.I)
+check(all(LEANS_ON_TODAY.search(text) for text in ("Plays this year", "O 5 % víc než loni", "Přehrání za letošek", "¿El año que viene?"))
+      and not LEANS_ON_TODAY.search("Díky za rok. Popcorn na další je připravený."), "the search finds such words")
+said = set()
+for name in ("year.html", "_year_greeting.html"):
+    template = (PROJECT / "jellyscope/templates" / name).read_text(encoding="utf-8")
+    said |= {a or b for a, b in re.findall(r"""_n?\(\s*(?:"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)')""", template)}
+check(len(said) > 100, "the sentences of the story are read", str(len(said)))
+for language in ("en", "cs", "es"):
+    texts = json.loads((PROJECT / f"jellyscope/translations/{language}.json").read_text(encoding="utf-8"))
+    leaning = sorted(text for key, text in texts.items() if (key in said or key.rsplit("_", 1)[0] in said) and LEANS_ON_TODAY.search(text))
+    check(not leaning, f"no sentence of the story in {language} leans on today", str(leaning[:5]))
+with db.connect() as conn:
+    conn.execute("INSERT INTO playback (session_key, user_id, user_name, item_id, item_name, item_type, client, device_name, play_method, started_at, last_seen_at,"
+                 " watched_seconds, paused_seconds, is_paused, is_active) VALUES ('old-year', 'u-a', 'Adam', 'heat', 'Heat', 'Movie', 'Jellyfin Web', 'Desk', 'DirectPlay',"
+                 " '2025-05-01 18:00:00', '2025-05-01 20:00:00', 7200, 0, 0, 0)")
+window_days("12-15", "01-06")
+on(date(2027, 1, 2))
+real_viewer_year, real_server = stats.viewer_year, stats.server_year
+
+
+def slides_of(path: str, **changes: object) -> dict[str, str]:
+    """The story drawn over made-up numbers: {slide: what it says}."""
+    stats.viewer_year = lambda viewer, year: {**real_viewer_year(viewer, year), **changes}
+    stats.server_year = lambda year: {**real_server(year), **changes}
+    try:
+        page = admin.get(path).text
+    finally:
+        stats.viewer_year, stats.server_year = real_viewer_year, real_server
+    return {name: " ".join(html.unescape(re.sub(r"<[^>]+>", " ", body)).split())
+            for name, body in re.findall(r'<section class="year-slide[^"]*" data-slide="(\w+)"[^>]*>(.*?)</section>', page, re.S)}
+
+
+OWN, SERVER, drawn_of = "/users/u-a/year/2026", "/year/2026", []
+for path, changes, slide, says in (
+        (OWN, {"hours": 20, "last_year_hours": 10}, "last_year", ("Compared with 2025", "100 % more than in 2025", "In 2025: 10", "The volume went up.")),
+        (OWN, {"hours": 5, "last_year_hours": 10}, "last_year", ("50 % less than in 2025", "than the one before")),
+        (SERVER, {"hours": 10, "last_year_hours": 10}, "last_year", ("As much as in 2025",)),
+        (OWN, {"hours": 5}, "hours", ("In front of the screen in 2026", "Just a few moments - ")), (SERVER, {"hours": 5}, "hours", ("Played on the server in 2026",)),
+        (OWN, {"rank": 1, "above_percent": None}, "next_year", ("Here's to 2027!", "First place. In 2027, defend it.")),
+        (OWN, {"rank": 2, "above_percent": None}, "next_year", ("In 2027, go and take it.",)), (OWN, {"rank": 3, "above_percent": None}, "next_year", ("Bronze. In 2027, aim for gold.",)),
+        (OWN, {"rank": 4, "above_percent": None}, "next_year", ("Fourth place - in 2027 the podium",)), (OWN, {"rank": 5, "above_percent": None}, "next_year", ("Fifth place - in 2027, climb higher.",)),
+        (OWN, {"rank": 4, "above_percent": None}, "others", ("Just off the podium. Maybe in 2027?",)),
+        (OWN, {"rank": None, "above_percent": 80}, "next_year", ("In 2027, the top five are waiting.",)), (OWN, {"rank": None, "above_percent": 50}, "next_year", ("In 2027, pull ahead.",)),
+        (OWN, {"rank": None, "above_percent": 20}, "next_year", ("A fresh year, a fresh watchlist - 2027 is yours.",)), (SERVER, {}, "next_year", ("more evenings together in 2027",))):
+    told = slides_of(path, **changes)
+    drawn_of.append(told)
+    check(all(one in told.get(slide, "") for one in says), f"{slide} with {changes or 'the server'}", told.get(slide, "no such slide"))
+check(not [text for told in drawn_of for text in told.values() if "{" in text], "no placeholder is left on a slide", str([t for told in drawn_of for t in told.values() if "{" in t][:3]))
+january = " ".join(html.unescape(adam.get("/users/u-a/year/2026").text).split())
+check("Compared with 2025" in january and "than in 2025" in january and "In 2025: " in january and "Plays in 2026" in january and "Here's to 2027!" in january,
+      "in January the story says the years by their numbers", january[january.find("Compared"):][:300])
+window_days("12-15", "12-31")
+on(date(2026, 12, 20))
+with db.connect() as conn:
+    conn.execute("DELETE FROM playback WHERE session_key = 'old-year'")
 
 print("--- more viewers: outside the top five, music and books, a long year ---")
 with db.connect() as conn:

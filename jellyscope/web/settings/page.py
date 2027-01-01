@@ -29,6 +29,7 @@ from ... import (
     navigation,
     purge,
     scanner,
+    seasonal,
     seerr,
     stats,
     tasks,
@@ -49,6 +50,7 @@ from ..base import (
     config,
     require_admin,
     templates,
+    year_review_days,
 )
 from .accounts import KEY_OPTIONS, _key_tree, _root_key_permissions
 from .common import (
@@ -498,6 +500,10 @@ def settings_page(
     elif section == "interface":
         # The default page: what is on offer now and what opens instead of an unavailable choice.
         context["default_page"] = navigation.default_page_field(account)
+        context["year_review_days"] = opens, closes = year_review_days()
+        # A history cleared too soon takes the beginning of the year away while its review is still open.
+        kept, needed = purge.retention_days(), stats.history_for_year(seasonal.today(), closes)
+        context["year_cleared"] = {"days": kept, "needed": needed} if purge.enabled() and kept < needed else None
     elif section == "log":
         context.update(_section_log(log_file, log_lines, log_level, log_kind,
                                     log_account, log_key, log_ip))

@@ -94,7 +94,7 @@ Music and Books have an Overview, a Comparison and Insights of their own
 | **Seerr** | Requests: what waits for approval, who requests, how fast requests are handled, and whether the requested titles get watched |
 | **Library** | A tile for each Jellyfin library, then a detail with Overview / Media / Activity tabs, then the file detail; a music library is a grid of albums with an album page like a series, a books library a grid of covers with a page per book; the disks the libraries are on; day-by-day growth of the whole library |
 | **Network** | Throughput over time, volume transferred, home network against internet, a map of where people watch from |
-| **Users** | Watch time per user, devices, individual detail; from 15 to 31 December the Year in review |
+| **Users** | Watch time per user, devices, individual detail; around New Year the Year in review |
 | **History** | Every recorded playback, with language and links to the user and the title |
 | **Shared dashboard** | A tab the administrator names and builds for everyone from the cards the other pages are made of; off until switched on |
 | **My overview** | The same kind of tab, which each account builds for itself on *My account* and nobody else sees |
@@ -343,24 +343,26 @@ each of its genres, so the shares add up to more than 100 %.
 
 From **15 to 31 December** a viewer's page has a **Year in review** button:
 a story of their year in the style of a phone story - one slide at a time,
-with transitions, numbers counting up and its own pace. It shows the hours
-in front of the screen and the plays, the top five films and the top five
-shows with posters (apart, so the shows do not crowd the films out), the
-genres, the longest binge, when they watch (the part of the day, the hour,
-the strongest month), the first and the last title of the year, the
-favourite device, the comparison with last year, music and books when they
-have any, a toast to the next year and a summary. A slide without data is
-left out, and a viewer who watched less than an hour gets no Year in review.
-The toast counts the coming year from the year itself and says a line of its
-own for each place of the top five ("First place this year. In 2027, defend
-it.") and for the share of the others.
+with transitions, numbers counting up and its own pace. The administrator
+may set other days in *Settings → Interface*, anywhere from 1 December to 31
+January: December tells the year that is ending, January the one that has
+just ended. It shows the hours in front of the screen and the plays, the top
+five films and the top five shows with posters (apart, so the shows do not
+crowd the films out), the genres, the longest binge, when they watch (the
+part of the day, the hour, the strongest month), the first and the last
+title of the year, the favourite device, the comparison with the year
+before, music and books when they have any, a toast to the next year and a
+summary. A slide without data is left out, and a viewer who watched less
+than an hour gets no Year in review. The toast counts the coming year from
+the year itself and says a line of its own for each place of the top five
+("First place. In 2027, defend it.") and for the share of the others.
 
 **You and the others** tells the top five viewers their place ("You are
 number 4 among the viewers") and everyone else the share of viewers who
 watched less (in tens below the real share: "more than 40 %" for exactly a
 half) - never both, as a place with a share would give away how many viewers
 there are ("2nd, more than 50 %" means three). It adds the titles that
-started on the server with them first this year. It never says how many
+started on the server with them first in that year. It never says how many
 viewers there are or who they are - no names, no pictures; plays without a
 viewer (imported history) count for nobody.
 
@@ -383,8 +385,7 @@ follow their own rights, as on the viewer's page: *...including who
 listened* and *...including who read* (one's own: the Music and Books
 pages). Names hidden for readers stay hidden (Viewer N, no device name). The
 window goes by the app's time zone (*Settings → General*), not the
-system clock. In January the Year in review closes - the next one opens
-on 15 December. The story starts with a cinema ticket - a browser lets a page
+system clock. The story starts with a cinema ticket - a browser lets a page
 play sound only after a tap. Moving on: a tap on the right or the
 arrow to the right, back: a tap on the left third or the arrow to the left;
 holding or the pause button stops it - the slide and its decorations alike -
@@ -405,9 +406,12 @@ their own: the server's), once a year for the account - kept on the server,
 so another device does not ask again; whoever opens their year by themselves
 is not asked. The administrator can switch the Year in review off in
 *Settings → Interface*: then there is no year to open, no button and no
-invitation.
+invitation. Whoever was invited in December is not asked again in January.
+With *Clearing out the history* switched on, keep at least 366 days and as
+many more as the days of January it is open: a history cleared sooner takes
+the beginning of the year away, and the page where you set the days says so.
 
-To try it outside December, set the date the app goes by:
+To try it outside those days, set the date the app goes by:
 `JELLYSCOPE_EVENT_DATE=2026-12-20` (the demo shows it all year).
 
 ### Install as an app
