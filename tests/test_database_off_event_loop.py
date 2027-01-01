@@ -28,6 +28,7 @@ import threading
 import time
 import traceback
 from collections.abc import Callable
+from datetime import date
 from pathlib import Path
 from typing import Any
 
@@ -47,7 +48,7 @@ from _network import refuse_network  # noqa: E402
 from _package import flat_routes, substitute  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
-from jellyscope import access, accounts, api, books, collector, db, images, importers, music, scanner, tasks, web  # noqa: E402
+from jellyscope import access, accounts, api, books, collector, db, images, importers, music, scanner, seasonal, tasks, web  # noqa: E402
 from jellyscope.arr.prowlarr import watch as prowlarr_watch  # noqa: E402
 from jellyscope.webhooks import delivery, store, watch  # noqa: E402
 from jellyscope.webhooks.catalog import EVENTS  # noqa: E402
@@ -193,6 +194,9 @@ db.set_settings({f"{app}_{field}": value for app in APPS for field, value in
                  (("enabled", "1"), ("url", "http://127.0.0.1:1"), ("api_key", "k" * 32))})
 SAMPLE = {"item_id": "film", "series_id": "show", "library_id": "lib", "artist_id": "a" * 32, "album_id": "b" * 32, "book_id": "d" * 32,
           "app": "sonarr", "kind": "movie", "tmdb_id": "603", "user_id": "viewer", "year": now[:4]}
+# The Year in review is open from 15 to 31 December only: by the real date its page was a 404 from 1 January and the
+# test failed until the next December.
+seasonal.DATE_SOURCE = lambda: date(int(now[:4]), 12, 20)
 opened, wrong = {}, {}
 for route in flat_routes(web.app.routes):
     path = getattr(route, "path", "")
@@ -205,6 +209,7 @@ for route in flat_routes(web.app.routes):
     opened[path] = admin.get(address, headers=key, follow_redirects=False).status_code
     if on_loop:
         wrong[path] = sorted(set(on_loop))
+seasonal.DATE_SOURCE = None
 drawn = [path for path, status in opened.items() if status == 200]
 check(len(drawn) >= 70 and {"/users/{user_id}", "/year/{year}", "/api/v1/summary", "/music/overview", "/books/overview", "/arr/{app}", "/seerr", "/album/{album_id}", "/book/{book_id}",
                             "/music/artist/{artist_id}"} <= set(drawn),
