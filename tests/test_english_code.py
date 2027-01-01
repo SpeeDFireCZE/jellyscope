@@ -918,6 +918,8 @@ def foreign_keys(source: str) -> list[str]:
         # a key when shown, so it must be one.
         stored = [k.value for k in node.keywords if k.arg == "message"] if name == "finish_task_log" else \
             node.args[:1] if name == "store_error" else []
+        if name == "HTTPException":              # shown by the error page, looked up the same way (web.handle_http_error)
+            stored = [k.value for k in node.keywords if k.arg == "detail"]
         for value in stored:
             if isinstance(value, ast.Constant) and isinstance(value.value, str) and value.value not in _UI:
                 found.append(f"{name} {value.value[:40]!r}")

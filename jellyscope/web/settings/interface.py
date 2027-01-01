@@ -10,14 +10,18 @@ from typing import Any
 
 from ... import cards, db, i18n, navigation, updates
 from ...config import use_time_zone
+from ...i18n import translate as _t
 from ..base import (
     LIMIT_MAX,
     LIMIT_MIN,
     LIMITS,
     MAP_BASEMAPS,
+    SEASON_DAY,
     SELF_REFRESH_KEY,
     SKINS,
+    YEAR_REVIEW_FROM,
     YEAR_REVIEW_KEY,
+    YEAR_REVIEW_TO,
     ZOOM_MODES,
     _clamp,
     _flash,
@@ -27,6 +31,15 @@ from ..base import (
 from .common import _zone_exists
 
 router = APIRouter()
+
+def _year_review_days(form: FormData) -> dict[str, str] | None:
+    """From which day to which the Year in review is open, as the two settings hold it. {} = the form does not say (an older
+    page) or says what its lists do not have: the days stay. None = the last day is before the first."""
+    days = [f"{form.get(f'{end}_month')}-{form.get(f'{end}_day')}" for end in ("year_from", "year_to")]
+    if not all(map(SEASON_DAY.fullmatch, days)):
+        return {}
+    first, last = ((day[:2] == "01", day) for day in days)                # December comes before January
+    return dict(zip((YEAR_REVIEW_FROM, YEAR_REVIEW_TO), days)) if first <= last else None
 
 
 @router.post("/settings/interface")
@@ -51,7 +64,8 @@ def settings_interface(request: Request, form: FormData = Depends(sent_form),
     # The seasonal decoration, the Year in review and the cards that refresh by themselves are on by default: only an
     # explicit "0" switches one off - a form without the field (another card, an older page) leaves it on.
     values.update({key: "0" if form.get(key) == "0" else "1" for key in ("ui_events", YEAR_REVIEW_KEY, SELF_REFRESH_KEY)})
-    db.set_settings(values)
+    year_review_days = _year_review_days(form)
+    db.set_settings(values | (year_review_days or {}))
     dashboard_name, ui_default_page = str(form.get("dashboard_name") or ""), str(form.get("ui_default_page") or "")
     # The dashboard for everyone has a name that goes into the menu. It is checked whenever
     # somebody sends it or switches the dashboard on; an invalid one is not saved and the
@@ -80,8 +94,11 @@ def settings_interface(request: Request, form: FormData = Depends(sent_form),
         db.set_setting(navigation.DEFAULT_PAGE_KEY, "")
     elif ui_default_page in dict(navigation.default_page_options(account)):
         db.set_setting(navigation.DEFAULT_PAGE_KEY, ui_default_page)
-    if name_error is not None:
-        _flash(request, name_error.template, "error", **name_error.values)
+    wrong = [i18n.translate_with(name_error.template, None, **name_error.values)] if name_error is not None else []
+    if year_review_days is None:
+        wrong.append(_t("The days of the Year in review stay as they were: the last one is before the first. Everything else is saved."))
+    if wrong:
+        _flash(request, " ".join(wrong), "error", translated=True)
         return RedirectResponse("/settings?section=interface", status_code=303)
     _flash(request, "Saved.", "success")
 

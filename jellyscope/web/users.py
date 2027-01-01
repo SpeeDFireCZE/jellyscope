@@ -67,7 +67,7 @@ def user_detail(
     if not shows_watched:
         detail = {**detail, "top_items": [], "devices": [], "genres": []}
 
-    # The Year in review of the person (15-31 December) - it is what they watched, so the same gate. The server's
+    # The Year in review of the person (on the days it is open) - it is what they watched, so the same gate. The server's
     # year is the administrator's, on their own page: own_person, as an administrator has no own_viewer.
     year = review_year()
     year_review = year if year and shows_watched and stats.has_year(viewer, year) else None
@@ -89,7 +89,7 @@ def viewer_year_page(request: Request, user_id: str, year: int,
     if not is_own and not access.account_sees(account, "library_who"):
         raise HTTPException(status_code=403, detail="Not allowed.")
     if not viewer or year != review_year() or not stats.has_year(viewer, year):
-        raise HTTPException(status_code=404, detail="No Year in review.")
+        raise HTTPException(status_code=404, detail="There is no Year in review here now.")
     if _same_person(access.own_person(account), viewer):
         year_greeted(account, year)    # whoever opened their year needs no window inviting them to it (an admin too)
     story = stats.viewer_year(viewer, year)
@@ -110,7 +110,7 @@ def server_year_page(request: Request, year: int, account: dict[str, Any] = Depe
     """The server's Year in review - the administrator's, uncensored: it names who played the first and the last
     title, whose the longest binge is and who uses the favourite device most (stats.server_year)."""
     if year != review_year() or not stats.server_has_year(year):
-        raise HTTPException(status_code=404, detail="No Year in review.")
+        raise HTTPException(status_code=404, detail="There is no Year in review here now.")
     year_greeted(account, year)
     return templates.TemplateResponse(request, "year.html", _context(
         request, account, story=stats.server_year(year), user=None, year=year, server=True, back_url="/users"))

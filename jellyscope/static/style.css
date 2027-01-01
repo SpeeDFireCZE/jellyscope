@@ -3234,6 +3234,10 @@ input[type="checkbox"].menu-toggle { display: none; }
     gap: 14px;
 }
 .period-fields input { width: 100%; }
+/* The days between which the Year in review is open: the day and the month of each beside each other. */
+.year-days .field { margin-bottom: 0; }
+.season-day { display: flex; gap: 8px; }
+.season-day select:first-child { width: 76px; flex: none; }
 .period-quick { margin-top: 12px; flex-wrap: wrap; }
 
 /* On mobile the "Od" and "Do" fields are one under the other and the calendar fits.
@@ -4448,6 +4452,7 @@ table.forget-table form { display: inline; }
 .year-big {
     margin: 0; font-family: var(--y-display); font-weight: 800; font-stretch: condensed;
     font-size: clamp(3.4rem, 19vw, 9rem); line-height: 0.9; letter-spacing: -0.02em; overflow-wrap: anywhere;
+    -webkit-hyphens: auto; hyphens: auto;       /* "reproducciones" is wider than a phone */
 }
 .year-big-text { font-size: clamp(2.2rem, 11vw, 4.6rem); line-height: 0.95; }
 .year-line { margin: 0; font-size: 1.15rem; line-height: 1.35; overflow-wrap: anywhere; }
@@ -4623,7 +4628,7 @@ table.forget-table form { display: inline; }
 }
 
 /* You and the others: a medal for the top five, a share for the rest. */
-.year-medal { position: relative; width: 132px; height: 186px; transform-origin: 50% 0; }
+.year-medal { position: relative; flex: none; width: 132px; height: 186px; transform-origin: 50% 0; }    /* not squeezed on a small phone: the slide scrolls */
 .year-medal-ribbon {
     position: absolute; top: 0; left: 50%; width: 70px; height: 92px; transform: translateX(-50%);
     background: linear-gradient(90deg, var(--y-accent) 0 33%, var(--y-accent2) 33% 66%, var(--y-accent) 66%);
@@ -4649,7 +4654,7 @@ table.forget-table form { display: inline; }
 }
 .year-share-ring span { font-family: var(--y-display); font-weight: 800; font-size: 2.6rem; }
 
-/* Compared with last year: an arrow. */
+/* Compared with the year before: an arrow. */
 .year-arrow { width: 84px; height: 104px; background: var(--y-accent);
     clip-path: polygon(50% 0, 100% 45%, 68% 45%, 68% 100%, 32% 100%, 32% 45%, 0 45%); }
 .year-arrow-up { transform: none; }

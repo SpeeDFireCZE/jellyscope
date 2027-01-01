@@ -12,8 +12,12 @@ version: 2
 updates:
   - package-ecosystem: pip
     directory: "/"
+    # Once a month, and a version only two weeks after it came out: it has settled by then (FastAPI had thirteen of them
+    # in the last week of 2026). Security fixes come at once - neither the schedule nor the cooldown concerns them.
     schedule:
-      interval: weekly
+      interval: monthly
+    cooldown:
+      default-days: 14
     open-pull-requests-limit: 5
     commit-message:
       prefix: "deps"
@@ -23,10 +27,15 @@ updates:
       minor-a-patch:
         update-types: ["minor", "patch"]
 
-  # The workflow itself has dependencies too (actions/checkout and friends).
+  # The workflow itself has dependencies too (actions/checkout and friends) - all in one request, not one each.
   - package-ecosystem: github-actions
     directory: "/"
     schedule:
       interval: monthly
+    cooldown:
+      default-days: 14
+    groups:
+      workflow-actions:
+        patterns: ["*"]
     commit-message:
       prefix: "ci"

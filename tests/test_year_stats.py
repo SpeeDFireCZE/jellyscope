@@ -12,7 +12,7 @@ import os
 import sys
 import tempfile
 import time
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -96,10 +96,32 @@ with db.connect() as conn:
     conn.commit()
 
 print("--- when ---")
-check(stats.available_year(date(2026, 12, 14)) is None and stats.available_year(date(2026, 12, 15)) == 2026
-      and stats.available_year(date(2026, 12, 31)) == 2026 and stats.available_year(date(2027, 1, 1)) is None,
-      "from 15 to 31 December only")
-check(stats.available_year(date(2026, 6, 1), demo=True) == 2026, "in the demo all year")
+
+
+
+def opened(opens: tuple[int, int], closes: tuple[int, int]) -> dict[int, list[str]]:
+    """The days of a year and a bit on which a review is open: {the year it tells: [its first day, its last day]}."""
+    found: dict[int, list[str]] = {}
+    for n in range(500):
+        day = date(2026, 11, 1) + timedelta(days=n)
+        year = stats.available_year(day, opens, closes)
+        if year is not None:
+            found.setdefault(year, [day.isoformat(), ""])[1] = day.isoformat()
+    return found
+
+
+check(opened(stats.YEAR_OPENS, stats.YEAR_CLOSES) == {2026: ["2026-12-15", "2026-12-31"], 2027: ["2027-12-15", "2027-12-31"]},
+      "the usual days: 15 to 31 December", opened(stats.YEAR_OPENS, stats.YEAR_CLOSES))
+check(opened((12, 15), (1, 10)) == {2026: ["2026-12-15", "2027-01-10"], 2027: ["2027-12-15", "2028-01-10"]},
+      "over New Year: January still tells the year that has just ended", opened((12, 15), (1, 10)))
+check(opened((1, 1), (1, 31)) == {2026: ["2027-01-01", "2027-01-31"], 2027: ["2028-01-01", "2028-01-31"]} and opened((12, 1), (1, 31))[2026] == ["2026-12-01", "2027-01-31"],
+      "January alone, and the longest there is", [opened((1, 1), (1, 31)), opened((12, 1), (1, 31))])
+check(opened((12, 24), (12, 24)) == {2026: ["2026-12-24", "2026-12-24"], 2027: ["2027-12-24", "2027-12-24"]}, "a single day")
+check([stats.history_for_year(*one) for one in ((date(2026, 12, 20), (12, 31)), (date(2026, 12, 20), (1, 6)), (date(2027, 1, 3), (1, 6)), (date(2027, 6, 1), (1, 31)),
+                                                 (date(2028, 12, 1), (12, 31)), (date(2028, 12, 1), (1, 6)))] == [365, 371, 371, 396, 366, 372],
+      "how many days of history hold the whole year until the last day it is open, a leap year too")
+check([stats.available_year(day, demo=True) for day in (date(2026, 6, 1), date(2026, 12, 31), date(2027, 1, 2), date(2027, 2, 1))] == [2026, 2026, 2026, 2027],
+      "the demo has one always: in January the year before, the new one has nothing yet")
 check(stats.has_year("u-c", 2026) and not stats.has_year("u-d", 2026) and not stats.has_year("u-x", 2026),
       "a year needs at least an hour")
 
