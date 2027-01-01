@@ -46,8 +46,9 @@ finished.
 
 Jellyscope deletes nothing itself. With Radarr, Sonarr or Seerr connected,
 an administrator gets links next to unused and barely watched titles and
-possible duplicates: to the movie in Radarr, the series in Sonarr and the
-title in Seerr, where it can be deleted. An app that is not connected has
+possible duplicates, and on the page of every movie, series and episode: to
+the movie in Radarr, the series in Sonarr and the title in Seerr, where it
+can be deleted. An app that is not connected has
 no links. When your browser cannot open the address Jellyscope reads an app
 at (`http://radarr:7878` in Docker), fill in *Address in the browser* in
 *Settings → \*Arr*; for Seerr, set its own *Application URL*.

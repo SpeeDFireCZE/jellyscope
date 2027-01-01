@@ -1826,7 +1826,7 @@
     "App address": "App-Adresse",
     "Open in": "Öffnen in",
     "Address in the browser": "Adresse im Browser",
-    "Where the links in Insights lead. Fill it in when your browser cannot open the app address above, e.g. http://{app}:1234 from Docker. Empty = the app address.": "Wohin die Links unter „Erkenntnisse“ führen. Ausfüllen, wenn dein Browser die App-Adresse oben nicht öffnen kann, z. B. http://{app}:1234 aus Docker. Leer = die App-Adresse.",
+    "Where the links to the app in Insights and on the detail pages lead. Fill it in when your browser cannot open the app address above, e.g. http://{app}:1234 from Docker. Empty = the app address.": "Wohin die Links zur App unter „Erkenntnisse“ und auf den Detailseiten führen. Ausfüllen, wenn dein Browser die App-Adresse oben nicht öffnen kann, z. B. http://{app}:1234 aus Docker. Leer = die App-Adresse.",
     "the saved key is not shown": "der gespeicherte Schlüssel wird nicht angezeigt",
     "In the app: Settings → General → Security → API Key.": "In der App: Settings → General → Security → API Key.",
     "The form shows the details you tested; they are not saved yet.": "Das Formular zeigt die Angaben, die du getestet hast; sie sind noch nicht gespeichert.",

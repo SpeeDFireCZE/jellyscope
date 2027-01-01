@@ -81,6 +81,12 @@ def with_app_links(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return linked
 
 
+def series_links(series_id: str, episodes: list[dict[str, Any]]) -> list[dict[str, str]]:
+    """The links of a whole series, for its page. Its TMDB id is the one its episodes carry."""
+    tmdb_id = next((e["tmdb_id"] for e in episodes if e["tmdb_id"]), None)
+    return with_app_links([{"type": "Episode", "series_id": series_id, "tmdb_id": tmdb_id}])[0]["app_links"]
+
+
 def with_copy_links(groups: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Groups of duplicates with the links of all their copies, every address once: copies of one movie share
     its page, two movies of one name have a page each."""

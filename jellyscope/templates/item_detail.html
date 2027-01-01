@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_macros.html" import chosen, tile, tech_badge, method_badge, transcode_description, target_picker, link with context %}
+{% from "_macros.html" import app_links_line, chosen, tile, tech_badge, method_badge, transcode_description, target_picker, link with context %}
 {% block title %}{{ item.name }} &middot; Jellyscope{% endblock %}
 
 {# Languages the file name promised, but they cannot be assigned
@@ -50,6 +50,7 @@
             {% endif %}
             {{ tech_badge(item.tech_source) }}
         </p>
+        {{ app_links_line({"app_links": app_links}, item.series_name or item.name) }}
     </div>
 
     {# Loading the metadata for this title only. When you fix the year

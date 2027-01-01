@@ -115,7 +115,7 @@ class="{{ (css ~ (" active" if yes else "")) | trim }}"{% if yes %} aria-current
 </{{ 'a' if with_link else 'span' }}>
 {%- endmacro %}
 
-{# The links of an Insights row to the apps that manage the title (app_links.py). The row has none for whoever is not an
+{# The links of a title (a row of Insights, a detail page) to the apps that manage the title (app_links.py). The row has none for whoever is not an
    administrator and for an app that is not connected - then nothing is written. #}
 {% macro app_links(row, name) -%}
     {%- for app in row.app_links or () %}{% if not loop.first %} &middot; {% endif %}<a href="{{ app.url }}" target="_blank" rel="noopener noreferrer" aria-label="{{ app.name }}: {{ name }}">{{ app.name }}</a>{% endfor -%}

@@ -6,6 +6,7 @@ Watched:
 * a movie leads to Radarr, an episode to its series in Sonarr, both to Seerr - each to the right page,
 * no link for a title the app no longer has, for an app that is not connected, without a slug,
 * the address for the browser wins over the one Jellyscope reads the app at, and no password gets into a link,
+* the pages of a movie, an episode and a series have the links too,
 * only an administrator gets the links - they carry the addresses of the server's apps,
 * the form in Settings → *Arr saves the address, refuses a wrong one and a form without the field keeps it,
 * the sync stores the series' slug, and a database from an older version gets the column.
@@ -151,6 +152,22 @@ check(doubles["d3"] == ["http://radarr.test/movie/603", "http://seerr.test/movie
       f"two movies of one name have each their own ({doubles['d3']})")
 check(all(card_links(reader, key) and not any(card_links(reader, key).values()) for key in CARDS), "a reader sees the three cards without links")
 
+print("--- the detail pages ---")
+
+
+def page_links(client, path: str) -> list[str]:
+    db.forget_settings()
+    response = client.get(path)
+    check(response.status_code == 200, f"{path} opens ({response.status_code})")
+    return re.findall(r'href="(https?://[^"/]+\.test/[^"]+)"', response.text)
+
+
+SERIES, MOVIE = ["http://sonarr.test/series/game-of-thrones", "http://seerr.test/tv/1399"], ["http://radarr.test/movie/603", "http://seerr.test/movie/603"]
+DETAILS = {"/series/ser1": SERIES, "/item/e1": SERIES, "/item/m1": MOVIE, "/item/m2": ["http://seerr.test/movie/604"], "/item/m3": []}
+for path, expected in DETAILS.items():
+    check(page_links(admin, path) == expected, f"{path} leads to its apps ({expected})")
+    check(page_links(reader, path) == [], "and a reader has no links there")
+
 print("--- an app that is off has no links, whatever is stored of it ---")
 HOSTS = {"arr_radarr": "radarr.test", "arr_sonarr": "sonarr.test", "seerr": "seerr.test"}
 for app in ("radarr", "sonarr"):
@@ -158,7 +175,10 @@ for app in ("radarr", "sonarr"):
 
 
 def hosts() -> set[str]:
-    return {url.split("/")[2] for key in CARDS for urls in card_links(admin, key).values() for url in urls}
+    cards = {url.split("/")[2] for key in CARDS for urls in card_links(admin, key).values() for url in urls}
+    details = {url.split("/")[2] for path in DETAILS for url in page_links(admin, path)}
+    check(cards == details, f"the cards and the detail pages agree ({cards}, {details})")
+    return cards
 
 
 check(hosts() == set(HOSTS.values()), f"all three are on ({hosts()})")
@@ -174,6 +194,7 @@ for prefix in HOSTS:
     db.set_setting(f"{prefix}_enabled", "")
 db.forget_settings()
 page = admin.get("/video/insights").text
+check(all("Open in" not in admin.get(path).text and not page_links(admin, path) for path in DETAILS), "nor anything on the detail pages")
 check("Open in" not in page and ".test/" not in page and hosts() == set(), "without any app neither the column nor the line is there")
 
 print("--- the slug ---")

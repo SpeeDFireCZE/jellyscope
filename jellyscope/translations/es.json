@@ -2003,7 +2003,7 @@
     "App address": "Dirección de la aplicación",
     "Open in": "Abrir en",
     "Address in the browser": "Dirección en el navegador",
-    "Where the links in Insights lead. Fill it in when your browser cannot open the app address above, e.g. http://{app}:1234 from Docker. Empty = the app address.": "Adónde llevan los enlaces de Análisis. Rellénalo si tu navegador no puede abrir la dirección de la aplicación de arriba, p. ej. http://{app}:1234 de Docker. Vacío = la dirección de la aplicación.",
+    "Where the links to the app in Insights and on the detail pages lead. Fill it in when your browser cannot open the app address above, e.g. http://{app}:1234 from Docker. Empty = the app address.": "Adónde llevan los enlaces a la aplicación en Análisis y en las páginas de detalle. Rellénalo si tu navegador no puede abrir la dirección de la aplicación de arriba, p. ej. http://{app}:1234 de Docker. Vacío = la dirección de la aplicación.",
     "the saved key is not shown": "la clave guardada no se muestra",
     "In the app: Settings → General → Security → API Key.": "En la aplicación: Settings → General → Security → API Key.",
     "The form shows the details you tested; they are not saved yet.": "El formulario muestra los datos probados; aún no están guardados.",
