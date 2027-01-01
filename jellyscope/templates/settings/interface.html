@@ -1,6 +1,24 @@
 {# A Settings section: looks, long lists and the map #}
 {% from "_macros.html" import choice_card %}
 
+{# A day of December or January for the Year in review: `chosen` = (month, day). #}
+{% macro season_day(name, label, chosen) %}
+<div class="field">
+    <label for="{{ name }}_day">{{ label }}</label>
+    <div class="season-day">
+        <select id="{{ name }}_day" name="{{ name }}_day" aria-label="{{ label }}: {{ _('Day') }}">
+            {% for day in range(1, 32) %}
+            <option value="{{ '%02d' % day }}"{{ ' selected' if day == chosen[1] }}>{{ day }}</option>
+            {% endfor %}
+        </select>
+        <select name="{{ name }}_month" aria-label="{{ label }}: {{ _('Month') }}">
+            <option value="12"{{ ' selected' if chosen[0] == 12 }}>{{ _("December") }}</option>
+            <option value="01"{{ ' selected' if chosen[0] == 1 }}>{{ _("January") }}</option>
+        </select>
+    </div>
+</div>
+{% endmacro %}
+
 {# ================================================================== #}
 {# What a person sets about the look of the pages. A section of its own on purpose:
    such options will grow, and in General they would get lost among things
@@ -321,8 +339,21 @@
                 {{ choice_card("ui_year_review", "1", ui_year_review, _("On#masculine")) }}
                 {{ choice_card("ui_year_review", "0", not ui_year_review, _("Off#masculine")) }}
             </div>
-            <p class="hint">{{ _("From 15 to 31 December everyone finds a summary of their year with music, and a window invites them to it once. You can switch that off here.") }}</p>
+            <p class="hint">{{ _("Everyone finds a summary of their year with music, and a window invites them to it once. You can switch that off here.") }}</p>
         </div>
+        <div class="field">
+            <div class="period-fields year-days">
+                {{ season_day("year_from", _("Open from"), year_review_days[0]) }}
+                {{ season_day("year_to", _("Open until"), year_review_days[1]) }}
+            </div>
+            <p class="hint">{{ _("In December and January, both days included. In January it tells the year that has just ended.") }}</p>
+        </div>
+        {% if year_cleared %}
+        <div class="flash warning" style="margin:0 0 14px">
+            <span class="dot"></span>
+            <span>{{ _("Clearing out the history keeps only {days} days, so the beginning of the year will be missing in the last days. At least {needed} days hold it whole (Settings → Tasks and backups).").format(**year_cleared) }}</span>
+        </div>
+        {% endif %}
 
         <div class="btn-row">
             <button data-keep-scroll class="btn primary" type="submit">{{ _("Save") }}</button>

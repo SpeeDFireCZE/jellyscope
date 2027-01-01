@@ -22,4 +22,4 @@
 
 -c constraints.txt
 
-psycopg[binary,pool]==3.3.10
+psycopg[binary,pool]==3.3.11

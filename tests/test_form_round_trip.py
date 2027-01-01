@@ -63,6 +63,7 @@ AWAY_FROM_DEFAULTS = {
     "ui_max_rows_arr": "11", "ui_max_rows_arr_mobile": "3", "ui_max_rows_seerr": "12", "ui_max_rows_seerr_mobile": "6",
     "ui_max_rows_music": "14", "ui_max_rows_music_mobile": "2", "ui_map_zoom": "wheel", "ui_map_base": "osm",
     "ui_skin": "classic", "ui_exact_time": "1", "ui_events": "0", "ui_year_review": "0", "ui_self_refresh": "0",
+    "ui_year_review_from": "12-24", "ui_year_review_to": "01-06",
     "dashboard_name": "Rodina",
     "ui_dashboard": "1", "ui_default_page": "video", "ui_language": "es", "app_timezone": "Asia/Tokyo",
     "notify_smtp_enabled": "1", "notify_smtp_host": "smtp.example.test", "notify_smtp_port": "2525",

@@ -1,7 +1,8 @@
 """The Year in review: a viewer's year and the server's year, the data of the story (web/users.py, year.html).
 
-It opens from 15 to 31 December of the current year (the demo all year) and counts the year so far. Its days, hours
-and months are the server's local ones (formatting.zone()); the history is stored in UTC. The watching is the same
+It is open between two days the administrator sets, in December of its year and in January after it (15 to 31 December
+unless they say otherwise; the demo always), and counts the whole year, or what there is of it. Its days, hours and
+months are the server's local ones (formatting.zone()); the history is stored in UTC. The watching is the same
 as elsewhere - movies and series, music and books apart (their own short numbers) - and so are its titles
 (stats.title_key: a series however a play knows it, the copies of a movie as one, a book as its work).
 
@@ -26,7 +27,9 @@ from .periods import Period, _bounds, period_between
 from .shared import local_fast
 from .titles import RECORD_KIND, TITLE_GROUP_COLUMNS, TITLE_GROUP_KEY, series_by_name, title_key
 
-YEAR_OPENS = (12, 15)           # (month, day) from which the current year's review is open
+# The days the review is open unless the administrator sets others, both included: (month, day).
+YEAR_OPENS = (12, 15)
+YEAR_CLOSES = (12, 31)
 MIN_HOURS = 1.0                 # a year with less watching is no year to review (nor to compare with)
 TOP_TITLES = 5
 TOP_GENRES = 3
@@ -50,9 +53,26 @@ _ROWS = f"""
 """
 
 
-def available_year(today: date, demo: bool = False) -> int | None:
-    """The year whose review is open today: the current one from 15 December to its end (the demo always)."""
-    return today.year if demo or (today.month, today.day) >= YEAR_OPENS else None
+def available_year(today: date, opens: tuple[int, int] = YEAR_OPENS, closes: tuple[int, int] = YEAR_CLOSES,
+                   demo: bool = False) -> int | None:
+    """The year whose review is open today, None outside the days from `opens` to `closes` (the demo is always inside)."""
+    def place(month: int, day: int) -> tuple[int, int]:
+        return month % 12, day                                  # December, January, and every other month behind them
+    inside = place(*opens) <= place(today.month, today.day) <= place(*closes)
+    return _told_year(today) if demo or inside else None
+
+
+def _told_year(today: date) -> int:
+    """December tells the year that is ending, January the one that has just ended - so a window over New Year goes on
+    telling the same one, and the demo does not fall to a year with nothing in it yet."""
+    return today.year - (today.month == 1)
+
+
+def history_for_year(today: date, closes: tuple[int, int]) -> int:
+    """How many days of history hold the whole told year until the last day its review is open. A history cleared sooner
+    (purge.retention_days) loses the year's first days while it is open - in January one more every night."""
+    year = _told_year(today)
+    return (date(year + (closes[0] == 1), *closes) - date(year, 1, 1)).days + 1
 
 
 def year_period(year: int) -> Period:

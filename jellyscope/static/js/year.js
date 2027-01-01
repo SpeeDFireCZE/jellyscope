@@ -590,7 +590,10 @@
                 write(summary.dataset.labelGenre, "600 38px " + TEXT, "#e9e0ff", 560, 1490, 450);
                 write(summary.dataset.genre, "800 70px " + DISPLAY, "#ffffff", 560, 1580, 450);
             }
-            write(summary.dataset.rank, "700 44px " + TEXT, "#ffc531", 70, 1700);
+            // The sentence about the share is wider than the picture in most languages: smaller letters, not a cut end.
+            context.font = "700 44px " + TEXT;
+            var size = Math.min(44, Math.floor(44 * 940 / context.measureText(summary.dataset.rank).width));
+            write(summary.dataset.rank, "700 " + size + "px " + TEXT, "#ffc531", 70, 1700);
             context.fillStyle = "rgba(255, 255, 255, 0.25)";
             context.fillRect(70, 1780, 940, 3);
             write("Jellyscope", "800 44px " + DISPLAY, "#ffffff", 70, 1850, 400);

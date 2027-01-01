@@ -193,6 +193,7 @@ db.set_settings({f"{app}_{field}": value for app in APPS for field, value in
                  (("enabled", "1"), ("url", "http://127.0.0.1:1"), ("api_key", "k" * 32))})
 SAMPLE = {"item_id": "film", "series_id": "show", "library_id": "lib", "artist_id": "a" * 32, "album_id": "b" * 32, "book_id": "d" * 32,
           "app": "sonarr", "kind": "movie", "tmdb_id": "603", "user_id": "viewer", "year": now[:4]}
+os.environ["JELLYSCOPE_EVENT_DATE"] = f"{now[:4]}-12-20"          # a day the Year in review is open, whenever the test runs
 opened, wrong = {}, {}
 for route in flat_routes(web.app.routes):
     path = getattr(route, "path", "")

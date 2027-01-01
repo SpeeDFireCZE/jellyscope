@@ -3,15 +3,15 @@
 # Deliberately as few as possible. Every extra library is one more thing
 # that can break, and one more thing you have to learn.
 
-# Needs Python 3.11 or newer - Starlette's floor since 1.8 (FastAPI's own
-# is 3.10), and Python 3.10 gets no security fixes after October 2026.
+# Needs Python 3.11 or newer - the floor of Starlette since 1.8 and of FastAPI
+# by now, and Python 3.10 gets no security fixes after October 2026.
 
 # The packages below pull in about twenty more. Their versions are in
 # constraints.txt, and this line makes every install from this file honour
 # them - see the top of that file for why.
 -c constraints.txt
 
-fastapi==0.168.3           # web framework - routing, validation, async
+fastapi==0.168.5           # web framework - routing, validation, async
 starlette==1.11.2          # what FastAPI is built on: routing, sessions,
                            # static files, multipart. Pinned explicitly even
                            # though FastAPI pulls it in, because the security

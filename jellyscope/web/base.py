@@ -14,6 +14,7 @@ import asyncio
 import functools
 import hashlib
 import logging
+import re
 import secrets
 import threading
 import time
@@ -855,14 +856,27 @@ def year_review_enabled() -> bool:
     return (db.get_setting(YEAR_REVIEW_KEY, "1") or "1").strip() != "0"
 
 
+# From which day to which it is open every year ("MM-DD", both included): in December and January only.
+YEAR_REVIEW_FROM, YEAR_REVIEW_TO = "ui_year_review_from", "ui_year_review_to"
+SEASON_DAY = re.compile(r"(12|01)-(0[1-9]|[12]\d|3[01])")
+
+
+def year_review_days() -> tuple[tuple[int, int], tuple[int, int]]:
+    """The first and the last day, (month, day), the Year in review is open (Settings -> Interface). What is no day of
+    December or January counts as the usual one."""
+    def day(text: str, usual: tuple[int, int]) -> tuple[int, int]:
+        return (int(text[:2]), int(text[3:])) if SEASON_DAY.fullmatch(text) else usual
+    opens, closes = db.get_settings_together(YEAR_REVIEW_FROM, YEAR_REVIEW_TO)
+    return day(opens, stats.YEAR_OPENS), day(closes, stats.YEAR_CLOSES)
+
+
 def review_year() -> int | None:
-    """The year whose Year in review is open today: from 15 to 31 December (the demo all year) - none when the
-    administrator switched it off."""
-    return stats.available_year(seasonal.today(), config.demo_mode) if year_review_enabled() else None
+    """The year whose Year in review is open today (stats.available_year) - none when the administrator switched it off."""
+    return stats.available_year(seasonal.today(), *year_review_days(), demo=config.demo_mode) if year_review_enabled() else None
 
 
 # The session's note that an account without a Year in review was asked about it (see year_greeting): the year and
-# when. A session lasts weeks, so it asks again after YEAR_ASK_AGAIN seconds - the hours may come later in the month.
+# when. A session lasts weeks, so it asks again after YEAR_ASK_AGAIN seconds - the hours may still come.
 YEAR_ASKED_KEY = "year_greeting_asked"
 YEAR_ASK_AGAIN = 3600
 
@@ -879,7 +893,7 @@ def year_greeting(request: Request, account: dict[str, Any] | None) -> dict[str,
     """The window "Your year in review is here" (templates/_year_greeting.html): {year, url, server} or None.
 
     On the first whole page in the Year's window, once a year for an account - kept with the account, so another
-    device does not ask again, and a session signed in before the 15th is asked as well. The own Year of whoever
+    device does not ask again, and a session signed in before the window opened is asked as well. The own Year of whoever
     has one, the server's for an administrator without one; a local reader has neither and is not even asked. A
     page's own request (a partial) and a page the browser only fetches ahead (Sec-Purpose: prefetch) do not use it
     up; an account with no Year yet is asked again after an hour (YEAR_ASK_AGAIN). The mark is a write on the side:
