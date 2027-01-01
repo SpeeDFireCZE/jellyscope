@@ -62,7 +62,7 @@ jobs:
       # build for this machine's platform first, started the way the compose file does it; the build below takes the
       # layers from it.
       - name: Zkušební sestavení (amd64)
-        uses: docker/build-push-action@ca052bb54ab0790a636c9b5f226502c73d547a25  # v5.4.0
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # v7.4.0
         with:
           context: .
           load: true
@@ -102,7 +102,7 @@ jobs:
             type=raw,value=latest,enable=${{ inputs.latest }}
 
       - name: Sestavení a nahrání na Docker Hub
-        uses: docker/build-push-action@ca052bb54ab0790a636c9b5f226502c73d547a25  # v5.4.0
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # v7.4.0
         with:
           context: .
           platforms: linux/amd64,linux/arm64
