@@ -81,6 +81,16 @@
         </div>
     </div>
 </div>
+
+<div class="card">
+    <div class="card-head">
+        <h2>{{ _("When they watch") }}</h2>
+        <p class="card-note">{{ _("local time, stronger colour = more hours") }}</p>
+    </div>
+    {# A cell leads to its plays in History. #}
+    {{ charts.heatmap(heatmap, link="/history?user_id=" ~ (user.id | urlencode) ~ "&kind=both&" ~ history_period(period)
+                      if may_open("/history") else "") | safe }}
+</div>
 {% endif %}
 
 {% if may_open("/history") %}

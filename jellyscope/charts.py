@@ -594,8 +594,11 @@ HEAT_STEPS = ["var(--seq-250)", "var(--seq-350)", "var(--seq-450)",
               "var(--seq-550)", "var(--seq-650)"]
 
 
-def heatmap(grid: Sequence[Sequence[float]], unit: str = "h") -> str:
+def heatmap(grid: Sequence[Sequence[float]], unit: str = "h", link: str = "") -> str:
     """A grid day x hour - when the server is watched most.
+
+    `link` is the address of a list with its first parameter already (History): a cell with a value leads there with
+    its `weekday` (0 = Monday) and `hour`. An empty cell has nothing to show and stays a plain one.
 
     Built on a CSS grid with 24 equally wide columns. The cells thus fit the
     window's width by themselves and the grid never has to scroll.
@@ -607,7 +610,8 @@ def heatmap(grid: Sequence[Sequence[float]], unit: str = "h") -> str:
     # A screen reader gets the highest one: the cells have no text, only a colour and a bubble.
     day, hour = max(((d, h) for d, row in enumerate(grid) for h in range(len(row))), key=lambda cell: grid[cell[0]][cell[1]])
     busiest = f"{_t(DAY_NAMES[day])} {hour}:00 - {_value_label(maximum, unit)}"
-    parts = [f'<div class="heatmap" role="img" aria-label="{_e(_t("Highest"))}: {_e(busiest)}">']
+    # An image has no content of its own for a screen reader - links inside it would be lost, so a grid of them is a group.
+    parts = [f'<div class="heatmap" role="{"group" if link else "img"}" aria-label="{_e(_t("Highest"))}: {_e(busiest)}">']
 
     # The header with hours - a label only every three hours, otherwise they would merge.
     parts.append('<div class="heatmap-corner"></div><div class="heatmap-hours">')
@@ -631,10 +635,12 @@ def heatmap(grid: Sequence[Sequence[float]], unit: str = "h") -> str:
                 bucket = min(len(HEAT_STEPS) - 1, int(value / maximum * len(HEAT_STEPS)))
                 colour = HEAT_STEPS[bucket]
             title = f"{_t(DAY_NAMES[day_index])} {hour}:00 - {_value_label(value, unit)}"
-            parts.append(
-                f'<i style="background: {_colour(colour)}"'
-                f' data-tip="{_e(title)}"></i>'
-            )
+            look = f'style="background: {_colour(colour)}" data-tip="{_e(title)}"'
+            if link and value > 0:
+                target = f"{link}&weekday={day_index}&hour={hour}"
+                parts.append(f'<a href="{_e(target)}" aria-label="{_e(title)}" {look}></a>')
+            else:
+                parts.append(f"<i {look}></i>")
         parts.append("</div>")
 
     parts.append("</div>")

@@ -60,9 +60,9 @@ def user_detail(
     # listening is "...including who listened" (the Listeners card's area); the own one needs
     # only the Music page (the artist comes from it).
     music_listening = stats.music_viewer(viewer, days) if access.account_sees(account, "music" if is_own else "music_who") else None
-    # What the person watched - the most watched titles, the devices, the genres - is "who watched what": somebody
-    # else's only with "...including who watched it", the gate of History too (access.sees_history). The totals stay,
-    # the list of users shows them as well.
+    # What the person watched - the most watched titles, the devices, the genres, at what hours - is "who watched
+    # what": somebody else's only with "...including who watched it", the gate of History too (access.sees_history).
+    # The totals stay, the list of users shows them as well.
     shows_watched = is_own or access.account_sees(account, "library_who")
     if not shows_watched:
         detail = {**detail, "top_items": [], "devices": [], "genres": []}
@@ -74,6 +74,7 @@ def user_detail(
     my_statistics = _same_person(access.own_person(account), viewer)
     return templates.TemplateResponse(request, "user_detail.html", _context(
         request, account, days=days, music_listening=music_listening, shows_watched=shows_watched,
+        heatmap=stats.hourly_heatmap(days, viewer) if shows_watched else [],
         year_review=year_review, server_year_review=_server_review(account) if my_statistics else None, **detail
     ))
 

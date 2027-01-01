@@ -17,7 +17,9 @@
     {% set extra %}{% for key, value in [('user_id', user_id), ('search', search), ('day', day),
                                          ('kind', kind if kind != 'all' else ''), ('period', period if period != 'all' else ''),
                                          ('since', since if period == 'custom' else ''), ('until', until if period == 'custom' else ''),
-                                         ('method', method), ('client', client), ('language', language)] if value %}&{{ key }}={{ value | urlencode }}{% endfor %}{% endset %}
+                                         ('method', method), ('client', client), ('language', language),
+                                         ('weekday', weekday | string if weekday is not none else ''),
+                                         ('hour', hour | string if hour is not none else '')] if value %}&{{ key }}={{ value | urlencode }}{% endfor %}{% endset %}
 
     {# The filter is in a window, not spread over the page. Eight fields above the table
        took half the screen and a person needs them once in a while -
@@ -50,6 +52,7 @@
                 {% endif %}
             </span>
         {% endif %}
+        {% if weekday is not none %}<span class="chip active">{{ _(charts.DAY_NAMES[weekday]) }} {{ hour }}:00–{{ hour + 1 }}:00</span>{% endif %}
         {% if user_id and not own_viewer %}<span class="chip active">{{ user_name }}</span>{% endif %}
         {% if kind == 'movies' %}<span class="chip active">{{ _("Movies") }}</span>{% endif %}
         {% if kind == 'series' %}<span class="chip active">{{ _("TV shows") }}</span>{% endif %}
@@ -259,6 +262,10 @@
            field, so the other choices do not drop it - otherwise a second click would
            silently cancel the filter. #}
         {% if day %}<input type="hidden" name="day" value="{{ day }}">{% endif %}
+        {# The same with a cell of the grid of days and hours. #}
+        {% if weekday is not none %}
+        <input type="hidden" name="weekday" value="{{ weekday }}"><input type="hidden" name="hour" value="{{ hour }}">
+        {% endif %}
 
         <div class="filter-buttons">
             <button class="btn primary" type="submit">{{ _("Show") }}</button>

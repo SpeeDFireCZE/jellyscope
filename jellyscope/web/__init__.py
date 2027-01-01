@@ -93,7 +93,7 @@ from .base import (  # noqa: F401 - used from the outside too
 )
 from .base import _no_store_signed_in, csp
 from .login import _client_address
-from .periods import ALLOWED_DAYS, DAY_LABELS
+from .periods import ALLOWED_DAYS, DAY_LABELS, history_period
 from .start import lifespan
 
 # The submodules with routes - app.include_router at the end of the file attaches them.
@@ -456,6 +456,7 @@ def _template_card_data(context: Any, key: str) -> Any:
 
 templates.env.globals["card_data"] = _template_card_data
 templates.env.globals["allowed_days"] = ALLOWED_DAYS
+templates.env.globals["history_period"] = history_period
 # `lang` is needed in templates on every page that shows a language -
 # hence global, so that not every route has to pass it separately.
 templates.env.globals["lang"] = languages
