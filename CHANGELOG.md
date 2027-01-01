@@ -11,6 +11,32 @@ Upgrading is `bash deploy/update.sh`, or a new image in Docker (DEPLOY.md,
 *Updates*): a bare `git pull` leaves the old versions of the libraries. The
 database migrates itself on start.
 
+## 1.10.4
+
+A small release after New Year: the Year in review opens on the days you choose, in January too.
+
+### ✨ Features
+
+- Set from which day to which the Year in review is open, in December and January
+
+### 🐛 Fixes
+
+- Keep the Year in review of the demo in January; it fell to a year with nothing in it yet
+- Start a new installation on Windows also as a service or with its output in a file
+- Keep the medal in the Year in review off its heading on small phones
+- Write the whole sentence about the other viewers into the shared picture
+
+### 🔧 Changes
+
+- Say the years by their numbers in the Year in review, so it reads right in January
+- Update FastAPI to 0.168.5 and psycopg to 3.3.11
+
+### 🌍 Translations
+
+- Update German from Weblate by @MarcBucher
+
+**Full Changelog**: https://github.com/SpeeDFireCZE/jellyscope/compare/1.10.3...1.10.4
+
 ## 1.10.3
 
 A fix release after a review of the whole project. Repeated plays of an import are no longer deleted, a library removed from Jellyfin keeps its history until you decide, and backups, updates, the *Arr apps and the pages got over two hundred fixes.
