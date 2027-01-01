@@ -115,6 +115,17 @@ class="{{ (css ~ (" active" if yes else "")) | trim }}"{% if yes %} aria-current
 </{{ 'a' if with_link else 'span' }}>
 {%- endmacro %}
 
+{# The links of an Insights row to the apps that manage the title (app_links.py). The row has none for whoever is not an
+   administrator and for an app that is not connected - then nothing is written. #}
+{% macro app_links(row, name) -%}
+    {%- for app in row.app_links or () %}{% if not loop.first %} &middot; {% endif %}<a href="{{ app.url }}" target="_blank" rel="noopener noreferrer" aria-label="{{ app.name }}: {{ name }}">{{ app.name }}</a>{% endfor -%}
+{%- endmacro %}
+
+{# The same as a small line under the title, for a narrow card without a column for them. #}
+{% macro app_links_line(row, name) -%}
+    {%- if row.app_links %}<div class="muted" style="font-size:12.5px">{{ _("Open in") }} {{ app_links(row, name) }}</div>{% endif -%}
+{%- endmacro %}
+
 {# Long tables (Insights, *Arr, Seerr). A row above the limit is hidden everywhere,
    above the mobile limit only on a narrow screen. The limits are in Settings →
    Interface → Long lists; the whole table opens with the button below in the window

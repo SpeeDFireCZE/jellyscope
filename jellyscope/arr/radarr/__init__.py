@@ -39,7 +39,7 @@ from .sync import (
     sync_state,
     synchronize,
 )
-from .titles import sync_titles, title_rows
+from .titles import page_paths, sync_titles, title_rows
 
 __all__ = [
     "NAME",
@@ -54,6 +54,7 @@ __all__ = [
     "is_connected",
     "live_state",
     "own_posters",
+    "page_paths",
     "poster_missing",
     "provisional_poster",
     "refresh_counts",

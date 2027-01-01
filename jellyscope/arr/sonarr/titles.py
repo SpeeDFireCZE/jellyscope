@@ -28,6 +28,7 @@ import re
 from collections.abc import Iterable
 from datetime import datetime, timedelta
 from typing import Any
+from urllib.parse import quote
 
 from ... import db
 from ...jellyfin import QUICK_TIMEOUT, JellyfinClient, JellyfinError, id_without_dashes, digits_only
@@ -36,7 +37,7 @@ from .client import NAME, SETTINGS_PREFIX, SonarrClient, SonarrError
 
 log = logging.getLogger("jellyscope.arr")
 
-COLUMNS = ("title_id", "name", "tmdb_id", "tvdb_id", "imdb_id", "added_at", "synced_at")
+COLUMNS = ("title_id", "name", "tmdb_id", "tvdb_id", "imdb_id", "added_at", "slug", "synced_at")
 # `jellyfin_id` is left out of the upsert on purpose: only the pairing with Jellyfin's series writes
 # it. If every list from the app rewrote it, an unavailable Jellyfin would delete a pairing already
 # done.
@@ -50,8 +51,9 @@ ID_ORDER = (("tvdb_id", "Tvdb"), ("tmdb_id", "Tmdb"), ("imdb_id", "Imdb"))
 # corrected ids and titles that have no history yet (the calendar).
 REFRESH = timedelta(days=1)
 # The version of what is stored from the list of series. A list fetched by an older version is fetched
-# again once at once, not after a day: version 2 added the time the title arrived in the app (`added_at`).
-LIST_VERSION = "2"
+# again once at once, not after a day: version 2 added the time the title arrived in the app (`added_at`),
+# version 3 the series in the address of its page (`slug`).
+LIST_VERSION = "3"
 # An added time before this year is no time: .NET sends year 1 for an empty date.
 OLDEST_YEAR = 1990
 
@@ -116,7 +118,7 @@ def title_rows(records: Any) -> list[dict[str, Any]]:
         rows.append({"title_id": series_id, "name": str(record.get("title") or ""),
                      "tmdb_id": _number(record.get("tmdbId")), "tvdb_id": _number(record.get("tvdbId")),
                      "imdb_id": _imdb(record.get("imdbId")),
-                     "added_at": added})
+                     "added_at": added, "slug": str(record.get("titleSlug") or "")})
     return rows
 
 
@@ -225,6 +227,18 @@ async def sync_titles(client: SonarrClient, seen: Iterable[Any] = ()) -> int:
         paired = await asyncio.to_thread(_pair_series, by)
         log.debug("%s titles: %s matched to Jellyfin series", NAME, paired)
     return fetched
+
+
+def page_paths(series_ids: Iterable[str]) -> dict[str, str]:
+    """{the series' id in Jellyfin: the path of its page in Sonarr}, only for series of the last downloaded list.
+
+    The table keeps series Sonarr no longer has (the history points at them) and a link to such a one
+    would end on "not found". Sonarr has no page of one episode, its files are deleted on the series' page.
+    """
+    found = db.query_all_in(
+        "SELECT jellyfin_id, slug FROM sonarr_title WHERE synced_at = (SELECT MAX(synced_at) FROM sonarr_title)"
+        " AND slug <> '' AND jellyfin_id IN ({})", sorted(set(series_ids)))
+    return {str(r["jellyfin_id"]): f"/series/{quote(str(r['slug']), safe='')}" for r in found}
 
 
 def delete_titles() -> None:

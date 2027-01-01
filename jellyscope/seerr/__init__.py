@@ -33,7 +33,7 @@ from __future__ import annotations
 from .client import NAME, SeerrClient, SeerrError
 from .now import latest_requests, pending
 from .posters import check_images, clean_up_posters, forget_missing, provisional_poster
-from .settings import check_connection, images_state, is_connected, save_settings, settings_link, stored_settings
+from .settings import check_connection, images_state, is_connected, save_settings, settings_link, stored_settings, web_address
 from .sync import (
     delete_downloaded_data,
     request_count,
@@ -62,6 +62,7 @@ __all__ = [
     "request_row",
     "save_settings",
     "settings_link",
+    "web_address",
     "stored_settings",
     "sync_running",
     "sync_state",

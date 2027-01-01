@@ -43,7 +43,8 @@ PACKAGE = PROJECT / "jellyscope" / "seerr"
 # guards its names too.
 SUBMODULES: dict[str, list[str]] = {
     "client": ["NAME", "SeerrError", "SeerrClient"],
-    "settings": ["stored_settings", "is_connected", "save_settings", "check_connection", "images_state", "settings_link"],
+    "settings": ["stored_settings", "is_connected", "save_settings", "check_connection", "images_state", "settings_link",
+                 "web_address"],
     "sync": ["request_row", "write_records", "synchronize", "sync_state",
              "delete_downloaded_data", "request_count", "sync_running"],
     # The pending requests' rows, the shared cache and titles - read by now.py, nothing at the door.

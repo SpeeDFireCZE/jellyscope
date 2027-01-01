@@ -43,7 +43,7 @@ SUBMODULES: dict[str, list[str]] = {
     # Provisional posters of titles being downloaded; `title_poster` and `own_posters` are for Seerr.
     "posters": ["poster_missing", "provisional_poster", "clean_up_posters", "title_poster", "own_posters"],
     # The app's list of titles (links from the cards to the library).
-    "titles": ["title_rows", "sync_titles"],
+    "titles": ["title_rows", "sync_titles", "page_paths"],
 }
 # Files of the package whose names are not at the door: the demo's made-up Sonarr, imported only by the registry.
 NOT_AT_THE_DOOR: dict[str, list[str]] = {

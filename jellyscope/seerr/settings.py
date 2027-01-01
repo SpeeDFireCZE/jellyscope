@@ -20,13 +20,12 @@ Plus two things Jellyscope finds out about Seerr itself from its public settings
 from __future__ import annotations
 
 from typing import Any
-from urllib.parse import urlsplit
 
 import httpx
 
 from .. import db
 from .. import services
-from ..services import address, service_settings, save_service_settings
+from ..services import address, save_service_settings, service_settings, without_credentials
 from .client import NAME, SeerrClient, SeerrError
 
 
@@ -61,43 +60,28 @@ def write_images_state(enabled: bool | None) -> None:
         db.set_setting(IMAGES_KEY, new)
 
 
-def _without_credentials(url: str) -> str:
-    """An http(s) address without credentials and without a query, or "" (not an address for a link).
-
-    A password from the address (`http://name:password@server`) does not belong in a link on a page,
-    and it must be nothing but http or https - the value may come from another app's answer and
-    `javascript:` in a link would be code.
-    """
-    text = str(url or "").strip()
-    if not text or any(char.isspace() or ord(char) < 32 for char in text):
-        return ""
-    try:
-        parts = urlsplit(text)
-        port = parts.port
-    except ValueError:
-        return ""
-    if parts.scheme not in ("http", "https") or not parts.hostname:
-        return ""
-    host = f"[{parts.hostname}]" if ":" in parts.hostname else parts.hostname
-    return f"{parts.scheme}://{host}{f':{port}' if port else ''}{parts.path.rstrip('/')}"
-
-
 def write_web_address(value: Any) -> None:
     """Remember Seerr's "Application URL" - only a valid http(s) address without credentials."""
     text = value.strip() if isinstance(value, str) else ""
-    web_address = _without_credentials(text) if "@" not in text else ""
+    web_address = without_credentials(text) if "@" not in text else ""
     if web_address != (db.get_setting(WEB_KEY, "") or ""):
         db.set_setting(WEB_KEY, web_address)
 
 
-def settings_link() -> str:
-    """Where the link "Open Seerr's settings" leads (its Settings → General), or "".
+def web_address() -> str:
+    """The address of Seerr for a link on a page, or "".
 
-    To the address Seerr has set for people; otherwise to the one Jellyscope knows - without a
-    password, if it has one. The latter tends to be an address from the server's inner network and
-    a browser may not open it; the page says so at the link.
+    The one Seerr has set for people; otherwise the one Jellyscope knows - without a password, if it
+    has one. The latter tends to be an address from the server's inner network and a browser may not
+    open it.
     """
-    base = (db.get_setting(WEB_KEY, "") or "") or _without_credentials(db.get_setting("seerr_url", "") or "")
+    return (db.get_setting(WEB_KEY, "") or "") or without_credentials(db.get_setting("seerr_url", "") or "")
+
+
+def settings_link() -> str:
+    """Where the link "Open Seerr's settings" leads (its Settings → General), or "". The page says at the
+    link when it may not open (see web_address)."""
+    base = web_address()
     return f"{base}/settings/main" if base else ""
 
 
