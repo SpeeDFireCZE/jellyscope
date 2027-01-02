@@ -1007,6 +1007,11 @@ MIGRATIONS: dict[str, dict[str, str]] = {
         # twice. The next sync reads the whole history once more to fill it in (`version` in arr/sonarr/sync.py).
         "file_id": "INTEGER",
     },
+    "sonarr_title": {
+        # The series in the address of its page in Sonarr, for the links of Insights (app_links.py). The next sync
+        # fetches the list of series again to fill it in (LIST_VERSION in arr/sonarr/titles.py).
+        "slug": "TEXT NOT NULL DEFAULT ''",
+    },
     "scan_log": {
         # A task's message as an English key with its values apart (21. 11. 2026), so each reader gets
         # it in their language - i18n.message_parts / stored_text. Empty in older rows.

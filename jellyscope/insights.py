@@ -75,7 +75,7 @@ def dead_storage(limit: int = 25, days: int = 365) -> dict[str, Any]:
     rows = db.query_all(
         f"""
         SELECT i.id, i.name, i.type, i.series_name, i.production_year,
-               i.parent_index_number, i.index_number, i.path, i.tmdb_id,
+               i.parent_index_number, i.index_number, i.path, i.tmdb_id, i.series_id,
                i.size_bytes, i.height, i.width, i.video_codec, i.bitrate,
                i.date_created, l.name AS library_name
         FROM items i
@@ -456,6 +456,7 @@ def oversized_rarely_watched(days: int, limit: int = 15) -> list[dict[str, Any]]
                i.index_number,
                i.path,
                i.tmdb_id,
+               i.series_id,
                i.height,
                i.width,
                i.bitrate,
@@ -474,7 +475,7 @@ def oversized_rarely_watched(days: int, limit: int = 15) -> list[dict[str, Any]]
           AND i.size_bytes IS NOT NULL
           AND i.size_bytes > 2147483648      -- bigger than 2 GB
         GROUP BY i.id, i.series_name, i.name, i.type, i.parent_index_number,
-                 i.index_number, i.path, i.tmdb_id, i.height, i.width, i.bitrate,
+                 i.index_number, i.path, i.tmdb_id, i.series_id, i.height, i.width, i.bitrate,
                  i.video_codec, i.size_bytes
         HAVING COUNT(p.id) <= 2
         ORDER BY gb_per_hour DESC, i.id
@@ -581,12 +582,13 @@ def duplicate_candidates(limit: int = 30) -> list[dict[str, Any]]:
     # GROUP_CONCATs side by side and a path could get the id of another copy.
     copies: dict[tuple[str, Any], list[dict[str, Any]]] = {}
     for r in db.query_all_in(
-            "SELECT id, path, LOWER(TRIM(name)) AS key_name, production_year FROM items"
+            "SELECT id, path, tmdb_id, LOWER(TRIM(name)) AS key_name, production_year FROM items"
             # By id, not by path: SQLite puts NULL up and PostgreSQL down,
             # "the first copy" would then be a different one in each database.
             " WHERE is_missing = 0 AND type = 'Movie' AND LOWER(TRIM(name)) IN ({}) ORDER BY id",
             sorted({s["key_name"] for s in groups})):
-        copies.setdefault((r["key_name"], r["production_year"]), []).append({"id": r["id"], "path": r["path"] or ""})
+        copies.setdefault((r["key_name"], r["production_year"]), []).append(
+            {"id": r["id"], "path": r["path"] or "", "tmdb_id": r["tmdb_id"]})
     for group in groups:
         group["copy_items"] = copies.get((group["key_name"], group["production_year"]), [])
         group["detail_url"] = f"/item/{group['copy_items'][0]['id']}" if group["copy_items"] else None

@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_macros.html" import tile, tech_badge %}
+{% from "_macros.html" import app_links_line, tile, tech_badge %}
 {% block title %}{{ series.name }} &middot; Jellyscope{% endblock %}
 
 {% block content %}
@@ -15,6 +15,7 @@
                 {{ _n("in {n} seasons", series.season_count) }}
             {% endif %}
         </p>
+        {{ app_links_line({"app_links": app_links}, series.name) }}
     </div>
     {# Refreshing the metadata of the whole series. A single episode has the same
        button - but when a wrongly identified series is fixed in Jellyfin,

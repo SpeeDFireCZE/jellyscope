@@ -24,6 +24,7 @@ import re
 from collections.abc import Iterable
 from datetime import datetime, timedelta
 from typing import Any
+from urllib.parse import quote
 
 from ... import db
 from ...jellyfin import digits_only
@@ -157,6 +158,18 @@ async def sync_titles(client: RadarrClient, seen: Iterable[Any] = ()) -> int:
     if await asyncio.to_thread(_needed, {i for i in seen if isinstance(i, int)}):
         return await _fetch_list(client) or 0
     return 0
+
+
+def page_paths(tmdb_ids: Iterable[str]) -> dict[str, str]:
+    """{TMDB id: the path of the movie's page in Radarr}, only for movies of the last downloaded list.
+
+    The table keeps movies Radarr no longer has (the history points at them) and a link to such a one
+    would end on "not found". Radarr uses the TMDB id as the name in the address.
+    """
+    found = db.query_all_in(
+        "SELECT tmdb_id FROM radarr_title WHERE synced_at = (SELECT MAX(synced_at) FROM radarr_title)"
+        " AND tmdb_id IN ({})", sorted(set(tmdb_ids)))
+    return {str(r["tmdb_id"]): f"/movie/{quote(str(r['tmdb_id']), safe='')}" for r in found}
 
 
 def delete_titles() -> None:

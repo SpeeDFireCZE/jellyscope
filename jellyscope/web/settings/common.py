@@ -178,7 +178,7 @@ ADDRESS_CHANGE = "The {name} address changed and the downloaded history is from 
 
 def save_or_test(request: Request, account: dict[str, Any], app: Any, prefix: str, section: str, *,
                  enabled: str, url: str, api_key: str, action: str, name: Callable[[], str], record_count: Callable[[], int],
-                 own: dict[str, Any] | None = None, afterwards: Callable[[], Any] = lambda: None) -> RedirectResponse:
+                 own: dict[str, Any] | None = None, own_error: str = "", afterwards: Callable[[], Any] = lambda: None) -> RedirectResponse:
     """Saves or tests the connection of an *Arr app or of Seerr - by the button the form was sent with.
 
     Both buttons are in the same form, so the test works with what is
@@ -189,6 +189,7 @@ def save_or_test(request: Request, account: dict[str, Any], app: Any, prefix: st
 
     `prefix` starts the app's settings and names its draft. `name` gives what the messages call it (asked when they are
     written: a test may have just found out which app answers), `own` are its own settings as typed, for the draft,
+    `own_error` is what is wrong with them (nothing is saved then)
     and `afterwards` runs after a test and after a save that succeeded.
     """
     back = RedirectResponse(f"/settings?section={section}", status_code=303)
@@ -215,10 +216,10 @@ def save_or_test(request: Request, account: dict[str, Any], app: Any, prefix: st
         afterwards()
         return back
 
-    error = app.save_settings(enabled == "1", url, key)
+    error = own_error or app.save_settings(enabled == "1", url, key)
     if error:
         # A failed save must not throw away what the person filled in.
-        _draft_save(account, prefix, filled)
+        _draft_save(account, prefix, {**filled, **(own or {})} if own_error else filled)
         _flash(request, error, "error")
         return back
     _draft_clear(account, prefix)

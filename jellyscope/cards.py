@@ -29,14 +29,25 @@ from __future__ import annotations
 
 from dataclasses import replace
 from typing import Any
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 
-from . import (access, cards_bazarr, cards_books, cards_lidarr, cards_music, cards_prowlarr, cards_radarr, cards_readarr, cards_seerr, cards_sonarr,
+from . import (access, app_links, cards_bazarr, cards_books, cards_lidarr, cards_music, cards_prowlarr, cards_radarr, cards_readarr, cards_seerr, cards_sonarr,
                content_kinds, db, detailed_map, formatting, geoip, i18n, insights, langstats, scanner, schema_names, stats)
 from .i18n import translate as _t
 # The registry's base (the card class, the memo of one computation, the choices, the account) is
 # in cards_base.py, so that the modules with the apps' cards can use it too.
 from .cards_base import LIBRARY, PLAYS, Card, _account, _choices, _memo, _once, choice, current_account, current_is_admin, fetch_live
+
+
+def _linked(rows: list[dict[str, Any]], links: Callable[[list[dict[str, Any]]], list[dict[str, Any]]] = app_links.with_app_links) -> list[dict[str, Any]]:
+    """Rows of Insights; for an administrator with links to Radarr, Sonarr and Seerr, where a title can be deleted.
+    Nobody else gets them: they carry the addresses of the server's apps."""
+    return links(rows) if current_is_admin() else rows
+
+
+def _unused(period: Any) -> dict[str, Any]:
+    dead = insights.dead_storage(insights.INSIGHT_ROWS, days=period)
+    return {**dead, "rows": _linked(dead["rows"])}
 
 
 def _colours() -> dict[str, Any]:
@@ -363,7 +374,7 @@ ALL_CARDS: tuple[Card, ...] = (
     Card("insight_unused", "Storage nobody uses",
          "Files nobody played over the period, and how much space they take.",
          "_card_insights_unused.html",
-         lambda o: {"dead": insights.dead_storage(insights.INSIGHT_ROWS, days=o)},
+         lambda o: {"dead": _unused(o)},
          has_table_window=True, area="charts", sources=(PLAYS, LIBRARY)),
     Card("insight_transcoded", "Most frequently transcoded files",
          "What the server transcodes most often, with codec and resolution.",
@@ -388,8 +399,8 @@ ALL_CARDS: tuple[Card, ...] = (
     Card("insight_large", "Takes a lot of space, barely watched",
          "Large files that hardly anyone watches.",
          "_card_insights_oversized.html",
-         lambda o: {"oversized": insights.oversized_rarely_watched(
-              o, insights.INSIGHT_ROWS)},
+         lambda o: {"oversized": _linked(insights.oversized_rarely_watched(
+              o, insights.INSIGHT_ROWS))},
          width="half", has_table_window=True, area="charts", sources=(PLAYS, LIBRARY)),
     Card("insight_libraries", "Library utilisation",
          "How much space each library takes against how much of it is watched.",
@@ -399,7 +410,8 @@ ALL_CARDS: tuple[Card, ...] = (
     Card("insight_duplicates", "Possible duplicates",
          "Titles that are probably in the library more than once. A state, not a period.",
          "_card_insights_duplicates.html",
-         lambda o: {"duplicates": _variants_named(insights.duplicate_candidates(insights.INSIGHT_ROWS))},
+         lambda o: {"duplicates": _linked(_variants_named(insights.duplicate_candidates(insights.INSIGHT_ROWS)),
+                                             app_links.with_copy_links)},
          uses_period=False, width="half", has_table_window=True, area="charts"),
     Card("insight_postponed", "Started and abandoned",
          "What people started watching and never finished.",

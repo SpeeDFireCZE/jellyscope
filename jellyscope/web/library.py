@@ -8,7 +8,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
-from .. import access, cards, db, i18n, images, langstats, scanner, stats
+from .. import access, app_links, cards, db, i18n, images, langstats, scanner, stats
 from ..i18n import translate as _t
 from ..stats.kinds import is_video_library
 from . import library_kinds
@@ -198,6 +198,8 @@ def series_detail(
         request, account,
         series=series,
         library=stats.library(series["library_id"]) if series["library_id"] else None,
+        # Only for an administrator: the links carry the addresses of the server's apps.
+        app_links=app_links.series_links(series_id, [e for s in series["seasons"] for e in s["episodes"]]) if account.get("is_admin") else [],
     ))
 
 
@@ -234,6 +236,7 @@ def item_detail(
         playback=stats.item_playback(item_id) if access.account_sees(account, "library_who") else [],
         summary=stats.item_playback_summary(item_id),
         siblings=stats.sibling_episodes(item_row),
+        app_links=app_links.with_app_links([item_row])[0]["app_links"] if account.get("is_admin") else [],
         # An archived title that is live elsewhere: the window for assigning it has it chosen already.
         same_title=stats.same_title_elsewhere(item_id) if item_row["is_missing"] and account.get("is_admin") else None,
     ))

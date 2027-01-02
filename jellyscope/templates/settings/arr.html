@@ -16,6 +16,15 @@
     {{ connection_head(a.name, a) }}
     {% call connection_form(a, address, field, window, a.example_url,
                             _("Behind a reverse proxy, include the path, e.g. http://server/{app}.").format(app=a.app), _(a.key_hint_text)) %}
+        {# Sonarr and Radarr only: where the links to the app lead (app_links.py). `web_field` as `watch_field` below. #}
+        {% if a.web is not none %}
+        <input type="hidden" name="web_field" value="1">
+        <div class="field">
+            <label for="{{ field }}_web">{{ _("Address in the browser") }}</label>
+            <input type="text" id="{{ field }}_web" name="web" value="{{ a.web }}" placeholder="{{ a.url or a.example_url }}">
+            <p class="hint">{{ _("Where the links to the app in Insights and on the detail pages lead. Fill it in when your browser cannot open the app address above, e.g. http://{app}:1234 from Docker. Empty = the app address.").format(app=a.app) }}</p>
+        </div>
+        {% endif %}
         {# Prowlarr only: measuring the indexers' status in the background (arr/prowlarr/watch.py). `watch_field`
            tells the route the form has these fields - an unticked box sends nothing, the same as a form without them. #}
         {% if a.watch %}

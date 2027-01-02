@@ -1,6 +1,6 @@
 {# The card "Takes a lot of space, barely watched" of the Insights page (video/insights.html; cards.py, key `insight_large`).
    Expects `oversized (insights.oversized_rarely_watched)`. #}
-{% from "_macros.html" import link, table_card with context %}
+{% from "_macros.html" import app_links_line, link, table_card with context %}
 {% call(row) table_card(oversized, ((_("Title"), ""), (_("Size"), "num"), ("GB / h", "num"), (_("Plays"), "num")),
         empty=_("No disproportionately large files."), note=_("gigabytes per watched hour"),
         footnote=_("Candidates for re-encoding to a more efficient format (e.g. HEVC).")) %}
@@ -10,6 +10,7 @@
             {% if row.series_name %}<span class="muted">{{ row.series_name }} {{ row | episode_code }} &ndash;</span> {% endif %}
             {{ row.name }}
         {% endcall %}
+        {{ app_links_line(row, row.series_name or row.name) }}
     </td>
     <td class="num strong">{{ row.size_bytes | bytes }}</td>
     <td class="num">{{ row.gb_per_hour | decimal(1) }}</td>

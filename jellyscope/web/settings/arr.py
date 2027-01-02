@@ -12,6 +12,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, Form, HTTPException, Request
 from fastapi.responses import RedirectResponse
 
+from ... import app_links
 from ...arr import registry
 from ..base import _flash, require_admin
 from .common import delete_downloaded, save_or_test, sync_now
@@ -39,6 +40,9 @@ def settings_arr(
     watch: str = Form(""),
     watch_interval: str = Form(""),
     watch_field: str = Form(""),
+    # The address for the browser (Sonarr and Radarr), again with the mark that the form has it.
+    web: str = Form(""),
+    web_field: str = Form(""),
     account: dict[str, Any] = Depends(require_admin),
 ):
     """Saves or tests one app - by the button the form was sent with.
@@ -47,13 +51,20 @@ def settings_arr(
     they do not depend on it. A cleared interval keeps the saved one. The test keeps them in the draft as typed.
     """
     chosen = _app(app)
-    own = {}
+    own: dict[str, Any] = {}
+    own_error = ""
     if watch_field and chosen.save_watch_settings:
         own["watch"] = {"enabled": watch == "1", "interval": watch_interval.strip()}
         if action != "test":
             chosen.save_watch_settings(watch == "1", watch_interval)
+    if web_field and app in app_links.WITH_WEB_ADDRESS:
+        own["web"] = web.strip()
+        web_url, own_error = app_links.checked_web_address(web)
+        if action != "test" and not own_error:
+            app_links.save_web_address(app, web_url)
     return save_or_test(request, account, chosen, f"arr_{app}", "arr", enabled=enabled, url=url, api_key=api_key, action=action,
-                        name=chosen.shown_name, record_count=chosen.event_count, own=own)
+                        name=chosen.shown_name, record_count=chosen.event_count, own=own,
+                        own_error=own_error)
 
 
 @router.post("/settings/arr/{app}/sync")

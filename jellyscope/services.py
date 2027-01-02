@@ -314,6 +314,27 @@ def address(url: str) -> tuple[str, str]:
     return url, ""
 
 
+def without_credentials(url: str) -> str:
+    """An http(s) address without credentials and without a query, or "" (not an address for a link).
+
+    A password from the address (`http://name:password@server`) does not belong in a link on a page,
+    and it must be nothing but http or https - the value may come from another app's answer and
+    `javascript:` in a link would be code.
+    """
+    text = str(url or "").strip()
+    if not text or any(char.isspace() or ord(char) < 32 for char in text):
+        return ""
+    try:
+        parts = urlsplit(text)
+        port = parts.port
+    except ValueError:
+        return ""
+    if parts.scheme not in ("http", "https") or not parts.hostname:
+        return ""
+    host = f"[{parts.hostname}]" if ":" in parts.hostname else parts.hostname
+    return f"{parts.scheme}://{host}{f':{port}' if port else ''}{parts.path.rstrip('/')}"
+
+
 # A test or a save with the key field left empty, at an address on another server than the saved one (a
 # translation key).
 KEY_FOR_ANOTHER_SERVER = ("The address leads to another server than the saved one. Fill in the API key again: the saved "

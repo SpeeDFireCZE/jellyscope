@@ -44,6 +44,15 @@ finished.
 
 ![Insights](docs/screenshots/insights.png)
 
+Jellyscope deletes nothing itself. With Radarr, Sonarr or Seerr connected,
+an administrator gets links next to unused and barely watched titles and
+possible duplicates, and on the page of every movie, series and episode: to
+the movie in Radarr, the series in Sonarr and the title in Seerr, where it
+can be deleted. An app that is not connected has
+no links. When your browser cannot open the address Jellyscope reads an app
+at (`http://radarr:7878` in Docker), fill in *Address in the browser* in
+*Settings → \*Arr*; for Seerr, set its own *Application URL*.
+
 **Overview** shows what is playing right now, what was added, and the
 numbers for the chosen period.
 
@@ -1926,6 +1935,7 @@ jellyscope/
     ├── accounts.py         accounts, passwords, login blocks
     ├── web_sessions.py     sign-in sessions kept on the server, so signing out ends them
     ├── jellyfin.py         talking to Jellyfin
+    ├── app_links.py        links from Insights to Radarr, Sonarr and Seerr
     ├── content_kinds.py    where files of content outside video live (music, books)
     ├── kind_sync.py        what the syncs of music and of books share
     ├── same_title.py       which titles are the same one: a replaced file, a moved title, a merged library
