@@ -103,8 +103,8 @@ Music and Books have an Overview, a Comparison and Insights of their own
 | **Seerr** | Requests: what waits for approval, who requests, how fast requests are handled, and whether the requested titles get watched |
 | **Library** | A tile for each Jellyfin library, then a detail with Overview / Media / Activity tabs, then the file detail; a music library is a grid of albums with an album page like a series, a books library a grid of covers with a page per book; the disks the libraries are on; day-by-day growth of the whole library |
 | **Network** | Throughput over time, volume transferred, home network against internet, a map of where people watch from |
-| **Users** | Watch time per user, devices, individual detail; around New Year the Year in review |
-| **History** | Every recorded playback, with language and links to the user and the title |
+| **Users** | Watch time per user, devices, individual detail with the days and hours they watch at; around New Year the Year in review |
+| **History** | Every recorded playback, with language and links to the user and the title; a click on an hour in *When people watch* (Overview) or *When they watch* (a user's page) opens the plays that started then |
 | **Shared dashboard** | A tab the administrator names and builds for everyone from the cards the other pages are made of; off until switched on |
 | **My overview** | The same kind of tab, which each account builds for itself on *My account* and nobody else sees |
 | **Settings** | Jellyfin connection, Seerr, \*Arr, data collection, scheduled tasks and backups, notifications, history import, database, accounts, API, blocked logins, log, interface, general |

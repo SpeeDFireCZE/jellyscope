@@ -243,6 +243,12 @@ grid = stats.hourly_heatmap(stats.period_between("2026-11-16", "2026-11-22"))
 check(round(grid[0][20], 2) == 0.5 and round(sum(map(sum, grid)), 2) == 0.5, "Monday is the first row, the hour is the local one", grid[0])
 play("2026-11-17 23:30:00", 1800, "Dune", item_id="dune")                               # 0:30 of the 18th in Prague
 check((stats.history_count(day="2026-11-17"), stats.history_count(day="2026-11-18")) == (0, 1), "History's day is the local one too")
+week = stats.period_between("2026-11-16", "2026-11-22")
+play("2026-11-16 19:45:00", 3600, "Alien", item_id="alien", user_id="ben", user_name="Ben")
+anna, ben, everybody = (stats.hourly_heatmap(week, who) for who in ("anna", "ben", None))
+check((round(anna[0][20], 2), round(anna[2][0], 2), round(sum(map(sum, anna)), 2)) == (0.5, 0.5, 1.0), "one viewer's grid has only their hours", anna)
+check((round(ben[0][20], 2), round(sum(map(sum, ben)), 2)) == (1.0, 1.0), "and the other's only theirs", ben)
+check(all(abs(anna[d][h] + ben[d][h] - everybody[d][h]) < 1e-9 for d in range(7) for h in range(24)), "together they are everybody's grid")
 clear("playback")
 play(ago(hours=28), 6 * 3600, "Dune", item_id="dune", bitrate=8_000_000)                # from before the window into it
 curve = [point["mbit"] for point in stats.bandwidth_live(None)]

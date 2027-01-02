@@ -428,11 +428,14 @@ def client_breakdown(days: int, limit: int = 8) -> list[dict[str, Any]]:
     )
 
 
-def hourly_heatmap(days: int) -> list[list[float]]:
-    """A grid of 7 days x 24 hours with the count of watched hours.
+def hourly_heatmap(days: int, user_id: str | None = None) -> list[list[float]]:
+    """A grid of 7 days x 24 hours with the count of watched hours, of everybody or of one viewer.
 
-    Returns a list of seven rows (Monday to Sunday), each of 24 values.
+    Returns a list of seven rows (Monday to Sunday), each of 24 values. A play counts whole into the hour it started
+    in. A cell links to History (charts.heatmap), whose `weekday` and `hour` (play_history._history_filter) read the
+    time the same way - otherwise the list would hold other plays than the ones the person just clicked.
     """
+    theirs, params = (" AND user_id = ?", (user_id,)) if user_id else ("", ())
     rows = db.query_all(
         f"""
         SELECT CAST(strftime('%w', started_at, 'localtime') AS INTEGER) AS weekday,
@@ -441,10 +444,10 @@ def hourly_heatmap(days: int) -> list[list[float]]:
         FROM playback
         WHERE started_at >= ? AND started_at < ?
           AND watched_seconds > 0
-          {watching_only()}
+          {watching_only()}{theirs}
         GROUP BY weekday, hour
         """,
-        (*_bounds(days),),
+        (*_bounds(days), *params),
     )
 
     grid = [[0.0 for _ in range(24)] for _ in range(7)]

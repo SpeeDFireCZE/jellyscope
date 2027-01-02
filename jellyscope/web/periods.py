@@ -6,6 +6,7 @@ from __future__ import annotations
 import re
 from datetime import date
 from typing import Any
+from urllib.parse import urlencode
 
 from fastapi import Request
 
@@ -107,6 +108,20 @@ def _period_to_session(period: stats.Period) -> dict[str, str]:
     if period.whole_day:
         return {"since": period.since_local[:10], "until": _last_day(period.until_local)}
     return {"since": period.since_local[:16], "until": period.until_local[:16]}
+
+
+def history_period(period: dict[str, Any]) -> str:
+    """The page's period (_period_for_template) as History's filter writes it - for a link from a number to its plays.
+
+    The same window: "the last N days" by its name, so that the link holds tomorrow too; the whole history from its
+    first day, as its end is open; anything else by its two days. History filters by whole days, so a part of a day
+    dragged in a chart opens as the whole day.
+    """
+    if not period["own"]:
+        return urlencode({"period": period["days"]})
+    if period["whole_history"]:
+        return urlencode({"since": period["since"]})
+    return urlencode({"since": period["since"], "until": period["until"]})
 
 
 KIND_SESSION_KEY = "kind"

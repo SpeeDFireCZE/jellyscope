@@ -60,6 +60,13 @@ class AskedFilter:
     method: str | None = None
     client: str | None = None
     language: str | None = None
+    weekday: str | None = None
+    hour: str | None = None
+
+
+def _whole_number(text: str | None, count: int) -> int | None:
+    """A number from 0 to count - 1 written in the address. None = anything else."""
+    return next((number for number in range(count) if str(number) == text), None)
 
 
 def _resolved_filters(account: dict[str, Any] | None, asked: AskedFilter,
@@ -116,6 +123,12 @@ def _resolved_filters(account: dict[str, Any] | None, asked: AskedFilter,
     kind = (asked.kind if (asked.kind in stats.HISTORY_KINDS or asked.kind == stats.KIND_BOTH) and asked.kind not in hidden
             else stats.KIND_ALL)
 
+    # A cell of the grid of days and hours ("Fri 20:00"), by a click on the Overview or on a viewer's page. The two
+    # belong together: one without the other, or out of range, is no cell and limits nothing.
+    weekday, hour = _whole_number(asked.weekday, 7), _whole_number(asked.hour, 24)
+    if weekday is None or hour is None:
+        weekday = hour = None
+
     # The play method is compared against a fixed list and against what the
     # history holds (imported variants such as "Transcode (v:h264 a:direct)");
     # players and languages against what really is in the history. The offer is
@@ -137,6 +150,8 @@ def _resolved_filters(account: dict[str, Any] | None, asked: AskedFilter,
         "method": asked.method if asked.method in stats.PLAY_METHODS or asked.method in options["methods"] else None,
         "client": asked.client if asked.client in options["clients"] else None,
         "language": asked.language if asked.language == "und" or asked.language in options["languages"] else None,
+        "weekday": weekday,
+        "hour": hour,
     }
     return filters, hidden, period
 
@@ -198,7 +213,8 @@ def history(
         since_text=formatting.date_human(since_iso),
         until_text=formatting.date_human(until_iso),
         **filters,
-        filter_active=(any(value for key, value in chosen.items()
+        # `is not None`: Monday and midnight are 0.
+        filter_active=(any(value is not None for key, value in chosen.items()
                            if key != "kind")
                        or kind != stats.KIND_ALL or period != "all"),
         # For the chips above the table: how many choices are on and what they
@@ -208,7 +224,8 @@ def history(
         # the choice "period", and were they counted separately, the button
         # would report one more than is visible.
         filter_count=(sum(1 for key, value in chosen.items()
-                          if value and key not in ("kind", "since", "until", "day"))
+                          if value and key not in ("kind", "since", "until", "day", "weekday", "hour"))
+                      + (1 if filters["weekday"] is not None else 0)
                       + (1 if kind != stats.KIND_ALL else 0)
                       + (1 if valid_day or period != "all" else 0)),
         user_name=(next((r["name"] for r in db.query_all(

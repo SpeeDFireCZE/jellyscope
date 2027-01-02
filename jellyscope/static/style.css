@@ -895,7 +895,8 @@ h3 { font-size: 14px; margin: 0 0 10px; font-weight: 620; color: var(--text-seco
     padding-right: 4px;
 }
 
-.heatmap-cells i {
+.heatmap-cells i,
+.heatmap-cells a {
     display: block;
     /* A fixed height, the cell takes its width from the window.
        There used to be aspect-ratio: 1/1 here (square cells). On a wide display,
@@ -968,7 +969,9 @@ h3 { font-size: 14px; margin: 0 0 10px; font-weight: 620; color: var(--text-seco
 
 .hbar-row[data-tip]:hover .hbar-track { outline: 1px solid var(--axis); }
 .stack-seg[data-tip]:hover { filter: brightness(1.12); }
-.heatmap-cells i:hover { outline: 1.5px solid var(--text-primary); outline-offset: 1px; }
+.heatmap-cells i:hover,
+.heatmap-cells a:hover { outline: 1.5px solid var(--text-primary); outline-offset: 1px; }
+.heatmap-cells a[data-tip] { cursor: pointer; }     /* leads to the cell's plays in History */
 
 /* The vertical line and the dot in a line chart show only on hover. */
 /* Picking a range by dragging the mouse. The cursor is a vertical bar, because the choice is
@@ -2738,7 +2741,7 @@ input[type="checkbox"].menu-toggle { display: none; }
 @media (forced-colors: active) {
     input[type="checkbox"]:not([hidden]),
     input[type="radio"]:not([hidden]) { appearance: auto; -webkit-appearance: auto; }
-    .hbar-track, .hbar-fill, .stack-seg, .heatmap-cells i, .legend-swatch, .day-strip > span, .dot,
+    .hbar-track, .hbar-fill, .stack-seg, .heatmap-cells i, .heatmap-cells a, .legend-swatch, .day-strip > span, .dot,
     .session-bar, .session-bar i, .task-progress-bar, .task-progress-bar i { forced-color-adjust: none; }
     .btn.primary { border: 1px solid; padding: 8px 15px; }
     .chip.active, .calendar-day.selected { outline: 2px solid Highlight; }

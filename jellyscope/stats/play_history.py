@@ -43,6 +43,8 @@ def _history_filter(
     method: str | None = None,
     client: str | None = None,
     language: str | None = None,
+    weekday: int | None = None,
+    hour: int | None = None,
     hidden_kinds: Iterable[str] = (),
     after_id: int | None = None,
 ) -> tuple[list[str], list[Any]]:
@@ -52,6 +54,7 @@ def _history_filter(
     One place for the list and for the counter. If each built its conditions itself, adding a filter to one of
     them would be enough - and the paging would start to lie, because the total count no longer matches the list.
     `hidden_kinds` are kinds whose plays the account may not see with the person who played them (access.hidden_kinds).
+    `weekday` (0 = Monday) and `hour` are a cell of the grid of days and hours (overview_page.hourly_heatmap).
     `after_id` = only plays recorded after that row (History's bar of new plays).
     """
     where = ["p.watched_seconds > 0"]
@@ -87,6 +90,14 @@ def _history_filter(
         if until:
             where.append("date(p.started_at, 'localtime') <= ?")
             params.append(until)
+
+    # The local time a play started at, read as the grid reads it: the list has to show the plays of the cell clicked.
+    if weekday is not None:
+        where.append("CAST(strftime('%w', p.started_at, 'localtime') AS INTEGER) = ?")
+        params.append((weekday + 1) % 7)        # SQLite counts the week from Sunday (0)
+    if hour is not None:
+        where.append("CAST(strftime('%H', p.started_at, 'localtime') AS INTEGER) = ?")
+        params.append(hour)
 
     for condition in (_kind_condition(kind, "p."), without_kinds(hidden_kinds, "p.")):
         if condition:

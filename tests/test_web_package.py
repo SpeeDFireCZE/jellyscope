@@ -284,7 +284,7 @@ ERROR_HANDLERS = ['fastapi.exceptions.HTTPException', 'fastapi.exceptions.Reques
 OWN_GLOBALS = ['_', '_n', 'allowed_days', 'api_area_name', 'api_endpoints_for_area', 'api_history_endpoints',
                'api_sections', 'api_sub_area_note', 'arr_connected', 'asset_version', 'card_data', 'charts', 'check_card',
                'current_language', 'date_notation', 'day_labels',
-               'demo_mode', 'devtools_date', 'devtools_music', 'has_music', 'lang', 'seasonal_event', 'seasonal_motion', 'seasonal_year',
+               'demo_mode', 'devtools_date', 'devtools_music', 'has_music', 'history_period', 'lang', 'seasonal_event', 'seasonal_motion', 'seasonal_year',
                'seerr_connected', 'stored_text', 'ui_languages']
 OWN_FILTERS = ['bitrate', 'bytes', 'chart_day', 'date', 'datetime', 'decimal', 'episode_code', 'hours', 'local_datetime',
                'moment', 'number', 'percent', 'relative', 'resolution', 'seconds', 'step_label', 'ticks', 'timecode',
