@@ -189,8 +189,8 @@ def save_or_test(request: Request, account: dict[str, Any], app: Any, prefix: st
 
     `prefix` starts the app's settings and names its draft. `name` gives what the messages call it (asked when they are
     written: a test may have just found out which app answers), `own` are its own settings as typed, for the draft,
-    `own_error` is what is wrong with them (nothing is saved then)
-    and `afterwards` runs after a test and after a save that succeeded.
+    `own_error` is what is wrong with them (the connection is not saved then either) and `afterwards` runs after a test
+    and after a save that succeeded.
     """
     back = RedirectResponse(f"/settings?section={section}", status_code=303)
     key = api_key.strip() or services.draft_key(url, _draft_read(account, prefix) or {})
@@ -198,10 +198,11 @@ def save_or_test(request: Request, account: dict[str, Any], app: Any, prefix: st
     # draft: otherwise the next Test or Save with an empty field would try it again
     # instead of the saved one and the administrator would get the same error until the draft expires.
     filled = {"enabled": enabled == "1", "url": url.strip(), "api_key": "" if services.key_error(key) else key}
+    with_own = {**filled, **(own or {})}
     saved_url = app.stored_settings()["url"]
 
     if action == "test":
-        _draft_save(account, prefix, {**filled, **(own or {})})
+        _draft_save(account, prefix, with_own)
         saved_key = db.get_setting(f"{prefix}_api_key", "")
         # The saved key goes only to its own server (a Save is refused the same way, by save_settings).
         refused = services.key_refused(url, key, saved_url, saved_key)
@@ -218,8 +219,9 @@ def save_or_test(request: Request, account: dict[str, Any], app: Any, prefix: st
 
     error = own_error or app.save_settings(enabled == "1", url, key)
     if error:
-        # A failed save must not throw away what the person filled in.
-        _draft_save(account, prefix, {**filled, **(own or {})} if own_error else filled)
+        # A failed save must not throw away what the person filled in. Without an error of their own the app's own
+        # settings are saved already: the form shows the saved ones.
+        _draft_save(account, prefix, with_own if own_error else filled)
         _flash(request, error, "error")
         return back
     _draft_clear(account, prefix)

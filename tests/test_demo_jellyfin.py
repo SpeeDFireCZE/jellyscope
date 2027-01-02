@@ -220,14 +220,12 @@ demo_apps.seed_apps()
 check(db.jellyfin_connection() == (demo_apps.ADDRESS.format(key="jellyfin"), demo_apps.api_key("jellyfin")),
       "and where none is stored")
 try:
-    by = asyncio.run(sonarr.titles._jellyfin_series())
+    series = asyncio.run(sonarr.titles._jellyfin_series())
 except Exception as error:          # noqa: BLE001 - the check below says what went wrong
     print(f"       {error!r}")
-    by = None
-check(by is not None and by["Tvdb"] == {entry["tvdb_id"]: entry["jellyfin_id"] for entry in found["series"]},
-      f"Sonarr's Jellyfin series: every series' TVDB id leads to its Jellyfin id ({len((by or {}).get('Tvdb', {}))})")
-check(by is not None and by["Tmdb"] == {entry["tmdb_id"]: entry["jellyfin_id"] for entry in found["series"]} and not by["Imdb"],
-      "and its TMDB id too; no IMDb id")
+    series = None
+check(series == [{"id": entry["jellyfin_id"], "tvdb_id": entry["tvdb_id"], "tmdb_id": entry["tmdb_id"], "imdb_id": ""} for entry in found["series"]],
+      f"Sonarr's Jellyfin series: every series with its TVDB and TMDB id, no IMDb id ({len(series or [])})")
 page = request("GET", "/Items", IncludeItemTypes="Series", StartIndex=1, Limit=2, Recursive="true")
 body = page.json() if page.status_code == 200 else {}
 check(page.status_code == 200 and [item["Id"] for item in body.get("Items", [])] == [e["jellyfin_id"] for e in found["series"][1:3]]
@@ -286,8 +284,7 @@ db.set_setting(demodata.SEED_KEY, (datetime.now(UTC) - timedelta(days=2)).strfti
 counts = demodata.prepare()
 again = catalogs()
 check(counts["items"] > 0 and numbers(again) == before, "the second prepare() made the data again with the same numbers")
-by_again = asyncio.run(sonarr.titles._jellyfin_series())
-check(by_again == by, "and the pairing gives the same")
+check(asyncio.run(sonarr.titles._jellyfin_series()) == series, "and the pairing gives the same")
 duna = demo_world.jellyfin_id("demo-movie-0")
 with db.connect() as conn:
     conn.execute("DELETE FROM items WHERE id = ?", (duna,))

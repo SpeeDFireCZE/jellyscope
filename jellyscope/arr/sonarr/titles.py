@@ -9,8 +9,8 @@ different series may share a name.
 
 Episodes in the library have no ids of the title databases (Jellyfin does not send them for
 episodes), they carry only their series' id in Jellyfin. So Jellyfin is asked here for the list of
-series with their ids (Tvdb, Tmdb, Imdb) and the series' id in Jellyfin (`jellyfin_id`) is stored with
-Sonarr's series.
+series with their ids (Tvdb, Tmdb, Imdb) and the series' ids in Jellyfin (`jellyfin_id`, `jellyfin_ids`) are
+stored with Sonarr's series.
 
 Sonarr cannot page the list of series (tens of MB with a big library), so it is not fetched every
 time: only the first time, when the history brought a series Jellyscope does not know yet, and
@@ -38,15 +38,16 @@ from .client import NAME, SETTINGS_PREFIX, SonarrClient, SonarrError
 log = logging.getLogger("jellyscope.arr")
 
 COLUMNS = ("title_id", "name", "tmdb_id", "tvdb_id", "imdb_id", "added_at", "slug", "synced_at")
-# `jellyfin_id` is left out of the upsert on purpose: only the pairing with Jellyfin's series writes
-# it. If every list from the app rewrote it, an unavailable Jellyfin would delete a pairing already
-# done.
+# `jellyfin_id` and `jellyfin_ids` are left out of the upsert on purpose: only the pairing with Jellyfin's
+# series writes them. If every list from the app rewrote them, an unavailable Jellyfin would delete a
+# pairing already done.
 UPSERT = (f"INSERT INTO sonarr_title ({', '.join(COLUMNS)}) VALUES ({', '.join('?' * len(COLUMNS))})"
           " ON CONFLICT (title_id) DO UPDATE SET " + ", ".join(f"{s} = excluded.{s}" for s in COLUMNS[1:]))
 _IMDB = re.compile(r"tt\d{5,12}")
-# The order the series' ids are tried in: TVDB is the home of series (Sonarr keeps series by it),
-# TMDB and IMDb are the fallback for a series Jellyfin has no TVDB id for.
-ID_ORDER = (("tvdb_id", "Tvdb"), ("tmdb_id", "Tmdb"), ("imdb_id", "Imdb"))
+# The series' ids and their names in Jellyfin. TVDB is the home of series (Sonarr keeps series by it),
+# TMDB and IMDb, in this order, are the fallback for a series Jellyfin has no TVDB id for.
+ID_NAMES = {"tvdb_id": "tvdb", "tmdb_id": "tmdb", "imdb_id": "imdb"}
+FALLBACK_IDS = ("tmdb_id", "imdb_id")
 # How often the list of titles is refreshed even when the history brought nothing new: because of
 # corrected ids and titles that have no history yet (the calendar).
 REFRESH = timedelta(days=1)
@@ -139,15 +140,17 @@ def _store(rows: list[dict[str, Any]]) -> None:
             conn.execute("UPDATE sonarr_title SET title_id = ? WHERE title_id = ?", (number, old))
             conn.execute("UPDATE sonarr_event SET title_id = ? WHERE title_id = ? AND happened_at < ?", (number, old, others[old]))
         conn.executemany(UPSERT, [tuple({**r, "synced_at": now}[s] for s in COLUMNS) for r in rows])
+        # What this list does not have is not in Sonarr any more (page_paths).
+        conn.execute("UPDATE sonarr_title SET synced_at = NULL WHERE synced_at <> ?", (now,))
 
 
-async def _jellyfin_series() -> dict[str, dict[str, str]] | None:
-    """Jellyfin's series by the ids of the title databases: {"Tvdb": {id: series id}, "Tmdb": …, "Imdb": …}.
+async def _jellyfin_series() -> list[dict[str, str]] | None:
+    """Jellyfin's series with their ids: [{"id": the series' id, "tvdb_id": …, "tmdb_id": …, "imdb_id": …}], "" = unknown.
 
     None = Jellyfin did not answer (or is not set up): nothing is known about what is in it and the
     earlier pairing is to stay.
     """
-    by: dict[str, dict[str, str]] = {key: {} for _, key in ID_ORDER}
+    found: list[dict[str, str]] = []
     try:
         # A short timeout: the list of series is a small request, and a Jellyfin that accepts the
         # connection and does not answer must not hold Sonarr's sync for minutes.
@@ -162,34 +165,66 @@ async def _jellyfin_series() -> dict[str, dict[str, str]] | None:
                 # Provider names regardless of case: Jellyfin returns them as whoever wrote them
                 # ("Tvdb", but also "tvdb" from a plugin).
                 ids = {str(name).lower(): value for name, value in ids.items()}
-                for _, key in ID_ORDER:
-                    value = str(ids.get(key.lower()) or "").strip()
-                    if value:
-                        # Two series with the same id (the same series in two libraries): the first holds.
-                        by[key].setdefault(value, jellyfin_id)
+                found.append({"id": jellyfin_id, **{column: str(ids.get(name) or "").strip() for column, name in ID_NAMES.items()}})
     except JellyfinError as error:
         log.info("could not load the series from Jellyfin, the matching of %s titles stays as it was: %s", NAME, error)
         return None
-    return by
+    return found
 
 
-def _pair_series(by: dict[str, dict[str, str]]) -> int:
-    """Give every Sonarr series its series id in Jellyfin (or empty). Returns the count of paired ones.
+def _copies(rows: list[dict[str, Any]], series: list[dict[str, str]]) -> dict[int, list[str]]:
+    """{Sonarr's number: the ids of the series in Jellyfin}, only what is certain: from a series' page a person goes
+    to Sonarr to delete its files.
+
+    A series is in Jellyfin more than once when it is in two libraries (HD and 4K), and in the table more than once after
+    Sonarr was installed anew. A series whose TVDB id Jellyfin knows belongs to the one with that id, or to none. Without
+    it the TMDB or the IMDb id decides, unless series with different TVDB ids share it: TheTVDB keeps two where
+    TheMovieDB has one. The copies with a TVDB id come first.
+    """
+    with_id: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    for r in rows:
+        for column in ID_NAMES:
+            if r[column]:
+                with_id.setdefault((column, r[column]), []).append(r)
+    copies: dict[int, list[str]] = {r["title_id"]: [] for r in rows}
+    for one in sorted(series, key=lambda one: not one["tvdb_id"]):
+        columns = ("tvdb_id",) if one["tvdb_id"] else FALLBACK_IDS
+        same = next((with_id[column, one[column]] for column in columns if (column, one[column]) in with_id), [])
+        if len({r["tvdb_id"] for r in same}) == 1:
+            for r in same:
+                copies[r["title_id"]].append(one["id"])
+    return copies
+
+
+def _pair_series(series: list[dict[str, str]]) -> int:
+    """Pair every series of Sonarr with Jellyfin's. Returns the count of those that lead to one in the library.
+
+    `jellyfin_ids` are its copies (_copies): their pages lead to Sonarr. `jellyfin_id` is where Sonarr's cards lead: to the
+    first copy, and without one to a series with the same TMDB or IMDb id that is nobody else's - its TVDB id in Jellyfin
+    may be a wrong one.
 
     It walks every stored series, those Sonarr no longer has too: a series that left Jellyfin loses its
     pairing - the link would lead nowhere.
     """
-    rows = db.query_all("SELECT title_id, tmdb_id, tvdb_id, imdb_id, jellyfin_id FROM sonarr_title")
+    rows = db.query_all("SELECT title_id, tmdb_id, tvdb_id, imdb_id, jellyfin_id, jellyfin_ids FROM sonarr_title")
+    copies = _copies(rows, series)
+    taken = {jellyfin_id for ids in copies.values() for jellyfin_id in ids}
+    nobodys: dict[tuple[str, str], str] = {}
+    for one in series:
+        if one["id"] not in taken:
+            for column in FALLBACK_IDS:
+                nobodys.setdefault((column, one[column]), one["id"])
     changes, paired = [], 0
     for r in rows:
-        found = next((by[key][str(r[column])] for column, key in ID_ORDER
-                      if r[column] and str(r[column]) in by[key]), "")
-        paired += bool(found)
-        if found != (r["jellyfin_id"] or ""):
-            changes.append((found, r["title_id"]))
+        ids = copies[r["title_id"]]
+        first = ids[0] if ids else next((nobodys[column, r[column]] for column in FALLBACK_IDS
+                                         if r[column] and (column, r[column]) in nobodys), "")
+        paired += bool(first)
+        if (first, " ".join(ids)) != (r["jellyfin_id"], r["jellyfin_ids"]):
+            changes.append((first, " ".join(ids), r["title_id"]))
     if changes:
         with db.connect() as conn:
-            conn.executemany("UPDATE sonarr_title SET jellyfin_id = ? WHERE title_id = ?", changes)
+            conn.executemany("UPDATE sonarr_title SET jellyfin_id = ?, jellyfin_ids = ? WHERE title_id = ?", changes)
     return paired
 
 
@@ -222,23 +257,23 @@ async def sync_titles(client: SonarrClient, seen: Iterable[Any] = ()) -> int:
     fetched = 0
     if await asyncio.to_thread(_needed, {i for i in seen if isinstance(i, int)}):
         fetched = await _fetch_list(client) or 0
-    by = await _jellyfin_series()
-    if by is not None:
-        paired = await asyncio.to_thread(_pair_series, by)
+    series = await _jellyfin_series()
+    if series is not None:
+        paired = await asyncio.to_thread(_pair_series, series)
         log.debug("%s titles: %s matched to Jellyfin series", NAME, paired)
     return fetched
 
 
-def page_paths(series_ids: Iterable[str]) -> dict[str, str]:
+def page_paths(series_ids: set[str]) -> dict[str, str]:
     """{the series' id in Jellyfin: the path of its page in Sonarr}, only for series of the last downloaded list.
 
     The table keeps series Sonarr no longer has (the history points at them) and a link to such a one
     would end on "not found". Sonarr has no page of one episode, its files are deleted on the series' page.
     """
-    found = db.query_all_in(
-        "SELECT jellyfin_id, slug FROM sonarr_title WHERE synced_at = (SELECT MAX(synced_at) FROM sonarr_title)"
-        " AND slug <> '' AND jellyfin_id IN ({})", sorted(set(series_ids)))
-    return {str(r["jellyfin_id"]): f"/series/{quote(str(r['slug']), safe='')}" for r in found}
+    listed = db.query_all("SELECT jellyfin_ids, slug FROM sonarr_title"
+                          " WHERE synced_at = (SELECT MAX(synced_at) FROM sonarr_title) AND slug <> '' AND jellyfin_ids <> ''")
+    slugs = {jellyfin_id: r["slug"] for r in listed for jellyfin_id in r["jellyfin_ids"].split()}
+    return {series_id: f"/series/{quote(slugs[bare], safe='')}" for series_id in series_ids if (bare := id_without_dashes(series_id)) in slugs}
 
 
 def delete_titles() -> None:

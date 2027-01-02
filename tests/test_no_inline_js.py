@@ -302,7 +302,7 @@ def in_language(language: str, load):
 
 
 for label, load, keys in (
-        ("/", lambda: admin.get("/").text, {"demo", "done", "takingLong"}),
+        ("/", lambda: admin.get("/").text, {"demo", "done", "takingLong", "tapAgain", "keysMove"}),
         ("/login/quick", lambda: TestClient(app).post("/login/quick").text, {"codeExpired"})):
     cs, en = in_language("cs", load), in_language("en", load)
     check(set(cs) == keys and all(cs.values()), f"{label}: texts-js is valid JSON with the keys {sorted(keys)} ({sorted(cs)})")

@@ -15,7 +15,7 @@
                 {{ _n("in {n} seasons", series.season_count) }}
             {% endif %}
         </p>
-        {{ app_links_line({"app_links": app_links}, series.name) }}
+        {{ app_links_line(series, series.name) }}
     </div>
     {# Refreshing the metadata of the whole series. A single episode has the same
        button - but when a wrongly identified series is fixed in Jellyfin,

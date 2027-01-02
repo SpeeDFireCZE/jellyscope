@@ -6,7 +6,8 @@
   "tvdbId": 121361,
   "tmdbId": 1399,
   "imdbId": "tt0944947",
-  "added": "2026-11-12T20:50:07Z"
+  "added": "2026-11-12T20:50:07Z",
+  "titleSlug": "game-of-thrones"
  },
  {
   "id": 2,
@@ -15,7 +16,8 @@
   "tvdbId": 360893,
   "tmdbId": 87108,
   "imdbId": "tt7366338",
-  "added": "2026-11-12T22:10:35Z"
+  "added": "2026-11-12T22:10:35Z",
+  "titleSlug": "chernobyl"
  },
  {
   "id": 3,
@@ -24,7 +26,8 @@
   "tvdbId": 334824,
   "tmdbId": 70523,
   "imdbId": "tt5753856",
-  "added": "2026-11-13T06:28:48Z"
+  "added": "2026-11-13T06:28:48Z",
+  "titleSlug": "dark"
  },
  {
   "id": 4,
@@ -33,6 +36,7 @@
   "tvdbId": 280619,
   "tmdbId": 63639,
   "imdbId": "tt3230854",
-  "added": "2026-11-13T06:28:48Z"
+  "added": "2026-11-13T06:28:48Z",
+  "titleSlug": "the-expanse"
  }
 ]

@@ -64,9 +64,12 @@ class AskedFilter:
     hour: str | None = None
 
 
-def _whole_number(text: str | None, count: int) -> int | None:
-    """A number from 0 to count - 1 written in the address. None = anything else."""
-    return next((number for number in range(count) if str(number) == text), None)
+def _grid_cell(weekday: str | None, hour: str | None) -> tuple[int, int] | tuple[None, None]:
+    """A cell of the grid of days and hours ("Fri 20:00") from the address, by a click on the Overview or on a viewer's
+    page. The two belong together: one without the other, or out of range, is no cell and limits nothing."""
+    if weekday in map(str, range(7)) and hour in map(str, range(24)):
+        return int(weekday), int(hour)
+    return None, None
 
 
 def _resolved_filters(account: dict[str, Any] | None, asked: AskedFilter,
@@ -123,11 +126,7 @@ def _resolved_filters(account: dict[str, Any] | None, asked: AskedFilter,
     kind = (asked.kind if (asked.kind in stats.HISTORY_KINDS or asked.kind == stats.KIND_BOTH) and asked.kind not in hidden
             else stats.KIND_ALL)
 
-    # A cell of the grid of days and hours ("Fri 20:00"), by a click on the Overview or on a viewer's page. The two
-    # belong together: one without the other, or out of range, is no cell and limits nothing.
-    weekday, hour = _whole_number(asked.weekday, 7), _whole_number(asked.hour, 24)
-    if weekday is None or hour is None:
-        weekday = hour = None
+    weekday, hour = _grid_cell(asked.weekday, asked.hour)
 
     # The play method is compared against a fixed list and against what the
     # history holds (imported variants such as "Transcode (v:h264 a:direct)");
@@ -222,10 +221,10 @@ def history(
         # is not. The number on the button has to agree with the count of chips
         # under it. So the dates are not counted: they are only another shape of
         # the choice "period", and were they counted separately, the button
-        # would report one more than is visible.
+        # would report one more than is visible. The same with the hour of a
+        # grid's cell: one chip with its weekday.
         filter_count=(sum(1 for key, value in chosen.items()
-                          if value and key not in ("kind", "since", "until", "day", "weekday", "hour"))
-                      + (1 if filters["weekday"] is not None else 0)
+                          if value is not None and key not in ("kind", "since", "until", "day", "hour"))
                       + (1 if kind != stats.KIND_ALL else 0)
                       + (1 if valid_day or period != "all" else 0)),
         user_name=(next((r["name"] for r in db.query_all(

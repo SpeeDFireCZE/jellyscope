@@ -47,8 +47,9 @@ def settings_arr(
 ):
     """Saves or tests one app - by the button the form was sent with.
 
-    An app with settings of its own (Prowlarr's measuring) saves them with Save, whatever the connection's result:
-    they do not depend on it. A cleared interval keeps the saved one. The test keeps them in the draft as typed.
+    An app with settings of its own (Prowlarr's measuring, the address for the browser) saves them with Save, whatever
+    the connection's result: they do not depend on it. A cleared interval keeps the saved one. The test keeps them in the
+    draft as typed.
     """
     chosen = _app(app)
     own: dict[str, Any] = {}
@@ -59,12 +60,10 @@ def settings_arr(
             chosen.save_watch_settings(watch == "1", watch_interval)
     if web_field and app in app_links.WITH_WEB_ADDRESS:
         own["web"] = web.strip()
-        web_url, own_error = app_links.checked_web_address(web)
-        if action != "test" and not own_error:
-            app_links.save_web_address(app, web_url)
+        if action != "test":
+            own_error = app_links.save_web_address(app, web)
     return save_or_test(request, account, chosen, f"arr_{app}", "arr", enabled=enabled, url=url, api_key=api_key, action=action,
-                        name=chosen.shown_name, record_count=chosen.event_count, own=own,
-                        own_error=own_error)
+                        name=chosen.shown_name, record_count=chosen.event_count, own=own, own_error=own_error)
 
 
 @router.post("/settings/arr/{app}/sync")

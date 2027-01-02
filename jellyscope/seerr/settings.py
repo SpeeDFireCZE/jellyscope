@@ -63,9 +63,9 @@ def write_images_state(enabled: bool | None) -> None:
 def write_web_address(value: Any) -> None:
     """Remember Seerr's "Application URL" - only a valid http(s) address without credentials."""
     text = value.strip() if isinstance(value, str) else ""
-    web_address = without_credentials(text) if "@" not in text else ""
-    if web_address != (db.get_setting(WEB_KEY, "") or ""):
-        db.set_setting(WEB_KEY, web_address)
+    url = without_credentials(text) if "@" not in text else ""
+    if url != (db.get_setting(WEB_KEY, "") or ""):
+        db.set_setting(WEB_KEY, url)
 
 
 def web_address() -> str:
@@ -75,7 +75,7 @@ def web_address() -> str:
     has one. The latter tends to be an address from the server's inner network and a browser may not
     open it.
     """
-    return (db.get_setting(WEB_KEY, "") or "") or without_credentials(db.get_setting("seerr_url", "") or "")
+    return db.get_setting(WEB_KEY, "") or without_credentials(stored_settings()["url"])
 
 
 def settings_link() -> str:

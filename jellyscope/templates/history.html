@@ -18,8 +18,7 @@
                                          ('kind', kind if kind != 'all' else ''), ('period', period if period != 'all' else ''),
                                          ('since', since if period == 'custom' else ''), ('until', until if period == 'custom' else ''),
                                          ('method', method), ('client', client), ('language', language),
-                                         ('weekday', weekday | string if weekday is not none else ''),
-                                         ('hour', hour | string if hour is not none else '')] if value %}&{{ key }}={{ value | urlencode }}{% endfor %}{% endset %}
+                                         ('weekday', weekday), ('hour', hour)] if value not in (none, '') %}&{{ key }}={{ value | urlencode }}{% endfor %}{% endset %}
 
     {# The filter is in a window, not spread over the page. Eight fields above the table
        took half the screen and a person needs them once in a while -

@@ -961,6 +961,8 @@ h3 { font-size: 14px; margin: 0 0 10px; font-weight: 620; color: var(--text-seco
     overflow-wrap: anywhere;
 }
 .tooltip-row + .tooltip-row { margin-top: 2px; }
+/* How to go on, under the value: for a finger and for the keyboard (app.js, the grid of days and hours). */
+.tooltip-hint { margin-top: 5px; color: var(--text-secondary); font-size: 12px; }
 
 .tooltip.visible { opacity: 1; }
 
@@ -971,7 +973,10 @@ h3 { font-size: 14px; margin: 0 0 10px; font-weight: 620; color: var(--text-seco
 .stack-seg[data-tip]:hover { filter: brightness(1.12); }
 .heatmap-cells i:hover,
 .heatmap-cells a:hover { outline: 1.5px solid var(--text-primary); outline-offset: 1px; }
-.heatmap-cells a[data-tip] { cursor: pointer; }     /* leads to the cell's plays in History */
+.heatmap-cells a { cursor: pointer; }     /* leads to the cell's plays in History */
+/* The ring around a cell over the cells beside it: they are painted later and cut its right and bottom side off. */
+.heatmap-cells :hover,
+.heatmap-cells :focus-visible { z-index: 1; }
 
 /* The vertical line and the dot in a line chart show only on hover. */
 /* Picking a range by dragging the mouse. The cursor is a vertical bar, because the choice is
@@ -1914,6 +1919,9 @@ tfoot td {
 .break-anywhere { overflow-wrap: anywhere; }
 
 .truncate { max-width: 340px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* The links of a title to Radarr, Sonarr and Seerr, a small line under its name - not bold in a bold cell. */
+.app-links { margin-top: 2px; font-size: 12.5px; font-weight: 400; }
 
 details.paths summary { cursor: pointer; color: var(--text-secondary); font-size: 12.5px; }
 details.paths pre {

@@ -110,18 +110,23 @@ def _period_to_session(period: stats.Period) -> dict[str, str]:
     return {"since": period.since_local[:16], "until": period.until_local[:16]}
 
 
-def history_period(period: dict[str, Any]) -> str:
-    """The page's period (_period_for_template) as History's filter writes it - for a link from a number to its plays.
+def history_link(period: dict[str, Any], user_id: str = "") -> str:
+    """The address of History with the plays a number of the page counts: what was watched over the page's period
+    (_period_for_template), by everybody or by one viewer. "" = History cannot show just those: it filters by whole days,
+    and a stretch dragged in a chart begins and ends inside one.
 
-    The same window: "the last N days" by its name, so that the link holds tomorrow too; the whole history from its
-    first day, as its end is open; anything else by its two days. History filters by whole days, so a part of a day
-    dragged in a chart opens as the whole day.
+    "The last N days" go by their name, so that the link holds tomorrow too; the whole history from its first day, as its
+    end is open.
     """
+    if not period["whole_day"]:
+        return ""
     if not period["own"]:
-        return urlencode({"period": period["days"]})
-    if period["whole_history"]:
-        return urlencode({"since": period["since"]})
-    return urlencode({"since": period["since"], "until": period["until"]})
+        when = {"period": period["days"]}
+    elif period["whole_history"]:
+        when = {"since": period["since"]}
+    else:
+        when = {"since": period["since"], "until": period["until"]}
+    return "/history?" + urlencode({**({"user_id": user_id} if user_id else {}), "kind": stats.KIND_BOTH, **when})
 
 
 KIND_SESSION_KEY = "kind"

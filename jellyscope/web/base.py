@@ -374,11 +374,12 @@ def _period_for_template(value: Any) -> dict[str, Any]:
                 "until_label": _period_label(value, value.until_local, until),
                 "own": True,
                 "whole_history": value.whole_history,
+                "whole_day": value.whole_day,
                 "query": _period_query(value, since, until)}
     return {"days": int(value), "since": "", "until": "",
             "since_text": "", "until_text": "",
             "since_label": "", "until_label": "",
-            "own": False, "whole_history": False,
+            "own": False, "whole_history": False, "whole_day": True,
             "query": urlencode({"days": int(value)})}
 
 

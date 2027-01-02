@@ -450,7 +450,8 @@ CREATE TABLE IF NOT EXISTS sonarr_title (
     tvdb_id         TEXT NOT NULL DEFAULT '',
     imdb_id         TEXT NOT NULL DEFAULT '',   -- tt1234567
     jellyfin_id     TEXT NOT NULL DEFAULT '',   -- the id of the series in Jellyfin (items.series_id), without dashes
-    slug            TEXT NOT NULL DEFAULT '',   -- titleSlug: the series in the address of its page in Sonarr (app_links.py)
+    jellyfin_ids    TEXT NOT NULL DEFAULT '',   -- every copy of the series in Jellyfin (two libraries), apart by spaces: whose page leads to Sonarr (app_links.py)
+    slug            TEXT NOT NULL DEFAULT '',   -- titleSlug: the series in the address of its page in Sonarr
     added_at        TEXT,                       -- when the series came into Sonarr (UTC); NULL = Sonarr did not say
     synced_at       TEXT                        -- when Jellyscope last saw it in Sonarr
 );

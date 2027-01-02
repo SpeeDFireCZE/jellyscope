@@ -1,6 +1,6 @@
 {# The card "Possible duplicates" of the Insights page (video/insights.html; cards.py, key `insight_duplicates`).
    Expects `duplicates (insights.duplicate_candidates)`. #}
-{% from "_macros.html" import app_links_line, link, table_card with context %}
+{% from "_macros.html" import app_links, app_links_line, link, table_card with context %}
 {% call(row) table_card(duplicates, ((_("Movie"), ""), (_("Copies"), "num"), (_("Combined"), "num")),
         empty=_("No duplicates found."), note=_("matching title and year"),
         footnote=_("Careful: a matching name is no proof. It may be a director's cut next to the theatrical version, hence \"possible\".")) %}
@@ -12,8 +12,9 @@
         <div class="muted" style="font-size:12.5px">{{ row.variants }}</div>
         {{ app_links_line(row, row.label) }}
         {% if row.paths %}
-        <details class="paths"><summary>{{ _("paths") }}</summary><pre>
-            {%- for copy in row.copy_items if copy.path %}{% call link("/item/" ~ copy.id) %}{{ copy.path }}{% endcall %}{{ "\n" }}{% endfor -%}
+        {# Different movies of one name: each has its own links to the apps beside its path, so the paths are open. #}
+        <details class="paths"{% if row.different_movies %} open{% endif %}><summary>{{ _("paths") }}</summary><pre>
+            {%- for copy in row.copy_items if copy.path %}{% call link("/item/" ~ copy.id) %}{{ copy.path }}{% endcall %}{% if copy.app_links %} ({{ app_links(copy, copy.path) }}){% endif %}{{ "\n" }}{% endfor -%}
         </pre></details>
         {% endif %}
     </td>

@@ -598,7 +598,9 @@ def heatmap(grid: Sequence[Sequence[float]], unit: str = "h", link: str = "") ->
     """A grid day x hour - when the server is watched most.
 
     `link` is the address of a list with its first parameter already (History): a cell with a value leads there with
-    its `weekday` (0 = Monday) and `hour`. An empty cell has nothing to show and stays a plain one.
+    its `weekday` (0 = Monday) and `hour`. An empty cell has nothing to show and stays a plain one. For the keyboard the
+    whole grid is one stop, its highest cell: the arrows walk the rest (static/js/app.js, "The value tooltip"). With a
+    stop in every cell a person pressed Tab up to 168 times to get past the card.
 
     Built on a CSS grid with 24 equally wide columns. The cells thus fit the
     window's width by themselves and the grid never has to scroll.
@@ -608,10 +610,11 @@ def heatmap(grid: Sequence[Sequence[float]], unit: str = "h", link: str = "") ->
         return _empty(_t("No data yet"))
 
     # A screen reader gets the highest one: the cells have no text, only a colour and a bubble.
-    day, hour = max(((d, h) for d, row in enumerate(grid) for h in range(len(row))), key=lambda cell: grid[cell[0]][cell[1]])
-    busiest = f"{_t(DAY_NAMES[day])} {hour}:00 - {_value_label(maximum, unit)}"
+    top_day, top_hour = max(((d, h) for d, row in enumerate(grid) for h in range(len(row))), key=lambda cell: grid[cell[0]][cell[1]])
+    label = f"{_t('Highest')}: {_t(DAY_NAMES[top_day])} {top_hour}:00 - {_value_label(maximum, unit)}"
     # An image has no content of its own for a screen reader - links inside it would be lost, so a grid of them is a group.
-    parts = [f'<div class="heatmap" role="{"group" if link else "img"}" aria-label="{_e(_t("Highest"))}: {_e(busiest)}">']
+    role, hint = ("group", f". {_t('Arrow keys move, Enter opens')}") if link else ("img", "")
+    parts = [f'<div class="heatmap" role="{role}" aria-label="{_e(label + hint)}">']
 
     # The header with hours - a label only every three hours, otherwise they would merge.
     parts.append('<div class="heatmap-corner"></div><div class="heatmap-hours">')
@@ -638,7 +641,8 @@ def heatmap(grid: Sequence[Sequence[float]], unit: str = "h", link: str = "") ->
             look = f'style="background: {_colour(colour)}" data-tip="{_e(title)}"'
             if link and value > 0:
                 target = f"{link}&weekday={day_index}&hour={hour}"
-                parts.append(f'<a href="{_e(target)}" aria-label="{_e(title)}" {look}></a>')
+                stop = 0 if (day_index, hour) == (top_day, top_hour) else -1
+                parts.append(f'<a href="{_e(target)}" aria-label="{_e(title)}" {look} tabindex="{stop}"></a>')
             else:
                 parts.append(f"<i {look}></i>")
         parts.append("</div>")

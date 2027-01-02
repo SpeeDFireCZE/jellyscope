@@ -127,6 +127,8 @@ def _store(rows: list[dict[str, Any]]) -> None:
             conn.execute("UPDATE radarr_title SET title_id = ? WHERE title_id = ?", (number, old))
             conn.execute("UPDATE radarr_event SET title_id = ? WHERE title_id = ? AND happened_at < ?", (number, old, others[old]))
         conn.executemany(UPSERT, [tuple({**r, "synced_at": now}[s] for s in COLUMNS) for r in rows])
+        # What this list does not have is not in Radarr any more (page_paths).
+        conn.execute("UPDATE radarr_title SET synced_at = NULL WHERE synced_at <> ?", (now,))
 
 
 async def _fetch_list(client: RadarrClient) -> int | None:
@@ -160,7 +162,7 @@ async def sync_titles(client: RadarrClient, seen: Iterable[Any] = ()) -> int:
     return 0
 
 
-def page_paths(tmdb_ids: Iterable[str]) -> dict[str, str]:
+def page_paths(tmdb_ids: set[str]) -> dict[str, str]:
     """{TMDB id: the path of the movie's page in Radarr}, only for movies of the last downloaded list.
 
     The table keeps movies Radarr no longer has (the history points at them) and a link to such a one
@@ -168,8 +170,8 @@ def page_paths(tmdb_ids: Iterable[str]) -> dict[str, str]:
     """
     found = db.query_all_in(
         "SELECT tmdb_id FROM radarr_title WHERE synced_at = (SELECT MAX(synced_at) FROM radarr_title)"
-        " AND tmdb_id IN ({})", sorted(set(tmdb_ids)))
-    return {str(r["tmdb_id"]): f"/movie/{quote(str(r['tmdb_id']), safe='')}" for r in found}
+        " AND tmdb_id IN ({})", sorted(tmdb_ids))
+    return {r["tmdb_id"]: f"/movie/{quote(r['tmdb_id'], safe='')}" for r in found}
 
 
 def delete_titles() -> None:

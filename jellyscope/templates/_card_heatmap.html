@@ -9,6 +9,5 @@
     </div>
     {# A cell leads to its plays in History. Not for a viewer: History shows them only their own plays, the grid
        here counts everybody's. #}
-    {{ charts.heatmap(heatmap, link="/history?kind=both&" ~ history_period(period)
-                      if may_open("/history") and not own_viewer else "") | safe }}
+    {{ charts.heatmap(heatmap, link=history_link(period) if may_open("/history") and not own_viewer else "") | safe }}
 </div>

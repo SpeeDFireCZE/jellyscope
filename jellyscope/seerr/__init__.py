@@ -62,10 +62,10 @@ __all__ = [
     "request_row",
     "save_settings",
     "settings_link",
-    "web_address",
     "stored_settings",
     "sync_running",
     "sync_state",
     "synchronize",
+    "web_address",
     "write_records",
 ]

@@ -597,7 +597,8 @@ check(block["seconds_left"] == 7200, "a title with two downloads is done when th
 
 with db.connect() as conn:
     conn.executemany("INSERT INTO sonarr_title (title_id, name, tvdb_id, tmdb_id) VALUES (?, ?, ?, ?)", [(1, "Show", "71", "81"), (2, "Other", "", "82")])
-sys.modules["jellyscope.arr.sonarr.titles"]._pair_series({"Tvdb": {"71": "seriesbytvdb"}, "Tmdb": {"81": "seriesbytmdb"}, "Imdb": {}})
+sys.modules["jellyscope.arr.sonarr.titles"]._pair_series([
+    {"id": "seriesbytvdb", "tvdb_id": "71", "tmdb_id": "", "imdb_id": ""}, {"id": "seriesbytmdb", "tvdb_id": "", "tmdb_id": "81", "imdb_id": ""}])
 check(db.query_value("SELECT jellyfin_id FROM sonarr_title WHERE title_id = 1") == "seriesbytvdb", "a series is paired by its TVDB id first: Sonarr knows it by that one")
 for tmdb in ("81", "82"):
     images.save_title("tv", tmdb, b"\xff\xd8\xff" + b"x" * 50)

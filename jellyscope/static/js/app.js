@@ -348,6 +348,21 @@ onClick("[data-period-since]", function (button) {
 (function () {
     var tip = document.getElementById("tooltip");
     var current = null;
+    // The cells of the grid of days and hours that lead to their plays (charts.heatmap). Their value is only in the
+    // bubble, so a finger and the keyboard get it first, with how to go on.
+    var CELL = ".heatmap-cells a";
+    var HINTS = { finger: TEXTS.tapAgain, keys: TEXTS.keysMove };
+    var hand = "mouse";         // what the person uses right now: the mouse, a finger, or the keys
+    var said = "";              // and what the bubble was filled for: the same cell is said anew with another hint
+    var shown = null;           // the address of the cell whose value the bubble said when the finger came down
+
+    function cellOf(event) {
+        return event.target.closest ? event.target.closest(CELL) : null;
+    }
+
+    function handOf(event) {
+        return event.pointerType === "touch" ? "finger" : "mouse";
+    }
 
     function place(event) {
         var offset = 14;
@@ -415,21 +430,23 @@ onClick("[data-period-since]", function (button) {
             r.textContent = row.text;
             tip.appendChild(r);
         });
+        if (HINTS[hand] && target.matches(CELL)) {
+            var hint = document.createElement("div");
+            hint.className = "tooltip-hint";
+            hint.textContent = HINTS[hand];
+            tip.appendChild(hint);
+        }
     }
 
-    document.addEventListener("mousemove", function (event) {
-        var target = event.target.closest ? event.target.closest("[data-tip]") : null;
+    function hide() {
+        current = null;
+        tip.classList.remove("visible");
+    }
 
-        if (!target) {
-            if (current) {
-                current = null;
-                tip.classList.remove("visible");
-            }
-            return;
-        }
-
-        if (target !== current) {
+    function show(target, event) {
+        if (target !== current || hand !== said) {
             current = target;
+            said = hand;
             fillTooltip(target);
             tip.classList.add("visible");
         }
@@ -442,18 +459,96 @@ onClick("[data-period-since]", function (button) {
         var whereTo = modal || document.body;
         if (tip.parentElement !== whereTo) { whereTo.appendChild(tip); }
         place(event);
+    }
+
+    // The bubble of the cell the keyboard is on, at its corner.
+    function showFocused(cell) {
+        var box = cell.getBoundingClientRect();
+        show(cell, { clientX: box.right, clientY: box.bottom });
+    }
+
+    // It comes before the mousemove of the same movement, so the bubble has the right hint from the start.
+    document.addEventListener("pointermove", function (event) { hand = handOf(event); }, { passive: true });
+
+    document.addEventListener("mousemove", function (event) {
+        var target = event.target.closest ? event.target.closest("[data-tip]") : null;
+        if (target) { show(target, event); } else if (current) { hide(); }
     }, { passive: true });
 
     // When the page scrolls or the mouse leaves the window, the tooltip has to go -
-    // otherwise it would stay hanging over nothing.
+    // otherwise it would stay hanging over nothing. Only the cell the keyboard is on keeps it
+    // while it is in the window: the page scrolls because the focus went there.
     document.addEventListener("scroll", function () {
-        current = null;
-        tip.classList.remove("visible");
+        var box = hand === "keys" && current && current === document.activeElement && current.matches(CELL)
+            ? current.getBoundingClientRect() : null;
+        if (box && box.bottom > 0 && box.top < window.innerHeight) { showFocused(current); } else { hide(); }
     }, { passive: true });
 
-    document.addEventListener("mouseleave", function () {
-        current = null;
-        tip.classList.remove("visible");
+    document.addEventListener("mouseleave", hide);
+
+    // A finger: the first tap on a cell says its value, the second one opens its plays. A cell is some ten pixels wide
+    // on a phone, so the finger often lands beside the one it wanted, and a link alone took the person off the page
+    // before the value could be read. The cells are told apart by their addresses: between the two taps the card may
+    // refresh itself, and the cell is another element then.
+    document.addEventListener("pointerdown", function (event) {
+        hand = handOf(event);
+        shown = current && current.getAttribute("href");
+    }, { passive: true });
+
+    document.addEventListener("click", function (event) {
+        var cell = cellOf(event);
+        // No detail = a screen reader: no finger came down.
+        if (cell && hand === "finger" && event.detail && cell.getAttribute("href") !== shown) {
+            event.preventDefault();
+            show(cell, event);
+        }
+    });
+
+    // The keyboard: the grid is one stop of Tab, the arrows walk its cells with a value. To the sides the next one in
+    // the row, up and down the one nearest by hour in the next row that has any - so even a lonely cell is reached.
+    var STEPS = { ArrowLeft: [0, -1], ArrowRight: [0, 1], ArrowUp: [-1, 0], ArrowDown: [1, 0] };
+
+    function hourOf(cell) {
+        return Array.from(cell.parentNode.children).indexOf(cell);
+    }
+
+    function neighbour(cell, down, right) {
+        if (right) {
+            var cells = Array.from(cell.parentNode.querySelectorAll(CELL));
+            return cells[cells.indexOf(cell) + right];
+        }
+        var hour = hourOf(cell);
+        var rows = Array.from(cell.closest(".heatmap").querySelectorAll(".heatmap-cells"));
+        for (var row = rows.indexOf(cell.parentNode) + down; rows[row]; row += down) {
+            var nearest = Array.from(rows[row].querySelectorAll(CELL)).sort(function (a, b) {
+                return Math.abs(hourOf(a) - hour) - Math.abs(hourOf(b) - hour);
+            })[0];
+            if (nearest) { return nearest; }
+        }
+    }
+
+    document.addEventListener("keydown", function (event) {
+        hand = "keys";
+        if (event.key === "Escape") { hide(); }         // the bubble of a focused cell covers the cells beside it
+        var cell = cellOf(event);
+        var step = STEPS[event.key];
+        if (!cell || !step || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) { return; }
+        event.preventDefault();         // the arrow would scroll the page
+        var next = neighbour(cell, step[0], step[1]);
+        if (next) { next.focus(); }
+    });
+
+    document.addEventListener("focusin", function (event) {
+        var cell = cellOf(event);
+        if (!cell) { return; }
+        // The one stop of Tab is where the focus is: Tab comes back to where the person left the grid.
+        cell.closest(".heatmap").querySelectorAll(CELL).forEach(function (one) { one.tabIndex = one === cell ? 0 : -1; });
+        // A finger too: a card that refreshed itself gives the focus back to the same cell, and its value with it.
+        if (hand !== "mouse") { showFocused(cell); }
+    });
+
+    document.addEventListener("focusout", function (event) {
+        if (current && current === cellOf(event)) { hide(); }
     });
 })();
 

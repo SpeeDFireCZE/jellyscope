@@ -28,35 +28,36 @@ from .services import address, without_credentials
 
 # The apps with the field "Address in the browser" in Settings → *Arr: those a link here leads to.
 WITH_WEB_ADDRESS = ("sonarr", "radarr")
+# A wrong one in that field (a translation key). The app's own address stands in the same form, so the message names this one.
+INVALID_WEB_ADDRESS = "The address in the browser is not valid."
 
 
 def web_address(app: str) -> str:
     """The saved address of an *Arr app for the browser, "" = the same one Jellyscope reads it at."""
-    return db.get_setting(f"arr_{app}_web", "") or ""
+    return db.get_setting(f"arr_{app}_web", "")
 
 
-def checked_web_address(text: str) -> tuple[str, str]:
-    """An address for the browser from the form: (address, error). Empty is fine.
+def save_web_address(app: str, text: str) -> str:
+    """Saves the address for the browser from the form, an empty one too. Returns an error (a translation key), or "".
 
     A name and a password do not belong in it - it is written into a page - so they are left out.
     """
     url, error = address(text)
-    return ("", error) if error else (without_credentials(url), "")
-
-
-def save_web_address(app: str, url: str) -> None:
+    if error:
+        return INVALID_WEB_ADDRESS
+    url = without_credentials(url)
     if url != web_address(app):
         db.set_setting(f"arr_{app}_web", url)
-
-
-def _base(app: str) -> str:
-    return web_address(app) or without_credentials(db.get_setting(f"arr_{app}_url", "") or "")
+    return ""
 
 
 def _pages(app: Any, key: str, ids: set[str]) -> dict[str, str]:
-    """{id: the address of its page} in Radarr or Sonarr; nothing when the app is not connected."""
-    base = _base(key) if app.is_connected() else ""
-    return {i: base + path for i, path in app.page_paths(ids).items()} if base and ids else {}
+    """{id: the address of its page} in Radarr or Sonarr; nothing when the app is not connected or its address is none
+    for a link."""
+    base = web_address(key) or without_credentials(app.stored_settings()["url"])
+    if not (ids and base and app.is_connected()):
+        return {}
+    return {i: base + path for i, path in app.page_paths(ids).items()}
 
 
 def with_app_links(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -69,27 +70,41 @@ def with_app_links(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         return [{**r, "app_links": []} for r in rows]
     movies = _pages(radarr, "radarr", {str(r["tmdb_id"]) for r in rows if r["type"] == "Movie" and r["tmdb_id"]})
     series = _pages(sonarr, "sonarr", {str(r["series_id"]) for r in rows if r["type"] == "Episode" and r["series_id"]})
-    requests = seerr.web_address() if seerr.is_connected() else ""
+    seerr_address = seerr.web_address() if seerr.is_connected() else ""
     linked = []
     for r in rows:
-        movie, tmdb_id = r["type"] == "Movie", str(r["tmdb_id"] or "")
-        url = movies.get(tmdb_id) if movie else series.get(str(r["series_id"] or ""))
-        links = [{"name": radarr.NAME if movie else sonarr.NAME, "url": url}] if url else []
-        if requests and tmdb_id:
-            links.append({"name": seerr.NAME, "url": f"{requests}/{'movie' if movie else 'tv'}/{quote(tmdb_id, safe='')}"})
+        tmdb_id = str(r["tmdb_id"] or "")
+        if r["type"] == "Movie":
+            app_name, url, seerr_kind = radarr.NAME, movies.get(tmdb_id), "movie"
+        elif r["type"] == "Episode":
+            app_name, url, seerr_kind = sonarr.NAME, series.get(str(r["series_id"] or "")), "tv"
+        else:       # a file Jellyfin has not filed yet (scanner/item_types.py): nobody knows whether it is a movie
+            app_name, url, seerr_kind = "", None, ""
+        links = [{"name": app_name, "url": url}] if url else []
+        if seerr_address and seerr_kind and tmdb_id:
+            links.append({"name": seerr.NAME, "url": f"{seerr_address}/{seerr_kind}/{quote(tmdb_id, safe='')}"})
         linked.append({**r, "app_links": links})
     return linked
 
 
-def series_links(series_id: str, episodes: list[dict[str, Any]]) -> list[dict[str, str]]:
-    """The links of a whole series, for its page. Its TMDB id is the one its episodes carry."""
-    tmdb_id = next((e["tmdb_id"] for e in episodes if e["tmdb_id"]), None)
-    return with_app_links([{"type": "Episode", "series_id": series_id, "tmdb_id": tmdb_id}])[0]["app_links"]
+def with_series_links(series: dict[str, Any]) -> dict[str, Any]:
+    """A whole series (stats.series_detail) with `app_links`, for its page. Its TMDB id is the one its episodes carry."""
+    tmdb_id = next((e["tmdb_id"] for season in series["seasons"] for e in season["episodes"] if e["tmdb_id"]), None)
+    row = {"type": "Episode", "series_id": series["id"], "tmdb_id": tmdb_id}
+    return {**series, "app_links": with_app_links([row])[0]["app_links"]}
 
 
 def with_copy_links(groups: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Groups of duplicates with the links of all their copies, every address once: copies of one movie share
-    its page, two movies of one name have a page each."""
-    copies = iter(with_app_links([{**c, "type": "Movie", "series_id": None} for g in groups for c in g["copy_items"]]))
-    return [{**g, "app_links": list({link["url"]: link for _ in g["copy_items"] for link in next(copies)["app_links"]}.values())}
-            for g in groups]
+    """Groups of duplicates with the links of their movie. When the copies are different movies of one name, every copy
+    has its own links instead, beside its path (`different_movies`): a person decides here what to delete, and two pairs
+    of the same names in one line would not say which file each of them is about."""
+    movies = with_app_links([{**copy, "type": "Movie", "series_id": None} for group in groups for copy in group["copy_items"]])
+    by_id = {movie["id"]: movie for movie in movies}
+    linked = []
+    for group in groups:
+        copies = [by_id[copy["id"]] for copy in group["copy_items"]]
+        pages = [copy["app_links"] for copy in copies if copy["app_links"]]
+        different = any(page != pages[0] for page in pages)
+        linked.append({**group, "different_movies": different, "app_links": pages[0] if pages and not different else [],
+                       "copy_items": copies if different else group["copy_items"]})
+    return linked

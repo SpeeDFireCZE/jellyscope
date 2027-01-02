@@ -260,6 +260,63 @@ check(after_first == before + 1 and requests.count("series") == after_first and 
       and db.get_setting("arr_sonarr_titles_version", "") != "" and "arr_sonarr_titles_version" in db.UNLOGGED_SETTINGS,
       f"a list fetched by an older version is fetched once again, because of the added time ({before} -> {after_first} -> {requests.count('series')})")
 
+# The same after an update from 1.10.4, whose list (version 2) had no slug: until it is fetched again no series has a link to Sonarr.
+with db.connect() as conn:
+    conn.execute("UPDATE sonarr_title SET slug = '', jellyfin_ids = ''")
+db.set_setting("arr_sonarr_titles_version", "2")
+db.forget_settings()
+none_yet = sonarr.page_paths({GOT})
+asyncio.run(sonarr.synchronize())
+check(none_yet == {} and sonarr.page_paths({GOT, CHERNOBYL, DARK, "0" * 32})
+      == {GOT: "/series/game-of-thrones", CHERNOBYL: "/series/chernobyl", DARK: "/series/dark"},
+      f"the first sync after the update brings the series' pages in Sonarr ({sonarr.page_paths({GOT, CHERNOBYL, DARK})})")
+check(sonarr.page_paths({with_dashes(GOT)}) == {with_dashes(GOT): "/series/game-of-thrones"}, "a library that keeps the ids with dashes finds them too")
+
+print()
+print("--- C3) whose page is it: a series in two libraries, two series with one id ---")
+# The page of a series in Sonarr is where its files are deleted, so a link never leads to another series. TheTVDB keeps
+# two series where TheMovieDB has one, and Sonarr gives both the same TMDB id.
+A, A_4K, NO_TVDB, ELSEWHERE, PLAIN = ("a" * 32, "b" * 32, "c" * 32, "d" * 32, "e" * 32)
+handlers["sonarr"] = sonarr_handler(requests, instead={"series": httpx.Response(200, json=[
+    {"id": 11, "title": "Stranger", "tvdbId": 1, "tmdbId": 100, "titleSlug": "stranger"},
+    {"id": 12, "title": "Show", "tvdbId": 2, "tmdbId": 100, "titleSlug": "show"},
+    {"id": 13, "title": "Cousin", "tvdbId": 4, "tmdbId": 300, "titleSlug": "cousin"},
+    {"id": 14, "title": "Plain", "tvdbId": 5, "tmdbId": 500, "titleSlug": "plain"}])})
+restore_jellyfin()
+restore_jellyfin = substitute(sonarr, "JellyfinClient", fake_jellyfin_series([
+    {"Id": A, "ProviderIds": {"Tvdb": "2", "Tmdb": "100"}}, {"Id": A_4K, "ProviderIds": {"Tvdb": "2", "Tmdb": "100"}},
+    {"Id": NO_TVDB, "ProviderIds": {"Tmdb": "100"}}, {"Id": ELSEWHERE, "ProviderIds": {"Tvdb": "3", "Tmdb": "300"}},
+    {"Id": PLAIN, "ProviderIds": {"Tmdb": "500"}}]))
+make_stale()
+asyncio.run(sonarr.synchronize())
+pages = sonarr.page_paths({A, A_4K, NO_TVDB, ELSEWHERE, PLAIN})
+check(pages.get(A) == pages.get(A_4K) == "/series/show", f"both copies of a series lead to its page, though an older series shares its TMDB id ({pages})")
+check(NO_TVDB not in pages, "a series known only by an id two of Sonarr's share leads nowhere: nobody knows which one it is")
+check(ELSEWHERE not in pages, "a series Sonarr does not have does not lead to the one that only shares its TMDB id")
+check(pages.get(PLAIN) == "/series/plain", "the TMDB id alone is enough when a single series has it")
+series = titles()
+check(series[12]["jellyfin_id"] == A and series[11]["jellyfin_id"] != A, f"and a series of Sonarr does not take another one's place in the library ({series[11]['jellyfin_id']})")
+check(series[13]["jellyfin_id"] == ELSEWHERE, "its cards still find a series whose TVDB id in Jellyfin is another one, by the TMDB id")
+# Sonarr installed anew counts from one again: the older record keeps its history, both are the same series.
+with db.connect() as conn:
+    conn.execute("INSERT INTO sonarr_title (title_id, name, tvdb_id, tmdb_id, slug) VALUES (-5, 'Show', '2', '100', 'show')")
+asyncio.run(sonarr.synchronize())
+check(titles()[-5]["jellyfin_id"] == A and sonarr.page_paths({A}) == {A: "/series/show"}, "the older record of a series in Sonarr pairs with it too")
+# What the last list does not have is not in Sonarr any more, whatever the clock said when it was seen (a clock that ran ahead).
+with db.connect() as conn:
+    conn.execute("UPDATE sonarr_title SET synced_at = '2099-01-01 00:00:00' WHERE title_id = 14")
+handlers["sonarr"] = sonarr_handler(requests, instead={"series": httpx.Response(200, json=[{"id": 12, "title": "Show", "tvdbId": 2, "tmdbId": 100, "titleSlug": "show"}])})
+make_stale()
+asyncio.run(sonarr.synchronize())
+check(sonarr.page_paths({A, PLAIN}) == {A: "/series/show"}, f"a series gone from Sonarr loses its link, the others keep theirs ({sonarr.page_paths({A, PLAIN})})")
+handlers["sonarr"] = sonarr_handler(requests)
+restore_jellyfin()
+restore_jellyfin = substitute(sonarr, "JellyfinClient", fake_jellyfin_series(jellyfin_series))
+make_stale()
+asyncio.run(sonarr.synchronize())
+with db.connect() as conn:
+    conn.execute("DELETE FROM sonarr_title WHERE title_id NOT IN (1, 2, 3, 4)")
+
 print()
 print("--- D) stats.sonarr_detail_links: where a link leads ---")
 check(stats.sonarr_detail_links(range(1000)) == {} and stats.sonarr_library(range(1000)) == {}, "an empty library: no series has a link")

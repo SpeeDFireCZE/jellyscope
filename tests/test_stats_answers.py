@@ -73,8 +73,12 @@ def insert(table: str, **row: Any) -> None:
         conn.execute(f"INSERT INTO {table} ({', '.join(row)}) VALUES ({', '.join('?' for _ in row)})", tuple(row.values()))
 
 
+# One moment for the whole test: two records made on either side of a full second were 86401 seconds apart, not a day.
+NOW = datetime.now(UTC)
+
+
 def ago(**length: float) -> str:
-    return (datetime.now(UTC) - timedelta(**length)).strftime(db.TIME_FORMAT)
+    return (NOW - timedelta(**length)).strftime(db.TIME_FORMAT)
 
 
 played = 0

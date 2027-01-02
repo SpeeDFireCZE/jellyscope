@@ -48,10 +48,10 @@ Jellyscope deletes nothing itself. With Radarr, Sonarr or Seerr connected,
 an administrator gets links next to unused and barely watched titles and
 possible duplicates, and on the page of every movie, series and episode: to
 the movie in Radarr, the series in Sonarr and the title in Seerr, where it
-can be deleted. An app that is not connected has
-no links. When your browser cannot open the address Jellyscope reads an app
-at (`http://radarr:7878` in Docker), fill in *Address in the browser* in
-*Settings → \*Arr*; for Seerr, set its own *Application URL*.
+can be deleted. An app that is not connected has no links. If your browser
+cannot open the address Jellyscope reads an app at (`http://radarr:7878` in
+Docker), fill in *Address in the browser* in *Settings → \*Arr*; for Seerr,
+set its own *Application URL*.
 
 **Overview** shows what is playing right now, what was added, and the
 numbers for the chosen period.
@@ -104,7 +104,7 @@ Music and Books have an Overview, a Comparison and Insights of their own
 | **Library** | A tile for each Jellyfin library, then a detail with Overview / Media / Activity tabs, then the file detail; a music library is a grid of albums with an album page like a series, a books library a grid of covers with a page per book; the disks the libraries are on; day-by-day growth of the whole library |
 | **Network** | Throughput over time, volume transferred, home network against internet, a map of where people watch from |
 | **Users** | Watch time per user, devices, individual detail with the days and hours they watch at; around New Year the Year in review |
-| **History** | Every recorded playback, with language and links to the user and the title; a click on an hour in *When people watch* (Overview) or *When they watch* (a user's page) opens the plays that started then |
+| **History** | Every recorded playback, with language and links to the user and the title; a click on an hour in *When people watch* (Overview) or *When they watch* (a user's page) opens the plays that started then, on a phone the second tap |
 | **Shared dashboard** | A tab the administrator names and builds for everyone from the cards the other pages are made of; off until switched on |
 | **My overview** | The same kind of tab, which each account builds for itself on *My account* and nobody else sees |
 | **Settings** | Jellyfin connection, Seerr, \*Arr, data collection, scheduled tasks and backups, notifications, history import, database, accounts, API, blocked logins, log, interface, general |
@@ -1935,7 +1935,7 @@ jellyscope/
     ├── accounts.py         accounts, passwords, login blocks
     ├── web_sessions.py     sign-in sessions kept on the server, so signing out ends them
     ├── jellyfin.py         talking to Jellyfin
-    ├── app_links.py        links from Insights to Radarr, Sonarr and Seerr
+    ├── app_links.py        links from a title to its page in Radarr, Sonarr and Seerr
     ├── content_kinds.py    where files of content outside video live (music, books)
     ├── kind_sync.py        what the syncs of music and of books share
     ├── same_title.py       which titles are the same one: a replaced file, a moved title, a merged library

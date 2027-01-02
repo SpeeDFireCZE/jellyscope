@@ -39,10 +39,10 @@ from .i18n import translate as _t
 from .cards_base import LIBRARY, PLAYS, Card, _account, _choices, _memo, _once, choice, current_account, current_is_admin, fetch_live
 
 
-def _linked(rows: list[dict[str, Any]], links: Callable[[list[dict[str, Any]]], list[dict[str, Any]]] = app_links.with_app_links) -> list[dict[str, Any]]:
+def _linked(rows: list[dict[str, Any]], with_links: Callable[..., list[dict[str, Any]]] = app_links.with_app_links) -> list[dict[str, Any]]:
     """Rows of Insights; for an administrator with links to Radarr, Sonarr and Seerr, where a title can be deleted.
     Nobody else gets them: they carry the addresses of the server's apps."""
-    return links(rows) if current_is_admin() else rows
+    return with_links(rows) if current_is_admin() else rows
 
 
 def _unused(period: Any) -> dict[str, Any]:
@@ -399,8 +399,7 @@ ALL_CARDS: tuple[Card, ...] = (
     Card("insight_large", "Takes a lot of space, barely watched",
          "Large files that hardly anyone watches.",
          "_card_insights_oversized.html",
-         lambda o: {"oversized": _linked(insights.oversized_rarely_watched(
-              o, insights.INSIGHT_ROWS))},
+         lambda o: {"oversized": _linked(insights.oversized_rarely_watched(o, insights.INSIGHT_ROWS))},
          width="half", has_table_window=True, area="charts", sources=(PLAYS, LIBRARY)),
     Card("insight_libraries", "Library utilisation",
          "How much space each library takes against how much of it is watched.",
@@ -411,7 +410,7 @@ ALL_CARDS: tuple[Card, ...] = (
          "Titles that are probably in the library more than once. A state, not a period.",
          "_card_insights_duplicates.html",
          lambda o: {"duplicates": _linked(_variants_named(insights.duplicate_candidates(insights.INSIGHT_ROWS)),
-                                             app_links.with_copy_links)},
+                                          app_links.with_copy_links)},
          uses_period=False, width="half", has_table_window=True, area="charts"),
     Card("insight_postponed", "Started and abandoned",
          "What people started watching and never finished.",

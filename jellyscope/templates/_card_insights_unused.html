@@ -1,6 +1,6 @@
 {# The card "Storage nobody uses" of the Insights page (video/insights.html; cards.py, key `insight_unused`).
    Expects `dead (insights.dead_storage)`. #}
-{% from "_macros.html" import app_links, row_class, whole_table_button, link with context %}
+{% from "_macros.html" import app_links_line, row_class, whole_table_button, link with context %}
 <div class="card" id="unused-space">
     <div class="card-head">
         <h2>{{ _("Storage nobody uses") }}</h2>
@@ -27,8 +27,6 @@
     {% endif %}
 
     {% if dead.rows %}
-    {# The links to Radarr, Sonarr and Seerr (app_links.py): only for an administrator, and only when an app has a title. #}
-    {% set with_links = dead.rows | selectattr("app_links", "defined") | selectattr("app_links") | list | length > 0 %}
     <div class="table-wrap" style="margin-top:18px">
         <table>
             <thead>
@@ -36,7 +34,6 @@
                 <th>{{ _("Title") }}</th><th>{{ _("Library") }}</th><th class="num">{{ _("Size") }}</th>
                 <th class="num">{{ _("Resolution") }}</th><th>{{ _("Codec") }}</th>
                 <th class="num">{{ _("Added") }}</th>
-                {% if with_links %}<th>{{ _("Open in") }}</th>{% endif %}
             </tr>
             </thead>
             <tbody>
@@ -48,15 +45,13 @@
                         {{ row.name }}
                     {% endcall %}
                     {% if row.production_year %}<span class="muted">({{ row.production_year }})</span>{% endif %}
+                    {{ app_links_line(row, row.series_name or row.name) }}
                 </td>
                 <td class="muted">{{ row.library_name or '-' }}</td>
                 <td class="num strong">{{ row.size_bytes | bytes }}</td>
                 <td class="num">{{ row.height | resolution(row.width) }}</td>
                 <td class="muted">{{ (row.video_codec or '-') | upper }}</td>
                 <td class="num muted">{{ row.date_created | datetime }}</td>
-                {% if with_links %}
-                <td>{{ app_links(row, row.series_name or row.name) }}</td>
-                {% endif %}
             </tr>
             {% endfor %}
             </tbody>

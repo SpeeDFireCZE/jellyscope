@@ -50,7 +50,7 @@
             {% endif %}
             {{ tech_badge(item.tech_source) }}
         </p>
-        {{ app_links_line({"app_links": app_links}, item.series_name or item.name) }}
+        {{ app_links_line(item, item.series_name or item.name) }}
     </div>
 
     {# Loading the metadata for this title only. When you fix the year

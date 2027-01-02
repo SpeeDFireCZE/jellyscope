@@ -22,7 +22,7 @@
         <div class="field">
             <label for="{{ field }}_web">{{ _("Address in the browser") }}</label>
             <input type="text" id="{{ field }}_web" name="web" value="{{ a.web }}" placeholder="{{ a.url or a.example_url }}">
-            <p class="hint">{{ _("Where the links to the app in Insights and on the detail pages lead. Fill it in when your browser cannot open the app address above, e.g. http://{app}:1234 from Docker. Empty = the app address.").format(app=a.app) }}</p>
+            <p class="hint">{{ _("For links to the app, when your browser cannot open the address above.") }}</p>
         </div>
         {% endif %}
         {# Prowlarr only: measuring the indexers' status in the background (arr/prowlarr/watch.py). `watch_field`

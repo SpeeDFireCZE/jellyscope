@@ -196,10 +196,9 @@ def series_detail(
 
     return templates.TemplateResponse(request, "series_detail.html", _context(
         request, account,
-        series=series,
+        # With the links to the apps for an administrator only: they carry the addresses of the server's apps.
+        series=app_links.with_series_links(series) if account.get("is_admin") else series,
         library=stats.library(series["library_id"]) if series["library_id"] else None,
-        # Only for an administrator: the links carry the addresses of the server's apps.
-        app_links=app_links.series_links(series_id, [e for s in series["seasons"] for e in s["episodes"]]) if account.get("is_admin") else [],
     ))
 
 
@@ -215,7 +214,8 @@ def item_detail(
 
     return templates.TemplateResponse(request, "item_detail.html", _context(
         request, account,
-        item=item_row,
+        # With the links to the apps for an administrator only, as series_detail.
+        item=app_links.with_app_links([item_row])[0] if account.get("is_admin") else item_row,
         # The range merges the measured value with what Jellyfin reports - see
         # stats.tech.RANGE_CASE. The template has nowhere to compute it.
         dynamic_range=stats.item_range(item_row),
@@ -236,7 +236,6 @@ def item_detail(
         playback=stats.item_playback(item_id) if access.account_sees(account, "library_who") else [],
         summary=stats.item_playback_summary(item_id),
         siblings=stats.sibling_episodes(item_row),
-        app_links=app_links.with_app_links([item_row])[0]["app_links"] if account.get("is_admin") else [],
         # An archived title that is live elsewhere: the window for assigning it has it chosen already.
         same_title=stats.same_title_elsewhere(item_id) if item_row["is_missing"] and account.get("is_admin") else None,
     ))

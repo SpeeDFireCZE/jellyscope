@@ -15,11 +15,11 @@ from fastapi.responses import HTMLResponse, RedirectResponse
 from typing import Any
 
 from ... import (
-    app_links,
     access,
     accounts,
     api,
     api_query,
+    app_links,
     applog,
     db,
     dbmigrate,
@@ -150,10 +150,10 @@ def _section_arr(account: dict[str, Any]) -> dict[str, Any]:
             "example_url": a.sample_url,
             "key_hint_text": a.key_hint,
             "deletion_note": a.delete_note,
+            # Sonarr and Radarr only: their address for the browser (app_links.py).
+            "web": draft.get("web", app_links.web_address(app)) if app in app_links.WITH_WEB_ADDRESS else None,
             # Prowlarr only: measuring the indexers' status in the background (its switch and interval) - after a
             # connection test as it was typed.
-            # Sonarr and Radarr only: their address for the browser (the links of Insights, app_links.py).
-            "web": draft.get("web", app_links.web_address(app)) if app in app_links.WITH_WEB_ADDRESS else None,
             "watch": {**a.watch_settings(), **draft.get("watch", {})} if a.watch_settings else None,
         })
     return {"arr_apps": app_cards}

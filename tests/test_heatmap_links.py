@@ -8,7 +8,7 @@ Watched here:
 
 * every linked cell opens exactly the plays it counts - on both pages, over the last N days, over two dates and
   over the whole history, with the app in a zone where the local day is not the day in UTC;
-* an empty cell leads nowhere;
+* an empty cell leads nowhere, and none does over a period History cannot filter by (a part of a day);
 * the filter survives paging, the bar of new plays and another choice in the filter's window, and shows as one chip;
 * a nonsense cell in the address limits nothing;
 * who may not see what others watched gets no grid of theirs, and who may not open History no links;
@@ -151,9 +151,22 @@ for period, first, last in (("days=7", TODAY - 6 * day, TODAY), ("days=30", TODA
                 check(False, f"{path} {period}: the cell's hours are those of its plays", (tip, hours))
         check(bool(wanted) and got == wanted, f"{path} over {period}: {len(wanted)} cells, each opens its plays",
               {cell: (got.get(cell), wanted.get(cell)) for cell in {*got, *wanted} if got.get(cell) != wanted.get(cell)})
+# A stretch dragged in a chart begins and ends inside a day, and History filters by whole days: its list would hold more plays than the cell counts.
+part = f"since={(TODAY - 9 * day).date()}%2018:00&until={(TODAY - 1 * day).date()}%2010:00"
+for path in (f"/users/{ADAM}", "/video/overview"):
+    page = admin.get(f"{path}?{part}").text
+    check('class="heatmap"' in page and not cells(page), f"{path} over a part of a day: the grid stands there without links", cells(page)[:2])
 empty = charts.heatmap([[0.0] * 24 for _ in range(6)] + [[0.0] * 23 + [1.0]], link="/history?kind=both")
 check(empty.count("<a ") == 1 and empty.count("<i ") == 167, "only a cell with a value leads somewhere")
+grid = [[0.0] * 24 for _ in range(7)]
+grid[0][5], grid[3][20], grid[3][21], grid[6][0] = 1.0, 4.0, 2.0, 0.5
+stops = re.findall(r'<a href="[^"]*weekday=(\d)&amp;hour=(\d+)"[^>]*? tabindex="(-?\d)"', charts.heatmap(grid, link="/history?kind=both"))
+check([(d, h) for d, h, stop in stops if stop == "0"] == [("3", "20")] and len(stops) == 4,
+      "one stop of Tab for the whole grid, on its highest cell: up to 168 stood between a person and the next card", stops)
+check("tabindex" not in charts.heatmap(grid) and "Arrow keys" not in charts.heatmap(grid) and "Arrow keys" in charts.heatmap(grid, link="/history?kind=both"),
+      "the grid with links says how to walk it, a picture has nothing to walk")
 check("<a " not in charts.heatmap([[1.0] * 24]) and 'role="img"' in charts.heatmap([[1.0] * 24]), "a grid without a link stays a picture")
+check('role="group"' in empty and 'role="img"' not in empty, "a grid with links is no picture: a screen reader would not find the links in one")
 
 print("--- the filter on History ---")
 busy = TODAY - 4 * day
