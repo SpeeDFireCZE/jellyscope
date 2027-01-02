@@ -11,6 +11,30 @@ Upgrading is `bash deploy/update.sh`, or a new image in Docker (DEPLOY.md,
 *Updates*): a bare `git pull` leaves the old versions of the libraries. The
 database migrates itself on start.
 
+## 1.10.5
+
+Two features by @MarcBucher: links from a title to Radarr, Sonarr and Seerr, and the days and hours a single user watches at.
+
+- Links to Sonarr come with the next *Arr sync, within an hour. To have them at once, press *Sync now* in Settings → *Arr.
+- If Jellyscope runs in Docker and reads Radarr or Sonarr at an address like `http://radarr:7878`, your browser cannot open it. Fill in
+  *Address in the browser* in Settings → *Arr and the links lead there.
+
+### ✨ Features
+
+- Open a title in Radarr, Sonarr or Seerr from Insights and from its page, for the administrator (#38 by @MarcBucher)
+- Show on a user's page on which days and hours they watch (#41 by @MarcBucher)
+- Click an hour in *When people watch* or *When they watch* to see its plays in History (#41 by @MarcBucher)
+
+### 🐛 Fixes
+
+- Lead from a Sonarr card to the right series in the library when two series share a TMDB id
+
+### 🌍 Translations
+
+- Update German from Weblate by @MarcBucher
+
+**Full Changelog**: https://github.com/SpeeDFireCZE/jellyscope/compare/1.10.4...1.10.5
+
 ## 1.10.4
 
 A small release after New Year: the Year in review opens on the days you choose, in January too.
